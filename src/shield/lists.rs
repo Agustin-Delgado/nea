@@ -69,7 +69,8 @@ fn run(dir: &Path) {
             if network {
                 super::deliver(compile(dir));
             }
-            if cookies && cosmetic_wanted() {
+            // The network lists carry the sites that get no generic hiding.
+            if (cookies || network) && cosmetic_wanted() {
                 super::deliver_cosmetic(compile_cosmetic(dir));
             }
         }
@@ -77,10 +78,16 @@ fn run(dir: &Path) {
     }
 }
 
-/// The cached cookie list plus the built-in one.
+/// The cached cookie list plus the built-in one, and the sites the network
+/// lists say generic hiding breaks (`$generichide`).
 fn compile_cosmetic(dir: &Path) -> CookieList {
     let cached = fs::read_to_string(dir.join(COOKIE_LIST.0)).unwrap_or_default();
-    let cosmetic = CookieList::compile([cached.as_str(), BUILT_IN_COOKIES]);
+    let exceptions: String = LISTS
+        .iter()
+        .filter_map(|(file, _, _)| fs::read_to_string(dir.join(file)).ok())
+        .map(|list| super::cosmetic::hiding_exceptions(&list))
+        .collect();
+    let cosmetic = CookieList::compile([cached.as_str(), BUILT_IN_COOKIES, exceptions.as_str()]);
     #[cfg(debug_assertions)]
     eprintln!("shield: {} cookie rules, {} KB", cosmetic.len(), cosmetic.heap_bytes() / 1024);
     cosmetic

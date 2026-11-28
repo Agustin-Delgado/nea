@@ -3,7 +3,10 @@
 //!
 //! Syntax kept: `##sel` (every site), `a.com,b.com##sel` (those sites and
 //! their subdomains), `~a.com##sel` (every site but those), and the
-//! exceptions `#@#sel` and `a.com#@#sel`. Left out: the extended syntaxes
+//! exceptions `#@#sel` and `a.com#@#sel`. The network exceptions
+//! `@@||a.com^$generichide` (no generic rule on that site: a web app whose
+//! short class names match a banner's, such as Gmail) and `$elemhide` (no
+//! rule at all) are kept too. Left out: the extended syntaxes
 //! (`#?#`, `#$#`, `#%#`, `##+js`, `##^`), procedural pseudo-classes, and
 //! anything that would hide the whole page. A dropped rule hides nothing,
 //! never something else.
@@ -45,6 +48,59 @@ pub struct Cosmetic {
     by_domain: Vec<(u32, u32)>,
     /// Exceptions limited to some domains, indexed the same way.
     exceptions: Vec<(u32, u32)>,
+    /// Sites (and their subdomains) that get no generic rule, sorted.
+    no_generic: Vec<String>,
+    /// Sites that get no rule at all, sorted.
+    no_hiding: Vec<String>,
+}
+
+/// What `@@||host^$generichide` (or `$elemhide`) turns off on `host`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HidingOff {
+    Generic,
+    All,
+}
+
+/// The host of a hiding exception and what it turns off. Only the plain
+/// shape `@@||host^$option` (or `@@||host/` and `@@||host$`): a rule with a
+/// path or a wildcard names part of a site, which a host can't hold.
+pub fn hiding_exception(line: &str) -> Option<(&str, HidingOff)> {
+    let rest = line.trim().strip_prefix("@@||")?;
+    let (pattern, options) = rest.rsplit_once('$')?;
+    let host = pattern.strip_suffix('^').or_else(|| pattern.strip_suffix('/')).unwrap_or(pattern);
+    if host.is_empty()
+        || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        || host.ends_with('.')
+    {
+        return None;
+    }
+    let mut off = None;
+    for option in options.split(',') {
+        match option.trim() {
+            "elemhide" | "ehide" => off = Some(HidingOff::All),
+            "generichide" | "ghide" => off = off.or(Some(HidingOff::Generic)),
+            // Limited to some pages: not the whole site.
+            o if o.starts_with("domain=") || o.starts_with("from=") => return None,
+            _ => {}
+        }
+    }
+    Some((host, off?))
+}
+
+/// Only the hiding exceptions of a list, for a list whose other rules this
+/// module doesn't keep (EasyList names the sites its generic rules break).
+pub fn hiding_exceptions(list: &str) -> String {
+    let mut out = String::new();
+    for line in list.lines().filter(|l| l.contains("hide") && hiding_exception(l).is_some()) {
+        out.push_str(line.trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether `host` is one of `sites` or under one of them.
+fn listed(sites: &[String], host: &str) -> bool {
+    suffixes(host).any(|(_, suffix)| sites.binary_search_by(|s| s.as_str().cmp(suffix)).is_ok())
 }
 
 /// Selectors longer than this are dropped: no banner needs one.
@@ -168,6 +224,11 @@ impl Cosmetic {
                 if line.starts_with('!') {
                     continue;
                 }
+                if let Some((host, off)) = hiding_exception(line) {
+                    let sites = if off == HidingOff::All { &mut c.no_hiding } else { &mut c.no_generic };
+                    sites.push(host.to_ascii_lowercase());
+                    continue;
+                }
                 let Some((exception, domains, selector)) = split_rule(line) else { continue };
                 if !usable(selector) || cancelled.contains(selector) || domains.len() > u16::MAX as usize {
                     continue;
@@ -201,6 +262,11 @@ impl Cosmetic {
         c.by_domain.dedup();
         c.exceptions.sort_unstable();
         c.exceptions.dedup();
+        for sites in [&mut c.no_generic, &mut c.no_hiding] {
+            sites.sort_unstable();
+            sites.dedup();
+            sites.shrink_to_fit();
+        }
         for v in [&mut c.generic, &mut c.almost_generic] {
             v.shrink_to_fit();
         }
@@ -252,6 +318,10 @@ impl Cosmetic {
     /// has anything: the generic ones no id or class picks and the host's
     /// own, minus its exceptions.
     pub fn selectors_for(&self, host: &str) -> Vec<&str> {
+        if listed(&self.no_hiding, host) {
+            return Vec::new();
+        }
+        let generic = !listed(&self.no_generic, host);
         let excepted = self.excepted(host);
         let specific = self.lookup(&self.by_domain, host).filter(|&id| domain_allows(self.domains(id), host));
         let almost = self.almost_generic.iter().copied().filter(|&id| domain_allows(self.domains(id), host));
@@ -260,6 +330,7 @@ impl Cosmetic {
             .iter()
             .copied()
             .chain(almost)
+            .filter(|_| generic)
             .chain(specific)
             .map(|id| self.selector(id))
             .filter(|s| !excepted.contains(s) && seen.insert(*s))
@@ -269,6 +340,9 @@ impl Cosmetic {
     /// The generic selectors picked by the ids and classes a page on `host`
     /// reported (`i` + id, `c` + class), minus its exceptions.
     pub fn selectors_for_tokens<'t>(&self, host: &str, reported: impl IntoIterator<Item = &'t str>) -> Vec<&str> {
+        if listed(&self.no_hiding, host) || listed(&self.no_generic, host) {
+            return Vec::new();
+        }
         let excepted = self.excepted(host);
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -299,6 +373,7 @@ impl Cosmetic {
             + self.rules.capacity() * std::mem::size_of::<Rule>()
             + (self.generic.capacity() + self.almost_generic.capacity()) * 4
             + (self.by_token.capacity() + self.by_domain.capacity() + self.exceptions.capacity()) * 8
+            + self.no_generic.iter().chain(&self.no_hiding).map(|s| s.capacity() + 24).sum::<usize>()
     }
 }
 
