@@ -77,6 +77,8 @@ static READY: Mutex<Option<String>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static MESSAGE: AtomicU32 = AtomicU32::new(0);
 static RESTART: AtomicBool = AtomicBool::new(false);
+/// One check at a time: the timed one and the one a person asked for.
+static TICK: Mutex<()> = Mutex::new(());
 
 /// latest.json, as published next to the package.
 #[derive(Debug, Deserialize)]
@@ -298,20 +300,47 @@ pub fn start(settings: &Settings) {
 }
 
 fn tick(now: u64, launch: bool) {
+    tick_now(now, launch, false);
+}
+
+fn tick_now(now: u64, launch: bool, asked: bool) {
+    let _one = TICK.lock().unwrap_or_else(|e| e.into_inner());
     match std::env::current_exe() {
-        Ok(exe) => tick_for(&exe, now, launch),
+        Ok(exe) => tick_for(&exe, now, launch, asked),
         Err(_) => set_ready(None),
     }
 }
 
-/// One wake of the thread, for the executable at `exe`.
-fn tick_for(exe: &Path, now: u64, launch: bool) {
+/// A person asked for a check (Settings → About): it runs now, on a thread
+/// of its own, also when the timed check is off. When it ends, `message`
+/// is posted to `window`; `last_result` then says what it found.
+pub fn check_now(window: isize, message: u32) {
+    let _ = std::thread::Builder::new().name("update check".into()).stack_size(256 * 1024).spawn(move || {
+        tick_now(unix_now(), false, true);
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::PostMessageW,
+        };
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as *mut _)), message, WPARAM(0), LPARAM(0));
+        }
+    });
+}
+
+/// What the last check found, as update.json records it.
+pub fn last_result() -> String {
+    storage::read_json::<State>(&state_path()).last_result
+}
+
+/// One wake of the thread, for the executable at `exe`. `asked`: a person
+/// asked for it, so it runs whether or not it is due or the check is on.
+fn tick_for(exe: &Path, now: u64, launch: bool, asked: bool) {
     let path = state_path();
     let mut state: State = storage::read_json(&path);
     if let Some(target) = dev_build(exe) {
         set_ready(None);
         let result = dev_build_result(&target);
-        if ENABLED.load(Ordering::Relaxed) && state.last_result != result {
+        if (asked || ENABLED.load(Ordering::Relaxed)) && state.last_result != result {
             state.last_check = now;
             state.last_result = result;
             let _ = storage::write_json(&path, &state);
@@ -320,11 +349,18 @@ fn tick_for(exe: &Path, now: u64, launch: bool) {
     }
     // A package that is ready stays ready, also with the check off.
     set_ready(ready_in(&state, &update_dir()));
-    if !ENABLED.load(Ordering::Relaxed) {
+    if !asked && !ENABLED.load(Ordering::Relaxed) {
         return;
     }
     let url = MANIFEST_URL.lock().map(|u| u.clone()).unwrap_or_default();
-    if url.is_empty() || !due(state.last_check, now, launch) {
+    if url.is_empty() {
+        if asked {
+            state.last_result = "no update address".to_string();
+            let _ = storage::write_json(&path, &state);
+        }
+        return;
+    }
+    if !asked && !due(state.last_check, now, launch) {
         return;
     }
     // Recorded before going out, so a check that hangs or crashes still

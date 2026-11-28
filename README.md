@@ -97,7 +97,8 @@ The runs, the method and the limits are in
   [known limitations](docs/extensions.md).
 - **Light, dark or system theme.** The animations obey the Windows setting.
 - **Signed updates** with an Ed25519 signature. Nea checks every 4 hours
-  and shows **Update** when a new version is ready.
+  and shows **Update** when a new version is ready. Settings → About →
+  **Check now** checks at once.
 
 The status of each feature and the screenshots are in
 [docs/features.md](docs/features.md). The [showcase](docs/showcase/README.md)

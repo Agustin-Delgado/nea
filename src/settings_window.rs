@@ -105,6 +105,7 @@ const ID_PROFILE_LOCK_NOTE: i32 = 156;
 const ID_DEFAULT_BROWSER: i32 = 157;
 const ID_USAGE_LOG: i32 = 158;
 const ID_USAGE_LOG_LABEL: i32 = 159;
+const ID_CHECK_NOW: i32 = 190;
 /// The side list's entries: `ID_NAV + page`.
 const ID_NAV: i32 = 160;
 
@@ -1028,7 +1029,8 @@ fn controls() -> Vec<Spec> {
     // About: the version, updates, and what tests use.
     s.page = Some(6);
     s.title("About");
-    s.text("", (x, 64, w, 22), ID_VERSION, SS_ENDELLIPSIS, Look::Body);
+    s.text("", (x, 64, w - 128, 22), ID_VERSION, SS_ENDELLIPSIS, Look::Body);
+    s.button("Check now", ID_CHECK_NOW, (x + w - 120, 59, 120, 30));
     s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version once a day", x, 100, w);
     s.heading("Testing", 156);
     s.check(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", x, 190, w);
@@ -1635,6 +1637,36 @@ fn version_line() -> String {
     line
 }
 
+/// The updater posts this to Settings when a check asked for here ends.
+const WM_APP_CHECKED: u32 = WM_APP + 0x61;
+
+fn check_now(st: &State) -> Outcome {
+    status(st, "Checking for a new version…");
+    updater::check_now(st.hwnd.0 as isize, WM_APP_CHECKED);
+    Outcome::Nothing
+}
+
+/// What a check found, said for a person (`updater::last_result` is the
+/// line update.json keeps).
+pub fn check_result_line(result: &str, ready: Option<&str>) -> String {
+    if let Some(version) = ready {
+        return format!("Nea {version} is ready. Click Update in the window, or open Nea again.");
+    }
+    match result {
+        "no new version" => "Nea is up to date.".to_string(),
+        "no update address" => "Nea has no address to check for updates.".to_string(),
+        r if r.starts_with("development build") => "A development build does not update.".to_string(),
+        "" => "Nea could not check.".to_string(),
+        r => format!("Nea could not check: {r}"),
+    }
+}
+
+fn checked(st: &State) {
+    set_text(st.version, &version_line());
+    let line = check_result_line(&updater::last_result(), updater::ready_version().as_deref());
+    status(st, &line);
+}
+
 fn toggle_updates(st: &mut State, flip: bool) -> Outcome {
     unsafe {
         if flip {
@@ -2113,6 +2145,7 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_TRACKERS_LABEL, STN_CLICKED) => toggle_trackers(st, true),
         (ID_UPDATES, BN_CLICKED_CODE) => toggle_updates(st, false),
         (ID_UPDATES_LABEL, STN_CLICKED) => toggle_updates(st, true),
+        (ID_CHECK_NOW, BN_CLICKED_CODE) => check_now(st),
         (ID_EXT_TOGGLE | ID_EXT_PIN | ID_EXT_RELOAD | ID_EXT_REMOVE | ID_EXT_LOAD, BN_CLICKED_CODE) => {
             let command = match id {
                 ID_EXT_TOGGLE => ExtensionCommand::Toggle,
@@ -2322,6 +2355,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_CLOSE => {
             close();
+            LRESULT(0)
+        }
+        WM_APP_CHECKED => {
+            with_state(|st| checked(st));
             LRESULT(0)
         }
         WM_DPICHANGED => {
