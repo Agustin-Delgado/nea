@@ -199,6 +199,25 @@ crashes, the engine recovers and the tabs do not change. If WebView2 is not
 installed or is updating, Nea tries again after 1 s, 2 s, 4 s… (at most each
 minute), and the tabs load when the engine is available.
 
+### Usage log
+
+To find problems that occur during daily use, turn on **Settings → About →
+Keep a usage log on this computer** (`"usage_log": true` in `settings.json`).
+It is off by default. Nea writes `usage.log` in the data folder, one JSON
+object on each line. At 4 MB the file becomes `usage.1.log` and a new file
+starts. Nea does not send the log. Only a person or a tool with access to the
+data folder can read it.
+
+| `kind` | Contents |
+|---|---|
+| `sample` | Each minute: `mb` (private working set of Nea and all its engine processes), `private_mb` (their private bytes), `largest_private_mb` (the five largest processes), `processes`, `cpu_s` (processor seconds since the last sample), `system_load` and `system_commit` (percent), and the tabs: `tabs`, `live` (with a web view), `suspended`, `loading`, `minimized`. |
+| `start`, `exit` | The version, the profile, the number of tabs and the tab layout. |
+| `navigation_failed` | The site (only the host, not the full address). |
+| `process_failed` | The engine's failure kind and the site of the tab. |
+| `discard` | The site, how long the tab was idle, and whether it was pinned. |
+| `pressure` | The memory pressure level changed (`from`, `to`). |
+| `log_on` | The log started, with the version. |
+
 ### Read a crash.log
 
 The frames in `crash.log` are offsets, such as `nea.exe+0x1A2B3C`: the

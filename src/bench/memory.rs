@@ -88,10 +88,20 @@ pub fn snapshot() -> Vec<ProcessEntry> {
 /// Private working set of one process, or 0 when it can't be opened (gone,
 /// or another user's).
 pub fn private_working_set(pid: u32) -> u64 {
+    counters(pid).map_or(0, |c| c.PrivateWorkingSetSize as u64)
+}
+
+/// Private bytes (commit) of one process, or 0: what it holds also when
+/// its working set was trimmed, so a leak shows here first.
+pub fn private_bytes(pid: u32) -> u64 {
+    counters(pid).map_or(0, |c| c.PrivateUsage as u64)
+}
+
+fn counters(pid: u32) -> Option<PROCESS_MEMORY_COUNTERS_EX2> {
     unsafe {
         let Ok(process): windows::core::Result<HANDLE> = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
         else {
-            return 0;
+            return None;
         };
         let mut counters = PROCESS_MEMORY_COUNTERS_EX2 {
             cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32,
@@ -104,7 +114,7 @@ pub fn private_working_set(pid: u32) -> u64 {
         )
         .is_ok();
         let _ = CloseHandle(process);
-        if ok { counters.PrivateWorkingSetSize as u64 } else { 0 }
+        ok.then_some(counters)
     }
 }
 

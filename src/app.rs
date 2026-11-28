@@ -415,6 +415,7 @@ pub fn run() -> windows::core::Result<()> {
     crate::updater::notify(hwnd.0 as isize, update_ui::WM_APP_UPDATE);
     crate::updater::start(&settings);
     let bench_on = crate::bench::wanted(settings.bench_enabled);
+    crate::journal::set_enabled(settings.usage_log);
 
     let mut omnibar = Box::new(Omnibar::create(hwnd, on_omnibar));
     crate::omnibar::register(&omnibar);
@@ -497,6 +498,19 @@ pub fn run() -> windows::core::Result<()> {
     }
     // Before the window shows: a locked profile never draws its pages.
     with_app(|app| app.lock_at_start());
+    with_app(|app| {
+        let tabs = app.tabs.all().count();
+        crate::journal::event(
+            "start",
+            serde_json::json!({
+                "version": crate::updater::CURRENT_VERSION,
+                "profile": crate::profile_launch::current(),
+                "tabs": tabs,
+                "vertical": app.vertical,
+                "compact": app.compact,
+            }),
+        );
+    });
     // The link this process started with, from another app.
     if let Some(link) = crate::default_browser::take_startup_link() {
         with_app(|app| app.open_tab(&link, None));
@@ -1143,6 +1157,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_DESTROY => {
+            crate::journal::event("exit", serde_json::json!({}));
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -1763,6 +1778,16 @@ impl App {
             return;
         }
         self.fullscreen_tab_leaves(id);
+        if crate::journal::enabled()
+            && let Some(tab) = self.tabs.get(id)
+            && matches!(tab.live, Live::Ready(_))
+        {
+            let idle = tab.last_active.elapsed().as_secs();
+            crate::journal::event(
+                "discard",
+                serde_json::json!({ "site": crate::journal::site(&tab.url), "idle_s": idle, "pinned": tab.pinned }),
+            );
+        }
         // Loaded again later, the page is no longer the window a page opened.
         self.popups.openings.forget_page(id);
         if let Some(tab) = self.tabs.get_mut(id) {
@@ -1771,6 +1796,20 @@ impl App {
             }
             tab.loading = false;
         }
+    }
+
+    /// The tabs, counted for the usage log.
+    fn journal_tabs(&self) -> crate::journal::Tabs {
+        let mut tabs = crate::journal::Tabs { minimized: self.memory.minimized(), ..Default::default() };
+        for tab in self.tabs.all() {
+            tabs.total += 1;
+            tabs.loading += usize::from(tab.loading);
+            if let Live::Ready(web) = &tab.live {
+                tabs.live += 1;
+                tabs.suspended += usize::from(web.suspended);
+            }
+        }
+        tabs
     }
 
     fn keeps_awake(&self, url: &str) -> bool {
@@ -1818,6 +1857,10 @@ impl App {
 
     fn sleep_tick(&mut self) {
         let pressure = system_pressure(self.settings.memory_pressure_percent);
+        crate::journal::pressure(&format!("{pressure:?}"));
+        if crate::journal::sample_due(Instant::now()) {
+            crate::journal::sample(self.journal_tabs());
+        }
         self.sleep_pass(pressure);
         self.engine_trim();
         self.idle_trim();
@@ -2052,6 +2095,12 @@ impl App {
             }
             Event::NavigationCompleted(id, ok) => {
                 self.page_arrived();
+                if !ok && let Some(tab) = self.tabs.get(id) {
+                    crate::journal::event(
+                        "navigation_failed",
+                        serde_json::json!({ "site": crate::journal::site(&tab.url) }),
+                    );
+                }
                 let records = self.tabs.records(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.loading = false;

@@ -1,0 +1,226 @@
+//! The usage log: a detailed record of how this copy of Nea behaves day to
+//! day, for finding what goes wrong. Off by default; Settings → About turns
+//! it on. It stays on this computer: nothing reads it but a person (or a
+//! tool) with access to the data folder. Nea never sends it anywhere.
+//!
+//! `usage.log` in the data folder, one JSON object per line:
+//! - `sample`, once a minute: the memory of Nea and all its engine processes
+//!   (`mb` private working set, `private_mb` private bytes, the five largest),
+//!   their processor time since the last sample, the system's memory load and
+//!   commit, and the tabs (how many, with a view, suspended, loading).
+//! - events: `start`, `navigation_failed` (the site only, not the address),
+//!   `process_failed`, `discard`, `pressure` (the level changed), `exit`.
+//!
+//! Hangs, stalls and crashes stay in `hang.log` and `crash.log` (`diag`).
+//! The file is capped: at `MAX_BYTES` it moves to `usage.1.log` and a new
+//! one starts, so the two hold several days.
+
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use windows::Win32::{
+    Foundation::{CloseHandle, FILETIME},
+    System::{
+        SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    },
+};
+
+const FILE: &str = "usage.log";
+const OLD_FILE: &str = "usage.1.log";
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// How often the app asks for a sample.
+pub const SAMPLE_EVERY: Duration = Duration::from_secs(60);
+
+static ON: AtomicBool = AtomicBool::new(false);
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+/// Serializes the writes of the UI thread and of the sampling threads.
+static WRITE: Mutex<()> = Mutex::new(());
+/// The tree's processor time at the last sample, by process, in 100 ns.
+static LAST_CPU: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+
+/// Where the log goes; called once at start, before any event.
+pub fn install(dir: &Path) {
+    let _ = DIR.set(dir.to_path_buf());
+}
+
+/// The setting changed (or was read at start).
+pub fn set_enabled(on: bool) {
+    let was = ON.swap(on, Ordering::Relaxed);
+    if on && !was {
+        event("log_on", json!({ "version": crate::updater::CURRENT_VERSION }));
+    }
+}
+
+pub fn enabled() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// What the app knows about its tabs and window at a sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tabs {
+    pub total: usize,
+    /// With a web view.
+    pub live: usize,
+    pub suspended: usize,
+    pub loading: usize,
+    pub minimized: bool,
+}
+
+/// The pressure level of the last tick; a change is an event.
+static PRESSURE: Mutex<String> = Mutex::new(String::new());
+/// When the last sample was asked for.
+static LAST_SAMPLE: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The memory pressure of this tick: written when it differs from the last.
+pub fn pressure(level: &str) {
+    if !enabled() {
+        return;
+    }
+    let mut last = PRESSURE.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != level {
+        if !last.is_empty() || level != "None" {
+            event("pressure", json!({ "from": *last, "to": level }));
+        }
+        *last = level.to_string();
+    }
+}
+
+/// Whether a sample is due at `now`; true marks it as taken.
+pub fn sample_due(now: Instant) -> bool {
+    if !enabled() {
+        return false;
+    }
+    let mut last = LAST_SAMPLE.lock().unwrap_or_else(|e| e.into_inner());
+    if due(*last, now) {
+        *last = Some(now);
+        return true;
+    }
+    false
+}
+
+/// The first sample is due at once, the next ones `SAMPLE_EVERY` apart.
+pub fn due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= SAMPLE_EVERY)
+}
+
+/// An event, written at once (they are rare).
+pub fn event(kind: &str, fields: Value) {
+    if !enabled() {
+        return;
+    }
+    write(&line(kind, fields));
+}
+
+/// A sample: measuring the process tree takes a few milliseconds, so it
+/// runs on a thread of its own.
+pub fn sample(tabs: Tabs) {
+    if !enabled() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("usage sample".into()).spawn(move || {
+        let tree = crate::bench::memory::measure_tree(std::process::id());
+        let pids: Vec<u32> = std::iter::once(tree.root.pid).chain(tree.children.iter().map(|c| c.pid)).collect();
+        let now: Vec<(u32, u64)> = pids.iter().map(|&pid| (pid, cpu_time(pid))).collect();
+        let cpu = {
+            let mut last = LAST_CPU.lock().unwrap_or_else(|e| e.into_inner());
+            let delta = cpu_delta(&last, &now);
+            *last = now;
+            delta
+        };
+        let mb = |bytes: u64| (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0;
+        // Private bytes stay when a working set is trimmed: a leak shows there.
+        let mut held: Vec<u64> = pids.iter().map(|&pid| crate::bench::memory::private_bytes(pid)).collect();
+        let held_total: u64 = held.iter().sum();
+        held.sort_unstable_by(|a, b| b.cmp(a));
+        held.truncate(5);
+        let (load, commit) = system_load();
+        let fields = json!({
+            "mb": mb(tree.total),
+            "private_mb": mb(held_total),
+            "processes": pids.len(),
+            "largest_private_mb": held.into_iter().map(mb).collect::<Vec<_>>(),
+            "cpu_s": (cpu as f64 / 1e7 * 100.0).round() / 100.0,
+            "system_load": load,
+            "system_commit": commit,
+            "tabs": tabs.total,
+            "live": tabs.live,
+            "suspended": tabs.suspended,
+            "loading": tabs.loading,
+            "minimized": tabs.minimized,
+        });
+        write(&line("sample", fields));
+    });
+}
+
+/// Processor time used since the last sample by the processes that were
+/// there both times, plus all of a new process's time. In 100 ns units.
+pub fn cpu_delta(before: &[(u32, u64)], now: &[(u32, u64)]) -> u64 {
+    now.iter()
+        .map(|(pid, t)| match before.iter().find(|(p, _)| p == pid) {
+            Some((_, b)) => t.saturating_sub(*b),
+            None => *t,
+        })
+        .sum()
+}
+
+fn cpu_time(pid: u32) -> u64 {
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return 0 };
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        let ok = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user).is_ok();
+        let _ = CloseHandle(process);
+        if ok { ticks(kernel) + ticks(user) } else { 0 }
+    }
+}
+
+/// The system's memory load and commit, in percent.
+fn system_load() -> (u32, u32) {
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_err() {
+        return (0, 0);
+    }
+    (status.dwMemoryLoad, crate::memory::commit_percent(status.ullTotalPageFile, status.ullAvailPageFile))
+}
+
+/// One line: the time (`t`), the kind and the fields.
+pub fn line(kind: &str, fields: Value) -> String {
+    let mut object = serde_json::Map::new();
+    object.insert("t".into(), Value::String(crate::diag::stamp()));
+    object.insert("kind".into(), Value::String(kind.to_string()));
+    if let Value::Object(map) = fields {
+        object.extend(map);
+    }
+    Value::Object(object).to_string()
+}
+
+/// The site of an address, for the log: the host only.
+pub fn site(url: &str) -> String {
+    crate::omnibox::display_host(url).to_string()
+}
+
+fn write(line: &str) {
+    let Some(dir) = DIR.get() else { return };
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(FILE);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_BYTES) {
+        let _ = std::fs::rename(&path, dir.join(OLD_FILE));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+#[cfg(all(test, nea_tests))]
+#[path = "../tests/unit/journal.rs"]
+#[rustfmt::skip]
+mod tests;

@@ -656,6 +656,12 @@ impl App {
     }
 
     pub(super) fn process_failed(&mut self, id: u64, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+        if let Some(tab) = self.tabs.get(id) {
+            crate::journal::event(
+                "process_failed",
+                serde_json::json!({ "kind": kind.0, "site": crate::journal::site(&tab.url) }),
+            );
+        }
         match response(kind) {
             Response::Nothing => {}
             Response::Reload => {

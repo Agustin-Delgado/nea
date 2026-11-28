@@ -75,6 +75,8 @@ pub struct Settings {
     pub update_url: String,
     /// The local pipe scripts drive the browser through (tests only).
     pub bench_enabled: bool,
+    /// Keep a detailed log of how Nea runs, on this computer only (`journal`).
+    pub usage_log: bool,
     /// Offer to save a password after a login (filling is always on request).
     pub passwords_offer: bool,
     /// Origins where saving is never offered ("Never for this site").
@@ -105,6 +107,7 @@ impl Default for Settings {
             check_updates: true,
             update_url: String::new(),
             bench_enabled: false,
+            usage_log: false,
             passwords_offer: true,
             passwords_never: BTreeSet::new(),
             notifications: BTreeMap::new(),

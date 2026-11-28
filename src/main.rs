@@ -28,6 +28,7 @@ mod http;
 mod image;
 mod inject;
 mod installer;
+mod journal;
 mod legacy;
 mod lock_screen;
 mod memory;
@@ -128,6 +129,7 @@ fn main() -> windows::core::Result<()> {
         return Ok(());
     }
     diag::install(&storage::data_dir());
+    journal::install(&storage::data_dir());
     app::run()?;
     // The window closed and saved the session: the update goes in, and the
     // new version starts.

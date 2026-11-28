@@ -103,6 +103,8 @@ const ID_PROFILE_LOCK_AFTER_LABEL: i32 = 154;
 const ID_PROFILE_LOCK_AFTER: i32 = 155;
 const ID_PROFILE_LOCK_NOTE: i32 = 156;
 const ID_DEFAULT_BROWSER: i32 = 157;
+const ID_USAGE_LOG: i32 = 158;
+const ID_USAGE_LOG_LABEL: i32 = 159;
 /// The side list's entries: `ID_NAV + page`.
 const ID_NAV: i32 = 160;
 
@@ -205,6 +207,7 @@ struct State {
     updates: HWND,
     version: HWND,
     bench: HWND,
+    usage_log: HWND,
     trackers: HWND,
     passwords_offer: HWND,
     tab_layout: HWND,
@@ -1029,6 +1032,13 @@ fn controls() -> Vec<Spec> {
     s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version once a day", x, 100, w);
     s.heading("Testing", 156);
     s.check(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", x, 190, w);
+    s.check(ID_USAGE_LOG, ID_USAGE_LOG_LABEL, "Keep a usage log on this computer", x, 226, w);
+    s.note(
+        "Memory, processor time, tabs and errors, once a minute, in usage.log in the data folder. Nea does not send it.",
+        (x + 28, 254, w - 28, 40),
+        -1,
+        0,
+    );
 
     // On every page: what Nea did last, and Close.
     s.page = None;
@@ -1313,6 +1323,7 @@ impl Build {
                         updates: self.item(ID_UPDATES),
                         version: self.item(ID_VERSION),
                         bench: self.item(ID_BENCH),
+                        usage_log: self.item(ID_USAGE_LOG),
                         trackers: self.item(ID_TRACKERS),
                         passwords_offer: self.item(ID_PASSWORDS_OFFER),
                         status_after_import: false,
@@ -1659,10 +1670,28 @@ fn toggle_bench(st: &mut State, flip: bool) -> Outcome {
     Outcome::Changed
 }
 
+fn toggle_usage_log(st: &mut State, flip: bool) -> Outcome {
+    unsafe {
+        if flip {
+            let checked = SendMessageW(st.usage_log, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize;
+            let next = if checked { BST_UNCHECKED } else { BST_CHECKED };
+            SendMessageW(st.usage_log, BM_SETCHECK, Some(WPARAM(next.0 as usize)), None);
+        }
+        st.settings.usage_log = SendMessageW(st.usage_log, BM_GETCHECK, None, None).0 == BST_CHECKED.0 as isize;
+    }
+    let on = st.settings.usage_log;
+    status(st, if on { "Nea keeps a usage log in its data folder." } else { "Nea keeps no usage log." });
+    Outcome::Changed
+}
+
 fn fill_bench(st: &State) {
     let check = if st.settings.bench_enabled { BST_CHECKED } else { BST_UNCHECKED };
     unsafe {
         SendMessageW(st.bench, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
+    }
+    let check = if st.settings.usage_log { BST_CHECKED } else { BST_UNCHECKED };
+    unsafe {
+        SendMessageW(st.usage_log, BM_SETCHECK, Some(WPARAM(check.0 as usize)), None);
     }
     let check = if st.settings.block_trackers { BST_CHECKED } else { BST_UNCHECKED };
     unsafe {
@@ -2077,6 +2106,8 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_KEY_RESET, BN_CLICKED_CODE) => reset_key(st),
         (ID_BENCH, BN_CLICKED_CODE) => toggle_bench(st, false),
         (ID_BENCH_LABEL, STN_CLICKED) => toggle_bench(st, true),
+        (ID_USAGE_LOG, BN_CLICKED_CODE) => toggle_usage_log(st, false),
+        (ID_USAGE_LOG_LABEL, STN_CLICKED) => toggle_usage_log(st, true),
         (ID_CLOSE, BN_CLICKED_CODE) => Outcome::Close,
         (ID_TRACKERS, BN_CLICKED_CODE) => toggle_trackers(st, false),
         (ID_TRACKERS_LABEL, STN_CLICKED) => toggle_trackers(st, true),

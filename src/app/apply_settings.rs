@@ -57,6 +57,7 @@ impl App {
             }
         }
         crate::updater::configure(&self.settings);
+        crate::journal::set_enabled(self.settings.usage_log);
         if bench_changed {
             crate::bench::set_enabled(self.hwnd, crate::bench::wanted(self.settings.bench_enabled));
         }
