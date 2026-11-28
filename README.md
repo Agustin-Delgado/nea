@@ -81,8 +81,9 @@ The runs, the method and the limits are in
 
 - **One field** for addresses and searches, with suggestions from the local
   history. Nea sends nothing until you press Enter.
-- **Tab strip on top or on the side.** You can hide it. It has pinned tabs,
-  colored groups and a search for tabs by name.
+- **Tab strip on top or on the side.** You can hide it, or make the column
+  narrow with only the icons (Ctrl+Alt+S). It has pinned tabs, colored groups
+  and a search for tabs by name.
 - **Split view**: two pages side by side.
 - **Private tabs** with their own InPrivate profile.
 - **Reader mode**, **floating video** and **hide element** for each site.
@@ -171,6 +172,7 @@ release.
 | New tab / close tab / reopen closed tab | Ctrl+T / Ctrl+W / Ctrl+Shift+T |
 | New private tab | Ctrl+Shift+N |
 | Tab strip on top or on the side / hide tabs | Ctrl+Shift+S / Ctrl+S |
+| Side tabs: icons only / with titles | Ctrl+Alt+S |
 | Find in page | Ctrl+F |
 | Reader mode | Ctrl+Shift+R |
 | Split view | Ctrl+Alt+N |

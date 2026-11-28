@@ -86,6 +86,10 @@ pub(super) fn sidebar_label(collapsed: bool) -> &'static str {
     if collapsed { "Show tabs" } else { "Hide tabs" }
 }
 
+pub(super) fn compact_label(compact: bool) -> &'static str {
+    if compact { "Show tab titles" } else { "Show icons only" }
+}
+
 /// The frame Windows puts around a maximized window, off the monitor.
 fn frame_thickness(hwnd: HWND) -> i32 {
     unsafe {
@@ -230,15 +234,21 @@ impl App {
     /// Tabs on top or at the side, column shown or hidden: from the
     /// shortcut, the menus or Settings, which all show the result.
     pub(super) fn set_tab_layout(&mut self, vertical: bool, collapsed: bool) {
-        if (self.vertical, self.collapsed) == (vertical, collapsed) {
+        self.set_tab_layout_with(vertical, collapsed, self.compact);
+    }
+
+    /// The same, with the column's titles shown or not (`compact`).
+    pub(super) fn set_tab_layout_with(&mut self, vertical: bool, collapsed: bool, compact: bool) {
+        if (self.vertical, self.collapsed, self.compact) == (vertical, collapsed, compact) {
             return;
         }
         self.vertical = vertical;
         self.collapsed = collapsed;
+        self.compact = compact;
         self.session_dirty = true;
         self.relayout();
         self.sync_frame_menu();
-        crate::settings_window::set_tab_layout(vertical, collapsed);
+        crate::settings_window::set_tab_layout(vertical, collapsed, compact);
     }
 
     /// Right click on the column's empty space (in a row of tabs that space
@@ -250,6 +260,7 @@ impl App {
         const NEW_TAB: usize = 3;
         const RESTART: usize = 4;
         const NEW_SPACE: usize = 5;
+        const COMPACT: usize = 6;
         let mut menu = Menu::new();
         menu.item(NEW_TAB, &self.with_chord("New tab", Command::NewTab));
         let room = self.tabs.spaces.len() < crate::spaces::MAX_SPACES;
@@ -258,6 +269,9 @@ impl App {
         menu.separator();
         menu.item(TAB_LAYOUT, &self.with_chord(layout_label(self.vertical), Command::ToggleTabLayout));
         menu.item(SIDEBAR, &self.with_chord(sidebar_label(self.collapsed), Command::ToggleSidebar));
+        if self.vertical && !self.collapsed {
+            menu.item(COMPACT, &self.with_chord(compact_label(self.compact), Command::ToggleCompactTabs));
+        }
         if let Some(version) = &self.update {
             menu.separator();
             menu.item(RESTART, &super::update_ui::restart_label(version));
@@ -266,6 +280,7 @@ impl App {
         match chosen {
             TAB_LAYOUT => self.run(Command::ToggleTabLayout),
             SIDEBAR => self.run(Command::ToggleSidebar),
+            COMPACT => self.run(Command::ToggleCompactTabs),
             NEW_TAB => self.run(Command::NewTab),
             NEW_SPACE => self.run(Command::NewSpace),
             RESTART => self.restart_to_update(),

@@ -18,6 +18,7 @@ You can change all shortcuts in Settings (Ctrl+,).
 | Previous space / next space, on a touchpad | Swipe sideways with two fingers over the tabs |
 | Tab strip on top / on the side | Ctrl+Shift+S |
 | Hide tabs / show tabs | Ctrl+S |
+| Side tabs: icons only / with titles | Ctrl+Alt+S |
 | Find in page | Ctrl+F |
 | Duplicate tab | Ctrl+Shift+D |
 | Copy address / paste and go | Ctrl+Shift+C / Ctrl+Shift+V |
@@ -37,9 +38,10 @@ You can change all shortcuts in Settings (Ctrl+,).
 | Settings | Ctrl+, |
 
 To put the tab strip on top or on the side, use Settings → Tabs → Position.
-You can also hide the tabs there. The right-click menu of a tab, or of the
-empty area of the tab strip, has the same commands: "Tabs on the side" and
-"Tabs on top".
+You can also hide the tabs there. "Side, icons only" makes the column
+narrow: it shows only the icon of each tab. The right-click menu of a tab, or
+of the empty area of the tab strip, has the same commands: "Tabs on the
+side", "Tabs on top" and "Show icons only" or "Show tab titles".
 
 Another program can hold a shortcut for the full system. For example,
 PowerToys often holds Ctrl+Shift+S. In that case, the shortcut list in

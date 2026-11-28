@@ -123,7 +123,9 @@ const PAGES: [&str; 7] = ["General", "Memory", "Shortcuts", "Privacy", "Extensio
 const DIVIDERS: [(usize, i32); 6] = [(0, 196), (0, 278), (1, 204), (3, 156), (5, 326), (6, 140)];
 /// Where the tabs go: the first thing in Settings, since the shortcut alone
 /// went unnoticed (and another program may hold it).
-const TAB_LAYOUTS: [(bool, &str); 2] = [(false, "On top"), (true, "On the side")];
+/// On the side, icons only, and the name.
+const TAB_LAYOUTS: [(bool, bool, &str); 3] =
+    [(false, false, "On top"), (true, false, "On the side"), (true, true, "Side, icons only")];
 /// Where the field floats over the page.
 const FIELD_POSITIONS: [(FieldPosition, &str); 3] =
     [(FieldPosition::Top, "Top"), (FieldPosition::Middle, "Middle"), (FieldPosition::Bottom, "Bottom")];
@@ -293,7 +295,7 @@ struct Colors {
 /// Who handles an extension command chosen in Settings.
 type ExtensionHandler = fn(ExtensionCommand, Option<usize>);
 /// Who applies the tab layout (vertical, collapsed).
-type LayoutHandler = fn(bool, bool);
+type LayoutHandler = fn(bool, bool, bool);
 /// Who handles what the Profiles group asks for.
 type ProfileHandler = fn(ProfileCommand);
 /// One row of the Profiles list: id, name and lock options.
@@ -314,7 +316,8 @@ thread_local! {
     /// it in the session rather than in the settings.
     static LAYOUT_HANDLER: Cell<Option<LayoutHandler>> = const { Cell::new(None) };
     /// The layout in force, for the controls (also before the window opens).
-    static TAB_LAYOUT: Cell<(bool, bool)> = const { Cell::new((false, false)) };
+    /// Tabs on the side, hidden, icons only.
+    static TAB_LAYOUT: Cell<(bool, bool, bool)> = const { Cell::new((false, false, false)) };
     static COLORS: Cell<Colors> = Cell::new(Colors::default());
     /// The palette and scale, and the wells: read while painting, which can
     /// happen while the state is borrowed.
@@ -338,8 +341,8 @@ enum Outcome {
     /// Handed to the app once the state is no longer borrowed (it calls back
     /// into `set_extensions`).
     Extension(ExtensionCommand, Option<usize>),
-    /// A tab layout (vertical, collapsed) for the app, applied at once.
-    Layout(bool, bool),
+    /// A tab layout (vertical, collapsed, compact) for the app, applied at once.
+    Layout(bool, bool, bool),
     /// Handed to the app once the state is no longer borrowed (it calls back
     /// into `set_profiles`).
     Profile(ProfileCommand),
@@ -569,20 +572,20 @@ pub fn sync(current: &Settings) {
 }
 
 /// Who applies a tab layout picked here.
-pub fn set_layout_handler(handler: fn(bool, bool)) {
+pub fn set_layout_handler(handler: fn(bool, bool, bool)) {
     LAYOUT_HANDLER.with(|h| h.set(Some(handler)));
 }
 
 /// The app's tab layout changed (or is told for the first time): the
 /// controls follow it.
-pub fn set_tab_layout(vertical: bool, collapsed: bool) {
-    TAB_LAYOUT.with(|l| l.set((vertical, collapsed)));
+pub fn set_tab_layout(vertical: bool, collapsed: bool, compact: bool) {
+    TAB_LAYOUT.with(|l| l.set((vertical, collapsed, compact)));
     with_state(|st| fill_tab_layout(st));
 }
 
 fn fill_tab_layout(st: &State) {
-    let (vertical, collapsed) = TAB_LAYOUT.with(|l| l.get());
-    let index = TAB_LAYOUTS.iter().position(|(v, _)| *v == vertical).unwrap_or(0);
+    let (vertical, collapsed, compact) = TAB_LAYOUT.with(|l| l.get());
+    let index = TAB_LAYOUTS.iter().position(|(v, c, _)| *v == vertical && (*c == compact || !vertical)).unwrap_or(0);
     let check = if collapsed { BST_CHECKED } else { BST_UNCHECKED };
     unsafe {
         SendMessageW(st.tab_layout, CB_SETCURSEL, Some(WPARAM(index)), None);
@@ -592,10 +595,10 @@ fn fill_tab_layout(st: &State) {
 
 /// Hands a layout picked here to the app (after the state is released: the
 /// app calls back into `set_tab_layout`).
-fn emit_layout(vertical: bool, collapsed: bool) {
-    TAB_LAYOUT.with(|l| l.set((vertical, collapsed)));
+fn emit_layout(vertical: bool, collapsed: bool, compact: bool) {
+    TAB_LAYOUT.with(|l| l.set((vertical, collapsed, compact)));
     if let Some(handler) = LAYOUT_HANDLER.with(|h| h.get()) {
-        handler(vertical, collapsed);
+        handler(vertical, collapsed, compact);
     }
 }
 
@@ -1256,7 +1259,7 @@ impl Build {
                 Finish::SelectTexts(i) => {
                     let (id, names): (i32, Vec<&str>) = match i {
                         0 => (ID_THEME, THEMES.iter().map(|(_, n)| *n).collect()),
-                        1 => (ID_TAB_LAYOUT, TAB_LAYOUTS.iter().map(|(_, n)| *n).collect()),
+                        1 => (ID_TAB_LAYOUT, TAB_LAYOUTS.iter().map(|(_, _, n)| *n).collect()),
                         2 => (ID_FIELD_POSITION, FIELD_POSITIONS.iter().map(|(_, n)| *n).collect()),
                         3 => (ID_PASSWORDS_OFFER, OFFER_CHOICES.iter().map(|(_, n)| *n).collect()),
                         _ => (ID_PROFILE_LOCK_AFTER, LOCK_AFTER_CHOICES.iter().map(|(_, n)| *n).collect()),
@@ -2005,14 +2008,14 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_SEARCH | ID_SUSPEND | ID_DISCARD | ID_PRESSURE, EN_KILLFOCUS) => commit_field(st, id),
         (ID_TAB_LAYOUT, CBN_SELCHANGE) => {
             let index = unsafe { SendMessageW(st.tab_layout, CB_GETCURSEL, None, None).0 };
-            let (_, collapsed) = TAB_LAYOUT.with(|l| l.get());
+            let (_, collapsed, _) = TAB_LAYOUT.with(|l| l.get());
             match TAB_LAYOUTS.get(index.max(0) as usize) {
-                Some((vertical, _)) => Outcome::Layout(*vertical, collapsed),
+                Some((vertical, compact, _)) => Outcome::Layout(*vertical, collapsed, *compact),
                 None => Outcome::Nothing,
             }
         }
         (ID_COLLAPSED | ID_COLLAPSED_LABEL, _) if code == BN_CLICKED_CODE || code == STN_CLICKED => {
-            let (vertical, collapsed) = TAB_LAYOUT.with(|l| l.get());
+            let (vertical, collapsed, compact) = TAB_LAYOUT.with(|l| l.get());
             if id == ID_COLLAPSED_LABEL {
                 let check = if collapsed { BST_UNCHECKED } else { BST_CHECKED };
                 unsafe {
@@ -2028,7 +2031,7 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
                     "Tabs are visible."
                 },
             );
-            Outcome::Layout(vertical, now)
+            Outcome::Layout(vertical, now, compact)
         }
         (ID_SPLIT, BN_CLICKED_CODE) => toggle_split(st, false),
         (ID_SPLIT_LABEL, STN_CLICKED) => toggle_split(st, true),
@@ -2245,8 +2248,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     profile = Some(command);
                     Some(None)
                 }
-                Outcome::Layout(vertical, collapsed) => {
-                    layout = Some((vertical, collapsed));
+                Outcome::Layout(vertical, collapsed, compact) => {
+                    layout = Some((vertical, collapsed, compact));
                     Some(None)
                 }
                 Outcome::Changed => Some(Some(st.settings.clone())),
@@ -2275,8 +2278,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     crate::app::start_import(main, source);
                 }
             }
-            if let Some((vertical, collapsed)) = layout {
-                emit_layout(vertical, collapsed);
+            if let Some((vertical, collapsed, compact)) = layout {
+                emit_layout(vertical, collapsed, compact);
             }
             if let (Some((command, row)), Some(handler)) = (extension, EXTENSION_HANDLER.with(|h| h.get())) {
                 handler(command, row);

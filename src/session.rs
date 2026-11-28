@@ -30,6 +30,8 @@ pub struct Session {
     pub active: usize,
     pub vertical_tabs: bool,
     pub sidebar_collapsed: bool,
+    /// The column shows the icons only.
+    pub sidebar_compact: bool,
     /// left, top, right, bottom in screen pixels; None the first time.
     pub window: Option<[i32; 4]>,
     pub maximized: bool,

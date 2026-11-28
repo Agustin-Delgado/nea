@@ -20,6 +20,8 @@ pub enum Command {
     GoToTab(u8),
     ToggleTabLayout,
     ToggleSidebar,
+    /// The column with titles, or with the icons only.
+    ToggleCompactTabs,
     Find,
     DuplicateTab,
     CopyAddress,
@@ -83,6 +85,7 @@ impl Command {
                     Command::NextTab => "next_tab",
                     Command::ToggleTabLayout => "toggle_tab_layout",
                     Command::ToggleSidebar => "toggle_sidebar",
+                    Command::ToggleCompactTabs => "toggle_compact_tabs",
                     Command::Find => "find",
                     Command::DuplicateTab => "duplicate_tab",
                     Command::CopyAddress => "copy_address",
@@ -141,6 +144,7 @@ impl Command {
             Command::NextTab => "Next tab",
             Command::ToggleTabLayout => "Tabs on top / on the side",
             Command::ToggleSidebar => "Hide or show tabs",
+            Command::ToggleCompactTabs => "Side tabs: icons only or with titles",
             Command::Find => "Find in page",
             Command::DuplicateTab => "Duplicate tab",
             Command::CopyAddress => "Copy address",
@@ -268,6 +272,8 @@ fn defaults() -> Vec<(Chord, Command)> {
         (chord(true, false, false, VK_NEXT), Command::NextTab),
         (chord(true, true, false, key(b'S')), Command::ToggleTabLayout),
         (chord(true, false, false, key(b'S')), Command::ToggleSidebar),
+        // Nea's own chord: the other two layouts are Ctrl+S and Ctrl+Shift+S.
+        (chord(true, false, true, key(b'S')), Command::ToggleCompactTabs),
         (chord(true, false, false, key(b'F')), Command::Find),
         // Nea's own chord: Ctrl+D is the bookmark of every browser.
         (chord(true, true, false, key(b'D')), Command::DuplicateTab),

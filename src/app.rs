@@ -129,6 +129,7 @@ const MENU_POPUPS: usize = 16;
 const MENU_SPLIT: usize = 40;
 const MENU_UNSPLIT: usize = 41;
 const MENU_TAB_LAYOUT: usize = 42;
+const MENU_COMPACT: usize = 43;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -183,6 +184,8 @@ struct App {
     history: History,
     vertical: bool,
     collapsed: bool,
+    /// The column shows the icons only (`tabbar::layout_compact`).
+    compact: bool,
     layout: tabbar::Layout,
     surface: gfx::Surface,
     motion: tabbar::Motion,
@@ -446,6 +449,7 @@ pub fn run() -> windows::core::Result<()> {
         history,
         vertical: session.vertical_tabs,
         collapsed: session.sidebar_collapsed,
+        compact: session.sidebar_compact,
         layout: Default::default(),
         surface: Default::default(),
         motion: {
@@ -1191,6 +1195,7 @@ impl App {
             height,
             self.vertical,
             self.collapsed,
+            self.compact,
             &metrics,
             self.extension_slots(),
             self.zoom_shown(),
@@ -2271,6 +2276,11 @@ impl App {
             }
             Command::ToggleTabLayout => self.set_tab_layout(!self.vertical, false),
             Command::ToggleSidebar => self.set_tab_layout(self.vertical, !self.collapsed),
+            // From a top strip it goes to the column, with the icons only.
+            Command::ToggleCompactTabs => {
+                let compact = !self.vertical || !self.compact;
+                self.set_tab_layout_with(true, false, compact);
+            }
             Command::DuplicateTab => {
                 if let Some(tab) = self.tabs.active_tab() {
                     let (url, private) = (tab.url.clone(), tab.private);
@@ -2575,12 +2585,22 @@ impl App {
         self.append_space_items(&mut menu, id);
         menu.separator();
         menu.item(MENU_TAB_LAYOUT, &self.with_chord(frame_ui::layout_label(self.vertical), Command::ToggleTabLayout));
+        if self.vertical {
+            menu.item(
+                MENU_COMPACT,
+                &self.with_chord(frame_ui::compact_label(self.compact), Command::ToggleCompactTabs),
+            );
+        }
         menu.separator();
         menu.item(MENU_CLOSE, "Close tab");
         menu.item(MENU_CLOSE_OTHERS, "Close other tabs");
         let chosen = self.show_menu(menu, x, y);
         if chosen == MENU_TAB_LAYOUT {
             self.run(Command::ToggleTabLayout);
+            return;
+        }
+        if chosen == MENU_COMPACT {
+            self.run(Command::ToggleCompactTabs);
             return;
         }
         if self.group_menu_choice(id, chosen) || self.space_menu_choice(id, chosen) {
@@ -2981,6 +3001,7 @@ impl App {
             active,
             vertical_tabs: self.vertical,
             sidebar_collapsed: self.collapsed,
+            sidebar_compact: self.compact,
             window: Some([r.left, r.top, r.right, r.bottom]),
             maximized: placement.showCmd == SW_SHOWMAXIMIZED.0 as u32,
             splits: self.saved_splits(),

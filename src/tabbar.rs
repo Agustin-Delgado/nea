@@ -261,6 +261,9 @@ pub struct Layout {
     pub profile: Option<Rect>,
     /// The bookmarks bar, when it shows (`bookmark_bar::place`).
     pub bookmarks: crate::bookmark_bar::BarLayout,
+    /// The column shows only the icons: a narrow column under a slim caption
+    /// row that holds the window's buttons, the page's and the gear.
+    pub compact: bool,
 }
 
 /// The zoom level and where it shows.
@@ -328,7 +331,7 @@ pub fn layout_with(
     extensions: Option<usize>,
     zoom: Option<u32>,
 ) -> Layout {
-    layout_chrome(tabs, groups, width, height, vertical, collapsed, m, extensions, zoom, false, None, false)
+    layout_chrome(tabs, groups, width, height, vertical, collapsed, false, m, extensions, zoom, false, None, false)
 }
 
 /// `extensions`: with `Some(pinned)`, the strip also holds the extensions
@@ -337,7 +340,8 @@ pub fn layout_with(
 /// `update`: the update chip shows (a verified update waits for a restart).
 /// `space_mark`: the width of the active space's name, when the column
 /// shows the space mark (two spaces or more). `profile`: the strip shows
-/// the profile's button (two profiles or more).
+/// the profile's button (two profiles or more). `compact`: a column shows
+/// only the icons (refer to `layout_compact`).
 #[allow(clippy::too_many_arguments)]
 pub fn layout_chrome(
     tabs: &[TabInfo],
@@ -346,6 +350,7 @@ pub fn layout_chrome(
     height: i32,
     vertical: bool,
     collapsed: bool,
+    compact: bool,
     m: &Metrics,
     extensions: Option<usize>,
     zoom: Option<u32>,
@@ -379,7 +384,9 @@ pub fn layout_chrome(
     }
     // The profile's button takes its room on the controls' row as a chip does.
     let chips = chips_room(zoom.is_some(), update, m) + if profile { m.px(SETTINGS_W + 2) } else { 0 };
-    let mut layout = if vertical {
+    let mut layout = if vertical && compact {
+        layout_compact(tabs, groups, width, height, m)
+    } else if vertical {
         layout_vertical(tabs, groups, width, height, m)
     } else {
         layout_horizontal(tabs, groups, width, height, m, extensions, chips)
@@ -392,7 +399,7 @@ pub fn layout_chrome(
     if profile {
         place_profile(&mut layout, m);
     }
-    if let Some(name_w) = space_mark.filter(|_| vertical) {
+    if let Some(name_w) = space_mark.filter(|_| vertical && !compact) {
         // On the gear's row, from the column's pad (or the profile's
         // button) to the first control: the name gives way first, and a
         // mark with no room for its dot does not show.
@@ -461,7 +468,7 @@ fn place_update(layout: &mut Layout, update: bool, m: &Metrics) {
 fn place_profile(layout: &mut Layout, m: &Metrics) {
     let gear = layout.settings;
     let first = layout.update.or(layout.zoom.map(|z| z.rect)).unwrap_or_else(|| leftmost_control(layout));
-    let (left, right) = if layout.vertical {
+    let (left, right) = if layout.vertical && !layout.compact {
         (m.px(8), m.px(8) + m.px(SETTINGS_W))
     } else {
         (first.left - m.px(2) - m.px(SETTINGS_W), first.left - m.px(2))
@@ -517,7 +524,11 @@ fn place_extensions(layout: &mut Layout, pinned: usize, reserve: i32, m: &Metric
     let gear = layout.settings;
     let right = gear.left - gap;
     layout.extensions = Rect::new(right - gear.width(), gear.top, right, gear.bottom);
-    let room = if layout.vertical { layout.extensions.left - m.px(8) - reserve } else { layout.strip.width() / 4 };
+    let room = if layout.vertical && !layout.compact {
+        layout.extensions.left - m.px(8) - reserve
+    } else {
+        layout.strip.width().max(layout.frame.caption.width()) / 4
+    };
     let mut x = layout.extensions.left - gap;
     for _ in 0..shown_marks(pinned, room, m) {
         layout.extension_marks.insert(0, Rect::new(x - mark_w, gear.top, x, gear.bottom));
@@ -726,6 +737,86 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
         ..Default::default()
     }
 }
+
+/// The column with icons only. The caption is a slim row over the column
+/// and the page, as when the tabs are hidden: the window's buttons, back,
+/// forward and reload, and at its right the gear. Under it, a column one
+/// pinned tab wide: the pinned tabs, then one icon per row, a group's header
+/// as a short bar of its colour, and the + button.
+fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i32, m: &Metrics) -> Layout {
+    let edge = m.px(frame::LEAD);
+    let bar = 2 * edge + m.px(CONTROL_H);
+    let caption = Rect::new(0, 0, width, bar);
+    let frame = Frame::new(caption, edge, m.scale);
+    let nav = nav_row(frame.right() + m.px(frame::NAV_LEAD), edge, bar - edge, m);
+    let right = width - edge;
+    let settings = Rect::new(right - m.px(SETTINGS_W), edge, right, bar - edge);
+    let pad = m.px(8);
+    let cell = m.px(COMPACT_CELL);
+    let side = (2 * pad + cell).min(width / 2);
+    let (row, gap) = (m.px(32), m.px(2));
+
+    let mut items = Vec::with_capacity(tabs.len());
+    let mut y = bar + pad;
+    for tab in tabs.iter().filter(|t| t.pinned) {
+        let rect = Rect::new(pad, y, pad + cell, y + cell);
+        items.push(Item { id: tab.id, rect, close: None, pinned: true, group: None, hidden: false });
+        y += cell + gap;
+    }
+    if !items.is_empty() {
+        y += m.px(6);
+    }
+    let mut labels = Vec::new();
+    let mut previous = None;
+    let mut first = true;
+    for tab in tabs.iter().filter(|t| !t.pinned) {
+        let group = group_of(tab, groups);
+        let id = group.map(|g| g.id);
+        if id != previous {
+            if !first {
+                y += m.px(GROUP_AIR);
+            }
+            if let Some(g) = group {
+                let header = m.px(GROUP_ROW);
+                labels.push(Label {
+                    id: g.id,
+                    rect: Rect::new(pad, y, pad + cell, y + header),
+                    collapsed: g.collapsed,
+                });
+                y += header + gap;
+            }
+            previous = id;
+        }
+        first = false;
+        if group.is_some_and(|g| g.collapsed) {
+            let rect = Rect::new(pad, y, pad + cell, y);
+            items.push(Item { id: tab.id, rect, close: None, pinned: false, group: id, hidden: true });
+            continue;
+        }
+        let rect = Rect::new(pad, y, pad + cell, y + row);
+        items.push(Item { id: tab.id, rect, close: None, pinned: false, group: id, hidden: false });
+        y += row + gap;
+    }
+    if previous.is_some() {
+        y += m.px(GROUP_AIR);
+    }
+    Layout {
+        settings,
+        strip: Rect::new(0, bar, side, height.max(bar)),
+        content: Rect::new(side, bar, width.max(side), height.max(bar)),
+        items,
+        labels,
+        new_tab: Rect::new(pad, y, pad + cell, y + row),
+        vertical: true,
+        compact: true,
+        frame,
+        nav,
+        ..Default::default()
+    }
+}
+
+/// The width of the compact column's tiles: a pinned tab's.
+const COMPACT_CELL: i32 = 40;
 
 impl Layout {
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
@@ -962,7 +1053,7 @@ fn paint_new_tab(g: &Painter, p: &Paint) {
     let over = p.motion.hover(HoverKey::NewTab);
     ghost_ground(g, plus, px(size::RADIUS), over, p.motion.pressed(HoverKey::NewTab), pal);
     let ink = pal.ink_asleep.mix(pal.ink_muted, over);
-    if p.layout.vertical {
+    if p.layout.vertical && !p.layout.compact {
         let mark_x = plus.left + px(8.0);
         let (_, cy) = plus.center();
         draw_plus(g, RectF::new(mark_x, cy - px(8.0), mark_x + px(16.0), cy + px(8.0)), px(4.5), ink, p.scale);
@@ -1061,7 +1152,8 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
 
         let mark = px(size::MARK);
         let (cx, cy) = rect.center();
-        let mark_x = if item.pinned { cx - mark / 2.0 } else { rect.left + px(8.0) };
+        let centred = item.pinned || p.layout.compact;
+        let mark_x = if centred { cx - mark / 2.0 } else { rect.left + px(8.0) };
         let mark_rect = RectF::new(mark_x, cy - mark / 2.0, mark_x + mark, cy + mark / 2.0);
         if tab.loading {
             let r = px(5.5);
@@ -1076,7 +1168,7 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
             draw_mark(g, mark_rect, tab.initial, tab.private, tab.asleep && !active, pal, p.scale);
         }
 
-        if !item.pinned && rect.width() >= px(56.0) {
+        if !item.pinned && !p.layout.compact && rect.width() >= px(56.0) {
             let mut text = RectF::new(mark_rect.right + px(8.0), rect.top, rect.right - px(8.0), rect.bottom);
             let close_shown = item.close.is_some() && (active || hover > 0.0);
             if close_shown {
@@ -1116,6 +1208,9 @@ fn paint_group_lines(g: &Painter, p: &Paint) {
         let opacity = p.motion.opacity_of(label.id);
         let at = p.motion.rect_of_label(label);
         let members = p.layout.items.iter().filter(|i| i.group == Some(label.id)).map(|i| p.motion.rect_of(i));
+        if p.layout.compact {
+            continue;
+        }
         if p.layout.vertical {
             let bottom = members.map(|r| r.bottom).fold(at.bottom, f32::max);
             if bottom - at.bottom > px(6.0) {
@@ -1161,7 +1256,9 @@ fn paint_labels(g: &Painter, p: &Paint) {
         let dot = px(DOT);
         let named = !info.name.trim().is_empty();
         let name_ink = Color::from(tone.ink).with_alpha(opacity);
-        if p.layout.vertical {
+        if p.layout.compact {
+            paint_compact_header(g, p, info, rect, opacity, over, fold);
+        } else if p.layout.vertical {
             paint_header(g, p, info, rect, opacity, over, fold);
         } else {
             let h = px(CHIP_H);
@@ -1215,6 +1312,21 @@ fn paint_header(g: &Painter, p: &Paint, info: &GroupInfo, rect: RectF, opacity: 
     draw_chevron(g, (chevron_x, mid), fold, ink, p.scale);
 }
 
+/// A group's header in the compact column: a short bar of the group's
+/// colour across the tile, which shrinks to a dot as the group folds. The
+/// pointer lifts it.
+#[allow(clippy::too_many_arguments)]
+fn paint_compact_header(g: &Painter, p: &Paint, info: &GroupInfo, rect: RectF, opacity: f32, over: f32, fold: f32) {
+    let px = |v: f32| v * p.scale;
+    let tone = group_tone(info.color, p.palette.dark);
+    let (cx, cy) = rect.center();
+    let h = px(4.0);
+    let half = (px(12.0) * (1.0 - fold) + px(3.0) * fold).max(h / 2.0);
+    let alpha = opacity * (0.75 + 0.25 * over);
+    let bar = RectF::new(cx - half, cy - h / 2.0, cx + half, cy + h / 2.0);
+    g.round(bar, h / 2.0, Color::from(tone.fill).with_alpha(alpha));
+}
+
 /// A small chevron, turning from pointing down (open) to pointing right
 /// (`folded` 1) as the group folds.
 fn draw_chevron(g: &Painter, (cx, cy): (f32, f32), folded: f32, ink: Color, scale: f32) {
@@ -1236,7 +1348,7 @@ fn paint_controls(g: &Painter, p: &Paint) {
     if p.layout.strip.width() > 0 {
         let s = p.layout.strip;
         let line = if vertical {
-            RectF::new(s.right as f32 - 1.0, 0.0, s.right as f32, s.bottom as f32)
+            RectF::new(s.right as f32 - 1.0, s.top as f32, s.right as f32, s.bottom as f32)
         } else {
             RectF::new(0.0, s.bottom as f32 - 1.0, s.right as f32, s.bottom as f32)
         };
@@ -1261,8 +1373,8 @@ fn paint_controls(g: &Painter, p: &Paint) {
         }
     }
 
-    // Collapsed: the caption row stands alone over the page, with its line.
-    if p.layout.strip.width() == 0 && p.layout.frame.caption.width() > 0 {
+    // Collapsed or compact: the caption row stands over the page, with its line.
+    if (p.layout.strip.width() == 0 || p.layout.compact) && p.layout.frame.caption.width() > 0 {
         let c = p.layout.frame.caption;
         g.fill(RectF::new(0.0, c.bottom as f32 - 1.0, c.right as f32, c.bottom as f32), pal.line);
     }

@@ -583,6 +583,7 @@ impl App {
             height,
             self.vertical,
             self.collapsed,
+            self.compact,
             &Metrics { scale: self.scale },
             self.extension_slots(),
             self.zoom_shown(),
