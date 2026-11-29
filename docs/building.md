@@ -189,7 +189,7 @@ as `*.log.old`.
 | File | Contents |
 |---|---|
 | `crash.log` | A *panic*: the message, file, line, time, version and the current task of the window. An unhandled exception: the code, the address as `module+0xoffset` and the stack (up to 24 frames). Each engine process that crashes or stops responding (browser, page, GPU…), with its reason and exit code. |
-| `hang.log` | Each time the window stops for more than 2 s: the start time and the current task (an engine event, a command, a timer, the test pipe, a blocker request…). It also records when the window responds again, and each step that takes more than 250 ms. |
+| `hang.log` | Each time the window stops for more than 2 s: the start time and the current task (an engine event, a command, a timer, the test pipe, a blocker request…). It also records when the window responds again, and each step that takes more than 250 ms. Input to a window of the engine shows as `message:engine` (its time is the engine's), and a drag or resize of the window is not a stop. |
 
 If Nea closes or stops responding, these two files show the cause. If the
 full engine process crashes, Nea starts it again and reloads the visible tabs.
@@ -210,7 +210,8 @@ data folder can read it.
 
 | `kind` | Contents |
 |---|---|
-| `sample` | Each minute: `mb` (private working set of Nea and all its engine processes, also when another copy of Nea started the engine: copies with one data folder share it), `pid` (this copy), `other_copies` (how many more copies run), `private_mb` (their private bytes), `largest_private_mb` (the five largest processes), `processes`, `cpu_s` (processor seconds since the last sample), `system_load` and `system_commit` (percent), and the tabs: `tabs`, `live` (with a web view), `suspended`, `loading`, `minimized`. |
+| (every line) | `t`, `kind` and `pid` (the copy of Nea that wrote it). |
+| `sample` | Each minute: `mb` (private working set of Nea and all its engine processes, also when another copy of Nea started the engine: copies with one data folder share it), `other_copies` (how many more copies run: each window is one), `dt_s` (seconds since the last sample; the first sample of a copy says `first` and counts no processor time), `private_mb` (their private bytes), `largest_private_mb` (the five largest processes), `processes`, `cpu_s` (processor seconds since the last sample), `system_load` and `system_commit` (percent), and the tabs: `tabs`, `live` (with a web view), `suspended`, `loading`, `minimized`. |
 | `start`, `exit` | The version, the profile, the number of tabs and the tab layout. |
 | `navigation_failed` | The site (only the host, not the full address). |
 | `process_failed` | The engine's failure kind and the site of the tab. |

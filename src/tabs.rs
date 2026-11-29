@@ -226,18 +226,32 @@ impl<W> TabList<W> {
     /// Removes the tab and returns it; if it was active, the neighbour to the
     /// right (or left) becomes active.
     pub fn close(&mut self, id: u64) -> Option<Tab<W>> {
+        self.remove_tab(id, true)
+    }
+
+    /// Removes the tab without recording it in the reopen list (used when
+    /// moving or detaching a tab to another window).
+    pub fn take(&mut self, id: u64) -> Option<Tab<W>> {
+        self.remove_tab(id, false)
+    }
+
+    fn remove_tab(&mut self, id: u64, remember: bool) -> Option<Tab<W>> {
         let Some(index) = self.index_of(id) else {
             // A tab of another space (its page closed itself, a crash).
             let at = self.parked.iter().position(|t| t.id == id)?;
             let tab = self.parked.remove(at);
-            self.remember_closed(&tab, 0);
+            if remember {
+                self.remember_closed(&tab, 0);
+            }
             if tab.group.is_some() {
                 self.normalize_groups();
             }
             return Some(tab);
         };
         let tab = self.tabs.remove(index);
-        self.remember_closed(&tab, index);
+        if remember {
+            self.remember_closed(&tab, index);
+        }
         if self.active == Some(id) {
             // The neighbour on show: a folded group's tabs are passed over.
             let at = index.min(self.tabs.len());

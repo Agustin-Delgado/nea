@@ -13,10 +13,11 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM},
         UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetPropW, GetWindowThreadProcessId, IsIconic,
-            PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindow,
+            AllowSetForegroundWindow, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetPropW,
+            GetWindowThreadProcessId, IsIconic, PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
+            SetPropW, ShowWindow, WindowFromPoint,
         },
     },
     core::{BOOL, HSTRING},
@@ -96,21 +97,128 @@ pub fn tag_window(hwnd: HWND) {
     }
 }
 
-/// The main window that runs `id` on this data, if one is open.
+/// Window property marking a secondary window (does not own `session.json`).
+fn secondary_property() -> &'static HSTRING {
+    static NAME: OnceLock<HSTRING> = OnceLock::new();
+    NAME.get_or_init(|| HSTRING::from("NeaSecondaryWindow"))
+}
+
+/// Marks `hwnd` as a secondary window of this profile.
+pub fn tag_secondary(hwnd: HWND) {
+    unsafe {
+        let _ = SetPropW(hwnd, secondary_property(), Some(HANDLE(1 as _)));
+    }
+}
+
+/// Window property holding a secondary window's slot (`window_launch`).
+fn slot_property() -> &'static HSTRING {
+    static NAME: OnceLock<HSTRING> = OnceLock::new();
+    NAME.get_or_init(|| HSTRING::from("NeaWindowSlot"))
+}
+
+/// Notes the slot of a secondary window, for `open_slots`.
+pub fn tag_slot(hwnd: HWND, slot: u64) {
+    unsafe {
+        let _ = SetPropW(hwnd, slot_property(), Some(HANDLE(slot as usize as _)));
+    }
+}
+
+/// The slots of the secondary windows of profile `id` that are open now.
+pub fn open_slots(id: u32) -> Vec<u64> {
+    struct Search {
+        id: u32,
+        slots: Vec<u64>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        if is_profile_window(hwnd, search.id) {
+            let slot = unsafe { GetPropW(hwnd, slot_property()) }.0 as usize as u64;
+            if slot != 0 {
+                search.slots.push(slot);
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search { id, slots: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.slots
+}
+
+/// Whether another window than `me` runs profile `id`.
+pub fn other_window(id: u32, me: HWND) -> bool {
+    struct Search {
+        id: u32,
+        me: HWND,
+        found: bool,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        if hwnd != search.me && is_profile_window(hwnd, search.id) {
+            search.found = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search { id, me, found: false };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+fn is_secondary(hwnd: HWND) -> bool {
+    unsafe { !GetPropW(hwnd, secondary_property()).is_invalid() }
+}
+
+fn is_profile_window(hwnd: HWND, id: u32) -> bool {
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..len]) != "NeaWindow" {
+        return false;
+    }
+    let value = unsafe { GetPropW(hwnd, property()) };
+    profiles::property_id(value.0 as usize) == Some(id)
+}
+
+/// The main window that runs `id` on this data, if one is open. Prefers the
+/// primary window over secondary windows.
 pub fn find_window(id: u32) -> Option<HWND> {
+    struct Search {
+        id: u32,
+        primary: Option<HWND>,
+        secondary: Option<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        if is_profile_window(hwnd, search.id) {
+            if !is_secondary(hwnd) {
+                search.primary = Some(hwnd);
+                return BOOL(0);
+            }
+            if search.secondary.is_none() {
+                search.secondary = Some(hwnd);
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search { id, primary: None, secondary: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.primary.or(search.secondary)
+}
+
+/// The primary (session-owning) window that runs `id` on this data, if open.
+pub fn find_primary_window(id: u32) -> Option<HWND> {
     struct Search {
         id: u32,
         found: Option<HWND>,
     }
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let search = unsafe { &mut *(lparam.0 as *mut Search) };
-        let mut class = [0u16; 32];
-        let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
-        if String::from_utf16_lossy(&class[..len]) != "NeaWindow" {
-            return BOOL(1);
-        }
-        let value = unsafe { GetPropW(hwnd, property()) };
-        if profiles::property_id(value.0 as usize) == Some(search.id) {
+        if is_profile_window(hwnd, search.id) && !is_secondary(hwnd) {
             search.found = Some(hwnd);
             return BOOL(0);
         }
@@ -121,6 +229,22 @@ pub fn find_window(id: u32) -> Option<HWND> {
         let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
     }
     search.found
+}
+
+/// Another open Nea window of profile `id` directly under `screen_pt`,
+/// excluding `exclude` (used to drop a dragged tab onto another window).
+pub fn find_window_at(screen_pt: POINT, id: u32, exclude: HWND) -> Option<HWND> {
+    unsafe {
+        let hit = WindowFromPoint(screen_pt);
+        if hit.is_invalid() {
+            return None;
+        }
+        let root = GetAncestor(hit, GA_ROOT);
+        if root.is_invalid() || root == exclude {
+            return None;
+        }
+        is_profile_window(root, id).then_some(root)
+    }
 }
 
 /// The window asked by `activate_message` comes back and to the front. The

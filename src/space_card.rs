@@ -182,20 +182,7 @@ impl SpaceCard {
 
     /// Sinks it out with the toast's fade.
     pub fn hide(&self) {
-        if !self.up() {
-            return;
-        }
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            let now = Instant::now();
-            let from = s.level.value(now).clamp(0.0, 1.0);
-            s.level = Tween::new(from, 0.0, now, specs::TOAST_OUT);
-        });
-        if anim::reduced() {
-            self.hide_now();
-        } else {
-            anim::drive(step);
-        }
+        hide_current();
     }
 
     /// Gone at once (the window was minimized, a video went full screen).
@@ -216,6 +203,34 @@ impl SpaceCard {
             let s = s.borrow();
             s.drawn.is_some() && s.level.target() > 0.0
         })
+    }
+}
+
+/// Sinks the current space card out, if one is up. Does not require the app
+/// state to be unborrowed, so a timer firing during a modal loop still hides it.
+pub fn hide_current() {
+    let hide_hwnd = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.drawn.is_none() || s.level.target() <= 0.0 {
+            return None;
+        }
+        if anim::reduced() {
+            let hwnd = s.drawn.as_ref().map(|d| d.hwnd);
+            s.level = Tween::rest(0.0);
+            release(&mut s.drawn);
+            return Some(hwnd);
+        }
+        let now = Instant::now();
+        let from = s.level.value(now).clamp(0.0, 1.0);
+        s.level = Tween::new(from, 0.0, now, specs::TOAST_OUT);
+        Some(None)
+    });
+    match hide_hwnd {
+        Some(Some(hwnd)) => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        },
+        Some(None) => anim::drive(step),
+        None => {}
     }
 }
 

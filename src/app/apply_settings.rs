@@ -36,6 +36,23 @@ impl App {
     /// the shortcut table are rebuilt here.
     fn apply_settings(&mut self, settings: Settings) {
         let settings = crate::settings::from_window(&self.settings, settings);
+        self.install_settings(settings, true);
+    }
+
+    /// Another window of this profile wrote settings.json: this one takes
+    /// what it holds when it comes to the front. Each window is a process of
+    /// its own, and one that wrote its old copy would undo the other's change.
+    pub(super) fn adopt_saved_settings(&mut self) {
+        let path = crate::storage::data_dir().join("settings.json");
+        let Ok(text) = std::fs::read_to_string(&path) else { return };
+        let Ok(saved) = serde_json::from_str::<Settings>(&text) else { return };
+        if serde_json::to_value(&saved).ok() != serde_json::to_value(&self.settings).ok() {
+            self.install_settings(saved, false);
+            crate::settings_window::sync(&self.settings);
+        }
+    }
+
+    fn install_settings(&mut self, settings: Settings, save: bool) {
         let theme_changed = settings.theme != self.settings.theme;
         let shortcuts_changed = settings.shortcuts != self.settings.shortcuts;
         let split_changed = settings.split_view != self.settings.split_view;
@@ -67,7 +84,9 @@ impl App {
         if theme_changed {
             self.refresh_theme();
         }
-        self.save_settings();
+        if save {
+            self.save_settings();
+        }
         if split_changed || bar_changed {
             self.relayout();
         }

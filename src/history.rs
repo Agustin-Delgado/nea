@@ -24,6 +24,59 @@ pub struct History {
     entries: Vec<Entry>,
     by_url: HashMap<String, usize>,
     pub dirty: bool,
+    /// Addresses forgotten in this window, and when (Unix seconds): the
+    /// merge with the file leaves them out (`merge`).
+    removed: HashMap<String, u64>,
+    /// When this window cleared it all.
+    cleared_at: Option<u64>,
+}
+
+/// What a window writes: its entries and what it forgot. Each window of a
+/// profile is a process with its own copy; the file is the merge of all.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub entries: Vec<Entry>,
+    pub removed: HashMap<String, u64>,
+    pub cleared_at: Option<u64>,
+}
+
+/// The file's entries and a window's, as one list: per address the newest
+/// visit, the larger count and the newer title. An address forgotten in the
+/// window goes unless it was visited again after; a clear drops what is
+/// older. Merging the same snapshot again changes nothing, so a write that
+/// replaces a waiting one loses nothing.
+pub fn merge(disk: Vec<Entry>, ours: &Snapshot) -> Vec<Entry> {
+    let forgotten = |e: &Entry| {
+        ours.cleared_at.is_some_and(|t| e.last <= t) || ours.removed.get(&e.url).is_some_and(|t| e.last <= *t)
+    };
+    let mut by_url: HashMap<String, Entry> = HashMap::new();
+    for entry in disk.into_iter().chain(ours.entries.iter().cloned()) {
+        if forgotten(&entry) {
+            continue;
+        }
+        match by_url.get_mut(&entry.url) {
+            Some(kept) => {
+                kept.visits = kept.visits.max(entry.visits);
+                if entry.last >= kept.last {
+                    kept.last = entry.last;
+                    if !entry.title.is_empty() {
+                        kept.title = entry.title;
+                    }
+                }
+            }
+            None => {
+                by_url.insert(entry.url.clone(), entry);
+            }
+        }
+    }
+    let mut merged: Vec<Entry> = by_url.into_values().collect();
+    merged.sort_by(|a, b| b.last.cmp(&a.last).then_with(|| a.url.cmp(&b.url)));
+    merged.truncate(MAX_ENTRIES);
+    merged
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl History {
@@ -35,7 +88,28 @@ impl History {
         entries.retain(|e| seen.insert(e.url.clone()));
         entries.truncate(MAX_ENTRIES);
         let by_url = entries.iter().enumerate().map(|(i, e)| (e.url.clone(), i)).collect();
-        Self { entries, by_url, dirty: false }
+        Self { entries, by_url, ..Self::default() }
+    }
+
+    /// What to write (`merge`).
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot { entries: self.entries.clone(), removed: self.removed.clone(), cleared_at: self.cleared_at }
+    }
+
+    /// Takes in what another window saved, keeping what this one forgot and
+    /// whether it has something to write.
+    pub fn absorb(&mut self, disk: Vec<Entry>) {
+        let merged = merge(disk, &self.snapshot());
+        if merged.len() == self.entries.len() && merged.iter().all(|e| self.by_url.contains_key(&e.url)) {
+            // Nothing new by address: titles and counts may differ, which the
+            // next write merges anyway.
+            return;
+        }
+        let (dirty, removed, cleared_at) = (self.dirty, std::mem::take(&mut self.removed), self.cleared_at);
+        *self = Self::from_entries(merged);
+        self.dirty = dirty;
+        self.removed = removed;
+        self.cleared_at = cleared_at;
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -76,6 +150,7 @@ impl History {
     /// Forgets one address. True when it was there.
     pub fn remove(&mut self, url: &str) -> bool {
         let Some(index) = self.by_url.remove(url) else { return false };
+        self.removed.insert(url.to_string(), unix_now());
         self.entries.swap_remove(index);
         if let Some(moved) = self.entries.get(index) {
             self.by_url.insert(moved.url.clone(), index);
@@ -87,6 +162,8 @@ impl History {
     pub fn clear(&mut self) {
         self.entries.clear();
         self.by_url.clear();
+        self.removed.clear();
+        self.cleared_at = Some(unix_now());
         self.dirty = true;
     }
 

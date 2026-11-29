@@ -30,7 +30,7 @@ use crate::{image, tabs::Live};
 
 /// A worker has the picture of a page ready (`PICTURES`).
 pub(super) const WM_APP_COVER: u32 = WM_APP + 0x53;
-const TIMER_COVER: usize = 0x4D;
+const TIMER_COVER: usize = 0x52;
 /// How often a window in the background asks if it is out of sight.
 const CHECK_MS: u32 = 1000;
 /// The same, while it is out of sight: the views must come back quickly.

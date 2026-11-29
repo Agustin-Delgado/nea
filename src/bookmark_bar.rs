@@ -29,6 +29,11 @@ const TILE_MIN_W: i32 = 40;
 const TILE_H: i32 = 36;
 /// More rows push the tabs too far down: the rest go behind the "…" tile.
 const MAX_ROWS: i32 = 3;
+/// Compact column (one tile per row): up to this many stacked icon tiles.
+const COMPACT_MIN_ROWS: i32 = 2;
+const COMPACT_MAX_ROWS: i32 = 6;
+/// Extra room below compact tiles for a subtle divider line before the tabs.
+const COMPACT_SEP_AIR: i32 = 5;
 /// The column's pad, and the air between the tiles and the tabs (as under
 /// the pinned tabs).
 const COLUMN_PAD: i32 = 8;
@@ -164,11 +169,23 @@ pub fn lay_chips(
 /// `MAX_ROWS` rows; the last cell is the "…" tile when not all fit. Also
 /// returns the bottom of the grid.
 pub fn lay_tiles(count: usize, left: i32, top: i32, right: i32, scale: f32) -> (Vec<Rect>, Option<Rect>, i32) {
+    lay_tiles_max(count, left, top, right, MAX_ROWS, scale)
+}
+
+/// Like `lay_tiles`, with an explicit row cap `max_rows`.
+fn lay_tiles_max(
+    count: usize,
+    left: i32,
+    top: i32,
+    right: i32,
+    max_rows: i32,
+    scale: f32,
+) -> (Vec<Rect>, Option<Rect>, i32) {
     let m = M(scale);
     let (gap, h) = (m.px(GAP), m.px(TILE_H));
     let width = (right - left).max(1);
     let per_row = ((width + gap) / (m.px(TILE_MIN_W) + gap)).max(1) as usize;
-    let capacity = per_row * MAX_ROWS as usize;
+    let capacity = per_row * max_rows.max(1) as usize;
     let shown = if count > capacity { capacity - 1 } else { count };
     let cells = shown + usize::from(shown < count);
     // The row's width without its gaps, shared out so the grid ends on
@@ -189,6 +206,15 @@ pub fn lay_tiles(count: usize, left: i32, top: i32, right: i32, scale: f32) -> (
     (rects, more, bottom)
 }
 
+/// How many vertical bookmark tiles fit comfortably at the top of a compact
+/// column of height `strip_h`: roughly a third of the column, clamped so tabs
+/// always keep room.
+fn compact_max_rows(strip_h: i32, scale: f32) -> i32 {
+    let m = M(scale);
+    let step = (m.px(TILE_H) + m.px(GAP)).max(1);
+    ((strip_h - m.px(COLUMN_PAD)) / 3 / step).clamp(COMPACT_MIN_ROWS, COMPACT_MAX_ROWS)
+}
+
 /// Puts the bar into the strip's layout: a band under a top strip (the
 /// page moves down by its height), tiles under the caption row of the
 /// column (the tabs move down). `widths`: the measured chips (`chip_width`),
@@ -201,10 +227,16 @@ pub fn place(layout: &mut Layout, count: usize, widths: &[i32], scale: f32) {
     }
     let m = M(scale);
     if layout.vertical {
-        let top = layout.frame.caption.bottom;
         let pad = m.px(COLUMN_PAD);
-        let (items, more, bottom) = lay_tiles(count, pad, top, layout.strip.right - pad, scale);
-        let dy = bottom - top + m.px(TILE_AIR);
+        let top = if layout.compact { layout.frame.caption.bottom + pad } else { layout.frame.caption.bottom };
+        let (items, more, bottom) = if layout.compact {
+            let max_rows = compact_max_rows(layout.strip.height(), scale);
+            lay_tiles_max(count, pad, top, layout.strip.right - pad, max_rows, scale)
+        } else {
+            lay_tiles(count, pad, top, layout.strip.right - pad, scale)
+        };
+        let extra = if layout.compact { m.px(COMPACT_SEP_AIR) } else { 0 };
+        let dy = bottom - top + m.px(TILE_AIR) + extra;
         shift_column(layout, dy);
         layout.bookmarks =
             BarLayout { area: Rect::new(0, top, layout.strip.right, top + dy), tiles: true, items, more };
@@ -281,6 +313,14 @@ pub fn paint(g: &Painter, p: &BarPaint) {
         }
         if let Some(more) = bar.more {
             paint_more(g, p, more.into());
+        }
+        // Subtle separator between stacked bookmark tiles and tabs in compact mode.
+        if p.layout.compact && bar.tiles {
+            let last_bottom = bar.more.or_else(|| bar.items.last().copied()).map_or(bar.area.top, |r| r.bottom);
+            let y = ((last_bottom + bar.area.bottom) as f32 / 2.0).round();
+            let inset = (COLUMN_PAD as f32 + 4.0) * p.scale;
+            let h = p.scale.round().max(1.0);
+            g.fill(RectF::new(inset, y, p.layout.strip.right as f32 - inset, y + h), p.palette.line);
         }
     });
 }

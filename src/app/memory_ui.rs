@@ -18,6 +18,9 @@ use crate::memory;
 /// Windows says that the system is low on memory (`memory::watch_low_memory`).
 pub(super) const WM_APP_LOW_MEMORY: u32 = WM_APP + 4;
 const TIMER_MINIMIZED: usize = 0x4B;
+/// Hovering a suspended tab for a moment wakes its renderer ahead of the click.
+const TIMER_PRE_RESUME: usize = 0x53;
+const PRE_RESUME_DELAY_MS: u32 = 80;
 /// Under memory pressure, the app gives back its working set at most this
 /// often: each time, the pages it uses next come back from the page file.
 const TRIM_EVERY: Duration = Duration::from_secs(30);
@@ -61,6 +64,10 @@ pub(super) struct MemoryUi {
     /// Since when a window of a different program is in front, as the sleep
     /// timer saw it.
     background_since: Option<Instant>,
+    /// Filters transient high-commit spikes before discarding tabs.
+    pressure_filter: memory::PressureFilter,
+    /// Suspended tab hovered long enough to pre-resume before click.
+    pre_resume_tab: Option<u64>,
 }
 
 impl MemoryUi {
@@ -96,6 +103,14 @@ fn trim_due(last: Option<Instant>, now: Instant) -> bool {
 unsafe extern "system" fn on_minimized_timer(_: windows::Win32::Foundation::HWND, _: u32, _: usize, _: u32) {
     let _doing = crate::diag::doing(&"timer:minimized", 0);
     with_app(|app| app.minimized_tick());
+}
+
+unsafe extern "system" fn on_pre_resume_timer(hwnd: windows::Win32::Foundation::HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+    let _doing = crate::diag::doing(&"timer:pre_resume", 0);
+    with_app(|app| app.run_pre_resume());
 }
 
 impl App {
@@ -152,7 +167,9 @@ impl App {
             }
         }
         self.show_active();
-        if !unseen {
+        if unseen {
+            self.space_name_follow();
+        } else {
             self.invalidate();
         }
     }
@@ -260,6 +277,45 @@ impl App {
             crate::web::trim_suspended(env, suspended, rest);
         }
         any
+    }
+
+    /// Smooths polled high pressure so a brief commit spike suspends first.
+    pub(super) fn filter_pressure(&mut self, raw: memory::Pressure, now: Instant) -> memory::Pressure {
+        self.memory.pressure_filter.filter(raw, now)
+    }
+
+    /// Hovering a suspended or lowered tab wakes it ahead of the click once
+    /// the pointer rests on it briefly (avoiding wasted wakes on fast sweeps).
+    pub(super) fn schedule_pre_resume(&mut self, tab: Option<u64>) {
+        if self.memory.pre_resume_tab == tab {
+            return;
+        }
+        self.memory.pre_resume_tab = tab;
+        unsafe {
+            match tab {
+                Some(_) => {
+                    SetTimer(Some(self.hwnd), TIMER_PRE_RESUME, PRE_RESUME_DELAY_MS, Some(on_pre_resume_timer));
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_PRE_RESUME);
+                }
+            }
+        }
+    }
+
+    fn run_pre_resume(&mut self) {
+        let Some(id) = self.memory.pre_resume_tab.take() else { return };
+        if !matches!(self.hover, Some(crate::tabbar::Hit::Tab(h)) if h == id) {
+            return;
+        }
+        let bounds = self.layout.content.win();
+        if let Some(tab) = self.tabs.get_mut(id)
+            && let super::Live::Ready(web) = &mut tab.live
+            && !web.is_shown()
+        {
+            web.pre_resume(bounds);
+            tab.last_active = Instant::now();
+        }
     }
 
     /// The low memory signal: every tab out of sight to its last stage now.

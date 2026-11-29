@@ -83,9 +83,10 @@ pub fn idle_trim_due(quiet: Duration, since_trim: Option<Duration>) -> bool {
 }
 
 /// While nobody uses the window, the engine gives back its working set
-/// again after this time. A page on screen that does work (a clock, a feed
-/// that loads) brings back only the memory that it uses.
-pub const REST_TRIM_EVERY: Duration = Duration::from_secs(60);
+/// again after this time. Spaced out to five minutes so awake background
+/// tabs (notifications, active page) are not forced into continuous page-fault
+/// loops every minute.
+pub const REST_TRIM_EVERY: Duration = Duration::from_secs(300);
 
 /// How long nobody used the window. `idle`: no input in the session.
 /// `background`: a window of a different program is in front. A person who
@@ -136,6 +137,30 @@ pub fn pressure(memory_load: u32, commit_load: u32, memory_pressure_percent: u32
         Pressure::Low
     } else {
         Pressure::None
+    }
+}
+
+/// How long high commit pressure must stay sustained before polling escalates
+/// from `Pressure::Low` to `Pressure::High` and discards tabs. Prevents a
+/// brief system commit spike from wiping out every background tab at once.
+pub const HIGH_PRESSURE_CONFIRM: Duration = Duration::from_secs(10);
+
+/// Smooths polled system pressure so a momentary commit spike suspends and
+/// trims (`Pressure::Low`) first, escalating to `Pressure::High` discards only
+/// once the spike persists for `HIGH_PRESSURE_CONFIRM`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PressureFilter {
+    high_since: Option<Instant>,
+}
+
+impl PressureFilter {
+    pub fn filter(&mut self, raw: Pressure, now: Instant) -> Pressure {
+        if raw != Pressure::High {
+            self.high_since = None;
+            return raw;
+        }
+        let since = *self.high_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= HIGH_PRESSURE_CONFIRM { Pressure::High } else { Pressure::Low }
     }
 }
 
@@ -312,12 +337,15 @@ pub const ENGINE_TRIM_EVERY: Duration = Duration::from_secs(30);
 /// example). Nea asks again this long after.
 pub const SUSPEND_AGAIN_AFTER: Duration = Duration::from_secs(30);
 
-/// The views out of sight that stay awake (not suspended) at most. A view
-/// that is awake costs 30 to 40 MB of memory in its renderer; a suspended
-/// one comes back in tens of milliseconds, as it was. Thus the tabs that
-/// the person goes back and forth between stay awake, and the others are
-/// suspended at once, before the "suspend" time.
-pub const AWAKE_TABS: usize = 1;
+/// The views out of sight that stay awake (not suspended) at most before
+/// `suspend_after_secs` elapses. Three keeps the tabs a person bounces between
+/// instant to switch to while older background tabs still suspend right away.
+pub const AWAKE_TABS: usize = 3;
+
+/// Recently suspended views kept with their compositor surface intact (not
+/// 1-px parked) while idle for less than `LONG_OUT_OF_SIGHT`, so returning to
+/// them avoids a full layout reflow and GPU surface rebuild.
+pub const KEEP_SURFACE_TABS: usize = 4;
 
 /// Of the views out of sight that are awake (when each was last on screen,
 /// and its id), the ones beyond the `cap` seen most recently: the least

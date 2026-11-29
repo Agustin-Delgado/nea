@@ -75,7 +75,7 @@ const TIMER_ENV_RETRY: usize = 0x44;
 const ENGINE_WORK: u32 = WM_USER + 1;
 const ENGINE_CLASS: &str = "Chrome_MessageWindow";
 const ENGINE_HOLD_AT_MOST: Duration = Duration::from_millis(250);
-const TIMER_ENGINE_HOLD: usize = 0x44;
+const TIMER_ENGINE_HOLD: usize = 0x45;
 const ENGINE_HOLD_CHECK_MS: u32 = 8;
 /// A page asked for in the field longer ago than this no longer counts as
 /// waited for (a slow server, or its end was not seen).
@@ -663,7 +663,11 @@ impl App {
             );
         }
         match response(kind) {
-            Response::Nothing => {}
+            Response::Nothing => {
+                if kind == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+                    self.nudge_visible_views();
+                }
+            }
             Response::Reload => {
                 let visible = self.visible_tabs().contains(&id);
                 self.discard(id);

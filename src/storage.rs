@@ -202,7 +202,14 @@ static CHANGED: Condvar = Condvar::new();
 /// `write_json`. Only for files read once at start: a read right after this
 /// may still see the old contents.
 pub fn write_json_later<T: Serialize + Send + 'static>(path: PathBuf, value: T) {
-    let job: Job = Box::new(move || serde_json::to_vec(&value).ok());
+    write_later(path, move || serde_json::to_vec(&value).ok());
+}
+
+/// Like `write_json_later`, with the bytes made on the writer thread (a
+/// merge with the file as it is then). A later job for the same file
+/// replaces an earlier one still waiting, so a job must carry all it needs.
+pub fn write_later(path: PathBuf, make: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) {
+    let job: Job = Box::new(make);
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     queue.jobs.retain(|(p, _)| *p != path);
     queue.jobs.push((path, job));

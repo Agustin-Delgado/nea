@@ -103,7 +103,7 @@ impl BenchState {
             Event::NavigationStarting(id) => {
                 self.loaded.remove(id);
             }
-            Event::NavigationCompleted(id, ok) => {
+            Event::NavigationCompleted(id, ok, _) => {
                 self.loaded.insert(*id, *ok);
             }
             Event::ProcessFailed(id, ..) => {

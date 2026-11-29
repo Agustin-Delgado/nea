@@ -241,7 +241,7 @@ pub fn link_from_args<I: IntoIterator<Item = std::ffi::OsString>>(args: I) -> Op
             skip_next = false;
             continue;
         }
-        if arg == crate::profiles::ARG {
+        if arg == crate::profiles::ARG || arg == crate::window_launch::ARG_AT {
             skip_next = true;
             continue;
         }

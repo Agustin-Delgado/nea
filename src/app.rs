@@ -13,7 +13,8 @@ use windows::{
         Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, CLEARTYPE_QUALITY, CreateFontIndirectW, DeleteObject, EndPaint, GetMonitorInfoW, HFONT,
-            InvalidateRect, LOGFONTW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, PAINTSTRUCT,
+            InvalidateRect, LOGFONTW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+            MonitorFromRect, PAINTSTRUCT,
         },
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData},
@@ -126,6 +127,7 @@ const MENU_CLOSE: usize = 13;
 const MENU_CLOSE_OTHERS: usize = 14;
 const MENU_SHIELD: usize = 15;
 const MENU_POPUPS: usize = 16;
+const MENU_DETACH: usize = 17;
 const MENU_SPLIT: usize = 40;
 const MENU_UNSPLIT: usize = 41;
 const MENU_TAB_LAYOUT: usize = 42;
@@ -235,6 +237,17 @@ struct App {
     profiles: crate::profiles::Registry,
     /// The lock of this window (`lock_ui`).
     lock: lock_ui::LockUi,
+    /// Last explicit reload on a tab, to escalate a repeated F5/hard-reload
+    /// into compositor surface recovery or full view recreation.
+    last_reload: Option<(u64, Instant)>,
+    /// Secondary window (detached tab or extra window of the same profile):
+    /// does not restore or overwrite `session.json`.
+    secondary: bool,
+    /// A secondary window's file of tabs (`window_launch::slot_path`).
+    slot: Option<u64>,
+    /// Closing a secondary window while another stays open closes its tabs
+    /// for good, as in other browsers: its file goes.
+    drop_slot: bool,
 }
 
 thread_local! {
@@ -403,11 +416,25 @@ pub fn run() -> windows::core::Result<()> {
     shield::set_cosmetic(settings.block_trackers);
 
     crate::diag::trace(|| "startup: settings and session read".to_string());
-    let hwnd = create_window(&session)?;
+    let launch = crate::window_launch::take_startup();
+    let secondary = launch.new_window;
+    // A secondary window keeps its tabs in a file of its own (its slot); one
+    // brought back reads them there, and its place, like the main one.
+    let restoring = secondary && launch.restore.is_some();
+    let slot = secondary.then(|| launch.restore.unwrap_or_else(crate::window_launch::new_slot));
+    let session: Session = match launch.restore {
+        Some(saved) if secondary => storage::read_json(&crate::window_launch::slot_path(saved)),
+        _ => session,
+    };
+    let hwnd = create_window(&session, secondary && !restoring, launch.at)?;
     crate::diag::trace(|| "startup: window created".to_string());
     crate::app_icon::apply(hwnd);
     // Another Nea finds this profile's window by it.
     crate::profile_launch::tag_window(hwnd);
+    if let Some(slot) = slot {
+        crate::profile_launch::tag_secondary(hwnd);
+        crate::profile_launch::tag_slot(hwnd, slot);
+    }
     frame_ui::install(hwnd, session.vertical_tabs, session.sidebar_collapsed);
     web::set_window(hwnd);
     crate::notifications::set_window(hwnd);
@@ -430,8 +457,19 @@ pub fn run() -> windows::core::Result<()> {
     crate::menu::set_palette(&palette);
     apply_window_theme(hwnd, &palette);
 
-    let (tabs, restored) = TabList::from_session(&session);
-    let splits = Splits::from_saved(&session.splits, &restored);
+    let (tabs, splits) = if secondary && !restoring {
+        let mut tabs = TabList::default();
+        if let Some(url) = launch.url.as_deref() {
+            let id =
+                if launch.private { tabs.insert_private(url, None) } else { tabs.insert(url, "", launch.pinned, None) };
+            tabs.select(id);
+        }
+        (tabs, Splits::default())
+    } else {
+        let (tabs, restored) = TabList::from_session(&session);
+        let splits = Splits::from_saved(&session.splits, &restored);
+        (tabs, splits)
+    };
 
     let app = App {
         hwnd,
@@ -464,7 +502,8 @@ pub fn run() -> windows::core::Result<()> {
         hover: None,
         tracking_mouse: false,
         drag: None,
-        session_dirty: false,
+        // A new secondary window writes its file of tabs at once.
+        session_dirty: secondary,
         update: None,
         history_saved: Instant::now(),
         panels: Default::default(),
@@ -491,8 +530,25 @@ pub fn run() -> windows::core::Result<()> {
         bookmarks: bookmarks_ui::BarUi::load(),
         profiles: crate::profile_launch::load(),
         lock: Default::default(),
+        last_reload: None,
+        secondary,
+        slot,
+        drop_slot: false,
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
+    if !secondary {
+        // The secondary windows open when the last window closed come back
+        // beside this one, as the main window's tabs do.
+        let profile = crate::profile_launch::current();
+        for saved in crate::window_launch::leftover_slots(&crate::profile_launch::open_slots(profile)) {
+            let path = crate::window_launch::slot_path(saved);
+            if storage::read_json::<Session>(&path).tabs.is_empty() {
+                let _ = std::fs::remove_file(&path);
+            } else {
+                let _ = crate::window_launch::restore_window(profile, saved);
+            }
+        }
+    }
     if bench_on {
         crate::bench::set_enabled(hwnd, true);
     }
@@ -508,6 +564,7 @@ pub fn run() -> windows::core::Result<()> {
                 "tabs": tabs,
                 "vertical": app.vertical,
                 "compact": app.compact,
+                "secondary": app.secondary,
             }),
         );
     });
@@ -518,8 +575,9 @@ pub fn run() -> windows::core::Result<()> {
 
     unsafe {
         // A scripted run must not take the foreground (and the keyboard)
-        // from whatever the person is doing.
-        let show = match (crate::bench::from_env(), session.maximized) {
+        // from whatever the person is doing. Detached/secondary windows open
+        // un-maximized so they can sit side by side right away.
+        let show = match (crate::bench::from_env(), session.maximized && (!secondary || restoring)) {
             (true, _) => SW_SHOWNOACTIVATE,
             (false, true) => SW_SHOWMAXIMIZED,
             (false, false) => SW_SHOW,
@@ -563,6 +621,19 @@ fn main_window() -> HWND {
     with_app(|app| app.hwnd).unwrap_or_default()
 }
 
+/// What the hang log calls a message: input that goes to a window of the
+/// engine (wheel and clicks over a page) is told apart, as its time is the
+/// engine's answer, not this app's handler.
+fn message_target(msg: &MSG) -> &'static &'static str {
+    const INPUT: std::ops::RangeInclusive<u32> = 0x0100..=0x020E; // WM_KEYFIRST..=WM_MOUSEHWHEEL
+    if !INPUT.contains(&msg.message) || msg.hwnd.is_invalid() || msg.hwnd == main_window() {
+        return &"message";
+    }
+    let mut class = [0u16; 32];
+    let len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(msg.hwnd, &mut class) } as usize;
+    if String::from_utf16_lossy(&class[..len]).starts_with("Chrome_") { &"message:engine" } else { &"message:child" }
+}
+
 fn message_loop() {
     let mut msg = MSG::default();
     unsafe {
@@ -573,7 +644,7 @@ fn message_loop() {
             if !more {
                 break;
             }
-            let _doing = crate::diag::doing(&"message", msg.message as u64);
+            let _doing = crate::diag::doing(message_target(&msg), msg.message as u64);
             if engine_ui::hold_engine_message(main_window(), &msg) {
                 continue;
             }
@@ -698,7 +769,27 @@ pub(crate) fn fit_in_work_area(rect: RECT, work: RECT) -> RECT {
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
-fn create_window(session: &Session) -> windows::core::Result<HWND> {
+fn window_rect_secondary(saved: Option<[i32; 4]>, at: Option<(i32, i32)>) -> (i32, i32, i32, i32) {
+    let (base_x, base_y, w, h) = window_rect(saved);
+    let (left, top, anchor) = match at {
+        Some((ax, ay)) => (ax - w / 4, ay - 24, POINT { x: ax, y: ay }),
+        None if base_x != CW_USEDEFAULT && base_y != CW_USEDEFAULT => {
+            let (lx, ly) = (base_x + 32, base_y + 32);
+            (lx, ly, POINT { x: lx, y: ly })
+        }
+        None => return (CW_USEDEFAULT, CW_USEDEFAULT, w, h),
+    };
+    let rect = RECT { left, top, right: left + w, bottom: top + h };
+    let monitor = unsafe { MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if !monitor.is_invalid() && unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        let fit = fit_in_work_area(rect, info.rcWork);
+        return (fit.left, fit.top, fit.right - fit.left, fit.bottom - fit.top);
+    }
+    (left, top, w, h)
+}
+
+fn create_window(session: &Session, secondary: bool, at: Option<(i32, i32)>) -> windows::core::Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
@@ -711,7 +802,8 @@ fn create_window(session: &Session) -> windows::core::Result<HWND> {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let (x, y, w, h) = window_rect(session.window);
+        let (x, y, w, h) =
+            if secondary { window_rect_secondary(session.window, at) } else { window_rect(session.window) };
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("NeaWindow"),
@@ -805,8 +897,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         crate::profile_launch::come_forward(hwnd);
         return LRESULT(0);
     }
-    // Another Nea got a link from an app: it opens here, in a new tab.
+    // Another Nea transferred a tab or handed over a link from an app.
     if msg == windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA {
+        if let Some(tab) = crate::window_launch::received_tab(lparam) {
+            with_app(|app| app.receive_tab(tab));
+            crate::profile_launch::come_forward(hwnd);
+            return LRESULT(1);
+        }
         let Some(link) = crate::default_browser::received_link(lparam) else {
             return LRESULT(0);
         };
@@ -1132,6 +1229,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             if active {
                 with_app(|app| {
                     app.reload_profiles();
+                    app.adopt_saved_settings();
+                    app.adopt_saved_history();
                     app.restore_focus();
                 });
             } else {
@@ -1856,7 +1955,8 @@ impl App {
     }
 
     fn sleep_tick(&mut self) {
-        let pressure = system_pressure(self.settings.memory_pressure_percent);
+        let raw = system_pressure(self.settings.memory_pressure_percent);
+        let pressure = self.filter_pressure(raw, Instant::now());
         crate::journal::pressure(&format!("{pressure:?}"));
         if crate::journal::sample_due(Instant::now()) {
             crate::journal::sample(self.journal_tabs());
@@ -1888,17 +1988,25 @@ impl App {
         // Views out of sight that are not suspended and not due for it yet.
         let mut awake_views = Vec::new();
         // A page that waits for its sign-in pop-up stays live too.
-        // So does a site that may notify: a sleeping page sends nothing.
-        let keep_awake: Vec<bool> = self
+        // So does a site that may notify: a sleeping page sends nothing,
+        // though a hidden notification-only page can still lower its memory
+        // target level without suspending scripts or notifications.
+        let keep_awake: Vec<(bool, bool)> = self
             .tabs
             .all()
-            .map(|t| self.keeps_awake(&t.url) || self.waits_for_popup(t.id) || self.notifies(&t.url, t.private))
+            .map(|t| {
+                let explicit = self.keeps_awake(&t.url) || self.waits_for_popup(t.id);
+                let notifies = self.notifies(&t.url, t.private);
+                (explicit || notifies, notifies && !explicit)
+            })
             .collect();
+        let mut suspended_count =
+            self.tabs.all().filter(|t| matches!(&t.live, Live::Ready(web) if web.suspended)).count();
         // Both pages of the pair on screen are in use: their idle time starts
         // when they leave the screen, or when the window is minimized. The
         // tabs of the other spaces are background tabs like any other.
         let visible = self.visible_tabs();
-        for (tab, awake) in self.tabs.all_mut().zip(keep_awake) {
+        for (tab, (awake, notify_only)) in self.tabs.all_mut().zip(keep_awake) {
             let shown = visible.contains(&tab.id);
             if shown && !minimized {
                 tab.last_active = now;
@@ -1908,8 +2016,15 @@ impl App {
             if web.suspend_refused(now, crate::memory::SUSPEND_AGAIN_AFTER) {
                 continue;
             }
+            let idle = now.duration_since(tab.last_active);
+            // Keep notification sites alive, but let the engine shed caches
+            // once hidden so they use less background memory and CPU.
+            if notify_only && !shown && !web.lowered && idle >= policy.lower_after {
+                stages.push((tab.last_active, tab.id, crate::memory::Step::Lower, false));
+                continue;
+            }
             let facts = crate::memory::Facts {
-                idle: now.duration_since(tab.last_active),
+                idle,
                 minimized_on_screen: shown,
                 keep_awake: awake,
                 pinned: tab.pinned,
@@ -1919,12 +2034,19 @@ impl App {
                 suspended: web.suspended,
             };
             let step = crate::memory::step(&facts, &policy, pressure);
-            // A page on screen in a minimized window comes back first: it
-            // keeps what draws it (refer to `memory::park_step`).
-            let park = !low && !shown;
+            // Recently-suspended tabs keep their compositor surface intact so
+            // returning to them is instant; older tabs (or beyond the surface
+            // budget) still park to release GPU surfaces.
+            let park = !low
+                && !shown
+                && (idle >= crate::memory::LONG_OUT_OF_SIGHT || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
             match step {
                 crate::memory::Step::Discard => to_discard.push((tab.last_active, tab.id, Some(facts))),
                 crate::memory::Step::Keep => {}
+                crate::memory::Step::Suspend => {
+                    suspended_count += 1;
+                    stages.push((tab.last_active, tab.id, step, park));
+                }
                 step => stages.push((tab.last_active, tab.id, step, park)),
             }
             if step != crate::memory::Step::Discard && !tab.pinned && !tab.private && !awake && !shown {
@@ -1941,7 +2063,11 @@ impl App {
         for id in crate::memory::over_awake(&awake_views, crate::memory::AWAKE_TABS) {
             stages.retain(|(_, stage, ..)| *stage != id);
             let since = awake_views.iter().find(|(_, view)| *view == id).map_or(now, |(since, _)| *since);
-            stages.push((since, id, crate::memory::Step::Suspend, !low));
+            let park = !low
+                && (now.duration_since(since) >= crate::memory::LONG_OUT_OF_SIGHT
+                    || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
+            suspended_count += 1;
+            stages.push((since, id, crate::memory::Step::Suspend, park));
         }
         if let Some(limit) = crate::memory::live_limit(self.settings.live_tabs_limit, pressure) {
             to_discard
@@ -2093,12 +2219,14 @@ impl App {
                 }
                 self.invalidate();
             }
-            Event::NavigationCompleted(id, ok) => {
+            Event::NavigationCompleted(id, ok, status) => {
                 self.page_arrived();
-                if !ok && let Some(tab) = self.tabs.get(id) {
+                if let Some(tab) = self.tabs.get(id)
+                    && web::is_real_navigation_failure(ok, status, &tab.url)
+                {
                     crate::journal::event(
                         "navigation_failed",
-                        serde_json::json!({ "site": crate::journal::site(&tab.url) }),
+                        serde_json::json!({ "site": crate::journal::site(&tab.url), "status": status }),
                     );
                 }
                 let records = self.tabs.records(id);
@@ -2299,8 +2427,8 @@ impl App {
             }
             Command::Back => self.with_active_web(|w| w.back()),
             Command::Forward => self.with_active_web(|w| w.forward()),
-            Command::Reload => self.with_active_web(|w| w.reload()),
-            Command::HardReload => self.with_active_web(|w| w.hard_reload()),
+            Command::Reload => self.reload_active(false),
+            Command::HardReload => self.reload_active(true),
             Command::Downloads => self.open_panel(PanelKind::Downloads),
             Command::Bookmarks => self.open_panel(PanelKind::Bookmarks),
             Command::History => self.open_panel(PanelKind::History),
@@ -2401,7 +2529,7 @@ impl App {
                     crate::settings_window::sync(&self.settings);
                     // Bypassing the cache: what loaded while blocking was off
                     // sits there and is served without passing the filters.
-                    self.with_active_web(|w| w.hard_reload());
+                    self.reload_active(true);
                 }
             }
             Command::TogglePopups => self.toggle_popups(),
@@ -2417,7 +2545,94 @@ impl App {
             Command::GoToSpace(_) | Command::NextSpace | Command::PrevSpace | Command::NewSpace => {
                 self.space_command(command)
             }
+            Command::NewWindow => self.open_new_window(),
+            Command::DetachTab => {
+                if let Some(id) = self.tabs.active {
+                    self.detach_tab(id, None);
+                }
+            }
         }
+    }
+
+    fn open_new_window(&self) {
+        let _ = crate::window_launch::spawn_window(crate::profile_launch::current(), None, None);
+    }
+
+    fn tab_transfer(&self, id: u64) -> Option<crate::window_launch::TabTransfer> {
+        let tab = self.tabs.get(id)?;
+        Some(crate::window_launch::TabTransfer {
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            private: tab.private,
+            pinned: tab.pinned && !tab.private,
+        })
+    }
+
+    fn receive_tab(&mut self, tab: crate::window_launch::TabTransfer) {
+        let id = if tab.private {
+            self.tabs.insert_private(&tab.url, None)
+        } else {
+            self.tabs.insert(&tab.url, &tab.title, tab.pinned, None)
+        };
+        self.tabs.select(id);
+        self.relayout();
+        self.focus_page();
+        self.session_dirty = true;
+    }
+
+    /// Removes a tab that was successfully moved/detached to another window
+    /// without pushing it to the closed-tabs history or wiping the shared
+    /// InPrivate profile. Closes an empty secondary window automatically.
+    fn take_transferred(&mut self, id: u64) {
+        self.fullscreen_tab_leaves(id);
+        self.forget_thumb(id);
+        self.scrolls.forget(id);
+        self.curtain.closed(id);
+        self.notify_tab_closed(id);
+        let heir = self.unpair_closing(id);
+        self.opening_closed(id);
+        if let Some(tab) = self.tabs.take(id)
+            && let Live::Ready(web) = tab.live
+        {
+            web.close();
+        }
+        if let Some(partner) = heir {
+            self.tabs.select(partner);
+        }
+        if self.secondary && self.tabs.count() == 0 {
+            unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            return;
+        }
+        self.relayout();
+        self.focus_page();
+        self.session_dirty = true;
+    }
+
+    fn detach_tab(&mut self, id: u64, at: Option<(i32, i32)>) {
+        if self.tabs.count() <= 1 {
+            return;
+        }
+        let Some(transfer) = self.tab_transfer(id) else { return };
+        if crate::window_launch::spawn_window(crate::profile_launch::current(), at, Some(&transfer)).is_ok() {
+            self.take_transferred(id);
+        }
+    }
+
+    /// Drops a dragged tab released past the window edge: merges into another
+    /// open Nea window of this profile underneath `screen_pt`, or detaches into
+    /// a new clean window positioned there.
+    pub(super) fn drop_tab_outside(&mut self, id: u64, screen_pt: POINT) {
+        let profile = crate::profile_launch::current();
+        if let Some(target) = crate::profile_launch::find_window_at(screen_pt, profile, self.hwnd)
+            && let Some(transfer) = self.tab_transfer(id)
+            && crate::window_launch::send_tab(target, &transfer)
+        {
+            self.take_transferred(id);
+            return;
+        }
+        self.detach_tab(id, Some((screen_pt.x, screen_pt.y)));
     }
 
     fn with_active_web(&mut self, f: impl FnOnce(&mut WebTab)) {
@@ -2431,16 +2646,73 @@ impl App {
 
     // ---------- mouse ----------
 
+    /// Reloads the active tab, also recovering views that went asleep, stuck
+    /// suspended, or blank after a compositor/GPU hiccup. A second quick reload
+    /// nudges the compositor surface; a failed COM call or repeated hard reload
+    /// recreates the view cleanly.
+    fn reload_active(&mut self, hard: bool) {
+        let Some(id) = self.tabs.active else { return };
+        let now = Instant::now();
+        let repeated = self
+            .last_reload
+            .is_some_and(|(last_id, at)| last_id == id && now.saturating_duration_since(at) < Duration::from_secs(3));
+        self.last_reload = Some((id, now));
+        let bounds = self
+            .shown_panes()
+            .into_iter()
+            .find(|(pane_id, _)| *pane_id == id)
+            .map_or_else(|| self.layout.content.win(), |(_, r)| r);
+        match self.tabs.get_mut(id).map(|t| &mut t.live) {
+            Some(Live::Asleep) => {
+                self.show_active();
+            }
+            Some(Live::Ready(web)) => {
+                if hard && repeated {
+                    self.discard(id);
+                    self.show_active();
+                    return;
+                }
+                if repeated {
+                    web.nudge_surface(bounds);
+                }
+                let ok = if hard { web.hard_reload(bounds) } else { web.reload(bounds) };
+                if !ok {
+                    self.discard(id);
+                    self.show_active();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Rebinds compositor surfaces of visible tabs after a GPU process exit so
+    /// pages do not stay blank white.
+    pub(super) fn nudge_visible_views(&mut self) {
+        for (id, bounds) in self.shown_panes() {
+            if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
+                web.nudge_surface(bounds);
+            }
+        }
+    }
+
     fn set_hover(&mut self, hover: Option<Hit>) {
         if self.hover != hover {
             self.hover = hover;
             self.card_follow_hover();
             // A click on a sleeping tab is likely next: its view gets made meanwhile.
+            let mut pre_resume = None;
             if let Some(Hit::Tab(id)) = hover
-                && self.tabs.get(id).is_some_and(|t| matches!(t.live, Live::Asleep) && !t.private)
+                && let Some(tab) = self.tabs.get(id)
             {
-                self.warm_up();
+                match &tab.live {
+                    Live::Asleep if !tab.private => self.warm_up(),
+                    Live::Ready(web) if !web.is_shown() && (web.suspended || web.lowered) => {
+                        pre_resume = Some(id);
+                    }
+                    _ => {}
+                }
             }
+            self.schedule_pre_resume(pre_resume);
             self.tip_follow_hover();
             self.invalidate_hover_area();
         }
@@ -2618,6 +2890,8 @@ impl App {
         let mut menu = Menu::new();
         menu.item(MENU_PIN, if pinned { "Unpin tab" } else { "Pin tab" });
         menu.item(MENU_DUPLICATE, &self.with_chord("Duplicate tab", Command::DuplicateTab));
+        menu.item(MENU_DETACH, &self.with_chord("Move to new window", Command::DetachTab))
+            .enabled(self.tabs.count() > 1);
         menu.check(MENU_KEEP_AWAKE, "Keep site awake (uses more memory)", awake);
         if let Some(on) = shielded {
             menu.check(MENU_SHIELD, "Block ads on this site", on);
@@ -2655,12 +2929,18 @@ impl App {
         if self.group_menu_choice(id, chosen) || self.space_menu_choice(id, chosen) {
             return;
         }
-        if chosen != 0 && self.tabs.active != Some(id) && chosen != MENU_CLOSE && chosen != MENU_SPLIT {
+        if chosen != 0
+            && self.tabs.active != Some(id)
+            && chosen != MENU_CLOSE
+            && chosen != MENU_SPLIT
+            && chosen != MENU_DETACH
+        {
             self.select(id);
         }
         match chosen {
             MENU_SPLIT => self.split_with(id),
             MENU_UNSPLIT => self.unsplit(id),
+            MENU_DETACH => self.detach_tab(id, None),
             MENU_PIN => {
                 self.toggle_pin_with_pair(id);
                 self.session_dirty = true;
@@ -3014,15 +3294,47 @@ impl App {
     fn save(&mut self, force: bool) {
         let dir = storage::data_dir();
         if self.session_dirty || force {
-            storage::write_json_later(dir.join("session.json"), self.session());
+            match self.slot {
+                None => storage::write_json_later(dir.join("session.json"), self.session()),
+                Some(_) if self.drop_slot => {}
+                Some(slot) => {
+                    let path = crate::window_launch::slot_path(slot);
+                    let bytes = serde_json::to_vec(&self.session()).ok();
+                    storage::write_later(path.clone(), move || {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        bytes
+                    });
+                }
+            }
             self.session_dirty = false;
         }
         let due = self.history_saved.elapsed() >= HISTORY_SAVE_EVERY;
         if self.history.dirty && (due || force) {
-            storage::write_json_later(dir.join("history.json"), self.history.entries().to_vec());
+            // Merged with what is on disk: another window of this profile
+            // writes the same file (`history::merge`).
+            let path = dir.join("history.json");
+            let ours = self.history.snapshot();
+            let read = path.clone();
+            storage::write_later(path, move || {
+                let disk = storage::read_json::<Vec<Entry>>(&read);
+                serde_json::to_vec(&crate::history::merge(disk, &ours)).ok()
+            });
             self.history.dirty = false;
             self.history_saved = Instant::now();
         }
+    }
+
+    /// The visits another window of this profile saved, taken in when this
+    /// one comes to the front.
+    fn adopt_saved_history(&mut self) {
+        if self.history_saved.elapsed() < Duration::from_secs(2) {
+            // Our own write may not be on disk yet.
+            return;
+        }
+        let disk = storage::read_json::<Vec<Entry>>(&storage::data_dir().join("history.json"));
+        self.history.absorb(disk);
     }
 
     /// Before a modal loop (a menu, a dialog): the session goes to disk now.
@@ -3062,6 +3374,20 @@ impl App {
 
     fn shutdown(&mut self) {
         self.notify_shutdown();
+        if let Some(slot) = self.slot {
+            let profile = crate::profile_launch::current();
+            if crate::updater::restart_requested() {
+                crate::updater::set_restart_args(crate::window_launch::restore_args(profile, slot));
+            } else if crate::profile_launch::other_window(profile, self.hwnd) {
+                // Closed while another window stays: its tabs close with it.
+                self.drop_slot = true;
+                let path = crate::window_launch::slot_path(slot);
+                storage::write_later(path.clone(), move || {
+                    let _ = std::fs::remove_file(&path);
+                    None
+                });
+            }
+        }
         self.save(true);
         self.release_spare();
         storage::flush_writes(Duration::from_secs(10));

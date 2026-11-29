@@ -37,6 +37,15 @@ const MIN_SIDE: i32 = 240;
 const FOCUS_LINE: i32 = 2;
 /// Opacity of the hint over the half a dragged tab would land on.
 const HINT_ALPHA: u8 = 70;
+/// Logical pixels past the window edge where releasing a dragged tab detaches
+/// it into a new window (or drops it onto another open Nea window).
+const DETACH_MARGIN: i32 = 24;
+
+/// Whether client point `(x, y)` is past `margin` pixels outside a
+/// `width` × `height` window, meaning a dragged tab drop detaches or moves it.
+pub(crate) fn outside_window(x: i32, y: i32, width: i32, height: i32, margin: i32) -> bool {
+    x < -margin || y < -margin || x >= width + margin || y >= height + margin
+}
 
 thread_local! {
     static HINT_COLOR: Cell<u32> = const { Cell::new(0) };
@@ -59,6 +68,8 @@ pub(super) struct SplitUi {
     pub(super) drag_origin: Option<u64>,
     /// The translucent window over the half a dragged tab would land on.
     hint: Option<(HWND, Side)>,
+    /// The dragged tab is currently pulled past the window edge to detach/move.
+    detaching: bool,
 }
 
 impl SplitUi {
@@ -417,9 +428,24 @@ impl App {
         rect.contains(point.x, point.y)
     }
 
-    /// A dragged tab over the page shows where it would land; over the
-    /// strip it moves along it, its partner with it.
+    /// A dragged tab pulled outside the window detaches/moves on release; over
+    /// the page it shows where a split would land; over the strip it moves
+    /// along it, its partner with it.
     pub(super) fn drag_tab(&mut self, dragged: u64, x: i32, y: i32) {
+        let (w, h) = self.client_size();
+        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+            self.hide_drop_hint();
+            self.split.detaching = true;
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_SIZEALL).ok());
+            }
+            return;
+        }
+        if std::mem::take(&mut self.split.detaching) {
+            unsafe {
+                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+            }
+        }
         if self.settings.split_view && self.layout.content.contains(x, y) {
             self.show_drop_hint(split::side_at(self.layout.content, x));
             return;
@@ -461,8 +487,18 @@ impl App {
         unsafe {
             let _ = ReleaseCapture();
         }
+        self.split.detaching = false;
         self.hide_drop_hint();
         let origin = self.split.drag_origin.take();
+        let (w, h) = self.client_size();
+        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+            let mut pt = POINT { x, y };
+            unsafe {
+                let _ = ClientToScreen(self.hwnd, &mut pt);
+            }
+            self.drop_tab_outside(dragged, pt);
+            return;
+        }
         if self.settings.split_view && self.layout.content.contains(x, y) {
             self.drop_on_page(dragged, origin, split::side_at(self.layout.content, x));
         }
@@ -474,6 +510,7 @@ impl App {
         self.bookmark_capture_lost();
         self.nav_capture_lost();
         self.split.resizing = false;
+        self.split.detaching = false;
         self.drag = None;
         self.split.drag_origin = None;
         self.hide_drop_hint();

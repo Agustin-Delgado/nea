@@ -106,10 +106,12 @@ const ID_DEFAULT_BROWSER: i32 = 157;
 const ID_USAGE_LOG: i32 = 158;
 const ID_USAGE_LOG_LABEL: i32 = 159;
 const ID_CHECK_NOW: i32 = 190;
+const ID_KEY_SEARCH: i32 = 191;
 /// The side list's entries: `ID_NAV + page`.
 const ID_NAV: i32 = 160;
 
 const BN_CLICKED_CODE: u32 = 0;
+const EM_SETCUEBANNER: u32 = 0x1501;
 // Static control styles (their constants live behind another `windows` feature).
 const SS_NOTIFY: u32 = 0x0100;
 const SS_ENDELLIPSIS: u32 = 0x4000;
@@ -192,6 +194,7 @@ struct State {
     hwnd: HWND,
     settings: Settings,
     commands: Vec<Command>,
+    filtered_commands: Vec<Command>,
     children: Vec<(HWND, Kind)>,
     theme: HWND,
     search: HWND,
@@ -203,6 +206,7 @@ struct State {
     bookmarks_bar: HWND,
     awake_list: HWND,
     awake_edit: HWND,
+    key_search: HWND,
     keys_list: HWND,
     key_edit: HWND,
     updates: HWND,
@@ -968,7 +972,8 @@ fn controls() -> Vec<Spec> {
     // Shortcuts.
     s.page = Some(2);
     s.title("Shortcuts");
-    s.list(ID_KEYS_LIST, (x, 68, w, 304));
+    s.edit(ID_KEY_SEARCH, (x, 62, w, 32));
+    s.list(ID_KEYS_LIST, (x, 102, w, 270));
     s.edit(ID_KEY_EDIT, (x, 384, w - 8 - 96 - 6 - 96, 32));
     s.button("Assign", ID_KEY_ASSIGN, (x + w - 96 - 6 - 96, 385, 96, 30));
     s.button("Reset", ID_KEY_RESET, (x + w - 96, 385, 96, 30));
@@ -1287,6 +1292,13 @@ impl Build {
                     for id in [ID_KEYS_LIST, ID_AWAKE_LIST, ID_EXT_LIST, ID_PROFILES_LIST] {
                         SendMessageW(self.item(id), LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(row)));
                     }
+                    let cue = wide("Search shortcuts…");
+                    SendMessageW(
+                        self.item(ID_KEY_SEARCH),
+                        EM_SETCUEBANNER,
+                        Some(WPARAM(1)),
+                        Some(LPARAM(cue.as_ptr() as isize)),
+                    );
                     WELLS.with(|w| *w.borrow_mut() = std::mem::take(&mut self.wells));
                     for (child, kind) in &self.children {
                         if matches!(kind, Kind::Button)
@@ -1298,6 +1310,7 @@ impl Build {
                 }
                 Finish::State => {
                     let commands = shortcuts::all_commands();
+                    let filtered_commands = commands.clone();
                     let every_chord: Vec<shortcuts::Chord> =
                         commands.iter().flat_map(|c| shortcuts::chords_of(&current.shortcuts, *c)).collect();
                     let taken = taken_chords(self.hwnd, &every_chord);
@@ -1305,6 +1318,7 @@ impl Build {
                         hwnd: self.hwnd,
                         settings: current.clone(),
                         commands,
+                        filtered_commands,
                         tab_layout: self.item(ID_TAB_LAYOUT),
                         collapsed: self.item(ID_COLLAPSED),
                         field_position: self.item(ID_FIELD_POSITION),
@@ -1320,6 +1334,7 @@ impl Build {
                         bookmarks_bar: self.item(ID_BOOKMARKS_BAR),
                         awake_list: self.item(ID_AWAKE_LIST),
                         awake_edit: self.item(ID_AWAKE_EDIT),
+                        key_search: self.item(ID_KEY_SEARCH),
                         keys_list: self.item(ID_KEYS_LIST),
                         key_edit: self.item(ID_KEY_EDIT),
                         updates: self.item(ID_UPDATES),
@@ -1754,8 +1769,39 @@ fn fill_awake(st: &State, select: Option<usize>) {
     list_fill(st.awake_list, &hosts, select);
 }
 
-fn fill_keys(st: &State) {
-    list_fill(st.keys_list, &key_rows(st), list_selection(st.keys_list));
+/// Filters shortcut commands by a search query: every whitespace-separated word
+/// must appear case-insensitively in the label, assigned shortcut(s), or
+/// internal command name.
+pub(crate) fn filter_commands(
+    commands: &[Command],
+    overrides: &std::collections::HashMap<String, String>,
+    query: &str,
+) -> Vec<Command> {
+    let terms: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    if terms.is_empty() {
+        return commands.to_vec();
+    }
+    let table = shortcuts::table(overrides);
+    commands
+        .iter()
+        .copied()
+        .filter(|&c| {
+            let chords: Vec<shortcuts::Chord> = table.iter().filter(|(_, cmd)| *cmd == c).map(|(ch, _)| *ch).collect();
+            let shown = if chords.is_empty() { "none".to_string() } else { shortcuts::format_chords(&chords) };
+            let haystack = format!("{} {} {}", c.label(), shown, c.name()).to_lowercase();
+            terms.iter().all(|t| haystack.contains(t.as_str()))
+        })
+        .collect()
+}
+
+fn fill_keys(st: &mut State) {
+    let prev = selected_command(st);
+    let query = text_of(st.key_search);
+    st.filtered_commands = filter_commands(&st.commands, &st.settings.shortcuts, &query);
+    let select = prev
+        .and_then(|cmd| st.filtered_commands.iter().position(|c| *c == cmd))
+        .or_else(|| (!query.trim().is_empty() && !st.filtered_commands.is_empty()).then_some(0));
+    list_fill(st.keys_list, &key_rows(st), select);
 }
 
 /// Rows `from..from + count` of the shortcuts list, for a window made in
@@ -1775,10 +1821,11 @@ fn fill_keys_rows(st: &State, from: usize, count: usize) {
 }
 
 fn key_rows(st: &State) -> Vec<String> {
-    st.commands
+    let table = shortcuts::table(&st.settings.shortcuts);
+    st.filtered_commands
         .iter()
         .map(|c| {
-            let chords = shortcuts::chords_of(&st.settings.shortcuts, *c);
+            let chords: Vec<shortcuts::Chord> = table.iter().filter(|(_, cmd)| cmd == c).map(|(ch, _)| *ch).collect();
             let shown = if chords.is_empty() { "none".to_string() } else { shortcuts::format_chords(&chords) };
             // A third field marks a chord another program holds.
             let taken = if chords.iter().any(|ch| st.taken.contains(ch)) { "\ttaken" } else { "" };
@@ -1959,7 +2006,7 @@ fn toggle_bookmarks_bar(st: &mut State, flip: bool) -> Outcome {
 }
 
 fn selected_command(st: &State) -> Option<Command> {
-    list_selection(st.keys_list).and_then(|i| st.commands.get(i).copied())
+    list_selection(st.keys_list).and_then(|i| st.filtered_commands.get(i).copied())
 }
 
 fn show_command(st: &State) {
@@ -1971,6 +2018,8 @@ fn show_command(st: &State) {
         if !taken.is_empty() {
             status(st, &format!("Another program uses {}. Assign a different shortcut.", taken.join(", ")));
         }
+    } else {
+        set_text(st.key_edit, "");
     }
 }
 
@@ -2130,6 +2179,11 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
             }
             Outcome::Nothing
         }
+        (ID_KEY_SEARCH, EN_CHANGE) => {
+            fill_keys(st);
+            show_command(st);
+            Outcome::Nothing
+        }
         (ID_KEYS_LIST, LBN_SELCHANGE) => {
             show_command(st);
             Outcome::Nothing
@@ -2160,7 +2214,13 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         // focused field is for.
         (1, _) => {
             let focus = unsafe { GetFocus() };
-            if focus == st.key_edit {
+            if focus == st.key_search {
+                let target = if selected_command(st).is_some() { st.key_edit } else { st.keys_list };
+                unsafe {
+                    let _ = SetFocus(Some(target));
+                }
+                Outcome::Nothing
+            } else if focus == st.key_edit {
                 assign_key(st)
             } else if focus == st.awake_edit {
                 add_awake(st)
@@ -2201,6 +2261,12 @@ fn close() {
     .flatten();
     if let Some(settings) = pending {
         emit(settings);
+    }
+    let key_search = with_state(|st| st.key_search);
+    if let Some(search) = key_search
+        && !text_of(search).is_empty()
+    {
+        set_text(search, "");
     }
     let Some((hwnd, settings)) =
         STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.settings.clone()))))

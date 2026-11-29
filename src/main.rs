@@ -74,6 +74,7 @@ mod vault_worker;
 mod web;
 mod webstore;
 mod widgets;
+mod window_launch;
 
 // Shared by the tests that use the real Credential Manager.
 #[cfg(all(test, nea_tests))]
@@ -117,11 +118,23 @@ fn main() -> windows::core::Result<()> {
     if let Some(code) = installer::move_legacy_install() {
         std::process::exit(code);
     }
-    // A link from another app: to this profile's open window, if there is one.
-    if let Some(link) = default_browser::link_from_args(std::env::args_os().skip(1))
-        && default_browser::hand_over(link, profile_launch::current())
-    {
-        return Ok(());
+    let mut launch = window_launch::from_args(std::env::args_os().skip(1));
+    if launch.new_window {
+        window_launch::set_startup(launch);
+    } else {
+        // A link from another app: to this profile's open window, if there is one.
+        if let Some(link) = default_browser::link_from_args(std::env::args_os().skip(1))
+            && default_browser::hand_over(link, profile_launch::current())
+        {
+            return Ok(());
+        }
+        // Opening Nea a second time while a primary window for this profile is
+        // already running starts a clean window instead of duplicating all tabs
+        // from session.json.
+        if profile_launch::find_primary_window(profile_launch::current()).is_some() {
+            launch.new_window = true;
+            window_launch::set_startup(launch);
+        }
     }
     installer::refresh_browser_entry();
     // A verified update was waiting: the new executable is already running.

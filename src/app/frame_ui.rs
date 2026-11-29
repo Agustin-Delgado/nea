@@ -8,6 +8,8 @@
 //! The left, right and bottom frames stay Windows' own (invisible resize
 //! borders, shadow, rounded corners): only the top one is taken.
 
+use std::cell::RefCell;
+
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
@@ -41,8 +43,15 @@ use crate::{
 const SC_TAB_LAYOUT: usize = 0x0110;
 /// "Hide tabs / Show tabs", beside it.
 const SC_SIDEBAR: usize = 0x0120;
+/// "New window" in the system menu.
+const SC_NEW_WINDOW: usize = 0x0130;
 /// `WM_NCMOUSELEAVE` (not in the bindings' WindowsAndMessaging set).
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
+
+thread_local! {
+    /// Active modal guard while Windows runs its move/size loop.
+    static SIZE_MOVE_MODAL: RefCell<Option<crate::diag::Modal>> = const { RefCell::new(None) };
+}
 
 #[derive(Default)]
 pub(super) struct FrameUi {
@@ -63,6 +72,7 @@ pub(super) fn install(hwnd: HWND, vertical: bool, collapsed: bool) {
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default());
         let menu = GetSystemMenu(hwnd, false);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, SC_NEW_WINDOW, &wide("New window"));
         let _ = AppendMenuW(menu, MF_STRING, SC_TAB_LAYOUT, &wide(layout_label(vertical)));
         let _ = AppendMenuW(menu, MF_STRING, SC_SIDEBAR, &wide(sidebar_label(collapsed)));
         // The new frame takes effect with the next WM_NCCALCSIZE.
@@ -154,19 +164,41 @@ pub(super) fn window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             with_app(|app| app.nc_leave());
             None
         }
+        WM_ENTERSIZEMOVE => {
+            with_app(|app| app.save_before_modal());
+            SIZE_MOVE_MODAL.with(|slot| *slot.borrow_mut() = Some(crate::diag::modal()));
+            None
+        }
+        WM_EXITSIZEMOVE => {
+            SIZE_MOVE_MODAL.with(|slot| {
+                slot.borrow_mut().take();
+            });
+            None
+        }
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wparam.0 as u32 == HTMAXBUTTON => {
             // Not passed on: Windows would draw its classic button there.
             with_app(|app| app.press_window_button(WindowButton::Maximize));
             Some(LRESULT(0))
         }
-        WM_NCLBUTTONDOWN if wparam.0 as u32 == HTCAPTION => {
-            // Grabbing the window puts the field away, as a click on the strip did.
-            with_app(|app| {
-                if app.mode.is_some() {
-                    app.close_omnibar();
-                }
-            });
-            None
+        WM_NCLBUTTONDOWN => {
+            let hit = wparam.0 as u32;
+            if hit == HTCAPTION {
+                // Grabbing the window puts the field away, as a click on the strip did.
+                with_app(|app| {
+                    if app.mode.is_some() {
+                        app.close_omnibar();
+                    }
+                });
+            }
+            // DefWindowProcW enters a synchronous move/size/sysmenu modal loop
+            // here before WM_ENTERSIZEMOVE: mark it modal so the watchdog does
+            // not log false hangs or stalls while the user drags the window.
+            if hit == HTCAPTION || hit == HTSYSMENU || (HTLEFT..=HTBOTTOMRIGHT).contains(&hit) {
+                let _modal = crate::diag::modal();
+                Some(default())
+            } else {
+                None
+            }
         }
         WM_NCLBUTTONUP if wparam.0 as u32 == HTMAXBUTTON => {
             with_app(|app| app.release_nc_button(WindowButton::Maximize));
@@ -177,9 +209,19 @@ pub(super) fn window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             with_app(|app| app.release_window_button(x, y)).unwrap_or(false).then_some(LRESULT(0))
         }
         WM_SYSCOMMAND => {
-            let command = match wparam.0 & 0xFFF0 {
+            let sys = wparam.0 & 0xFFF0;
+            let command = match sys {
+                SC_NEW_WINDOW => Command::NewWindow,
                 SC_TAB_LAYOUT => Command::ToggleTabLayout,
                 SC_SIDEBAR => Command::ToggleSidebar,
+                s if s == SC_MOVE as usize
+                    || s == SC_SIZE as usize
+                    || s == SC_KEYMENU as usize
+                    || s == SC_MOUSEMENU as usize =>
+                {
+                    let _modal = crate::diag::modal();
+                    return Some(default());
+                }
                 _ => return None,
             };
             with_app(|app| app.run(command));
@@ -261,8 +303,10 @@ impl App {
         const RESTART: usize = 4;
         const NEW_SPACE: usize = 5;
         const COMPACT: usize = 6;
+        const NEW_WINDOW: usize = 7;
         let mut menu = Menu::new();
         menu.item(NEW_TAB, &self.with_chord("New tab", Command::NewTab));
+        menu.item(NEW_WINDOW, &self.with_chord("New window", Command::NewWindow));
         let room = self.tabs.spaces.len() < crate::spaces::MAX_SPACES;
         menu.item(NEW_SPACE, &self.with_chord("New space", Command::NewSpace)).enabled(room);
         self.append_this_space(&mut menu);
@@ -282,6 +326,7 @@ impl App {
             SIDEBAR => self.run(Command::ToggleSidebar),
             COMPACT => self.run(Command::ToggleCompactTabs),
             NEW_TAB => self.run(Command::NewTab),
+            NEW_WINDOW => self.run(Command::NewWindow),
             NEW_SPACE => self.run(Command::NewSpace),
             RESTART => self.restart_to_update(),
             other => {

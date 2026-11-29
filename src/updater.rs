@@ -592,7 +592,21 @@ pub fn restart_command(exe: &Path, args: impl IntoIterator<Item = OsString>, pid
 pub fn restart_into_update() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let _ = swap_pending(&exe);
-    restart_command(&exe, std::env::args_os().skip(1), std::process::id()).spawn().is_ok()
+    let args: Vec<OsString> = match RESTART_ARGS.lock().ok().and_then(|mut a| a.take()) {
+        Some(args) => args.into_iter().map(OsString::from).collect(),
+        None => std::env::args_os().skip(1).collect(),
+    };
+    restart_command(&exe, args, std::process::id()).spawn().is_ok()
+}
+
+/// Arguments for the restart in place of this process's own: a secondary
+/// window comes back as itself, not as the tab it was opened with.
+static RESTART_ARGS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+pub fn set_restart_args(args: Vec<String>) {
+    if let Ok(mut slot) = RESTART_ARGS.lock() {
+        *slot = Some(args);
+    }
 }
 
 /// The process ID in `WAIT_VAR`, if there is a valid one.

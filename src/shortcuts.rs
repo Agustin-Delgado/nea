@@ -57,6 +57,8 @@ pub enum Command {
     NextSpace,
     PrevSpace,
     NewSpace,
+    NewWindow,
+    DetachTab,
 }
 
 impl Command {
@@ -119,6 +121,8 @@ impl Command {
                     Command::NextSpace => "next_space",
                     Command::PrevSpace => "prev_space",
                     Command::NewSpace => "new_space",
+                    Command::NewWindow => "new_window",
+                    Command::DetachTab => "detach_tab",
                     Command::GoToTab(_) | Command::GoToSpace(_) => unreachable!(),
                 };
                 name.to_string()
@@ -178,6 +182,8 @@ impl Command {
             Command::NextSpace => "Next space",
             Command::PrevSpace => "Previous space",
             Command::NewSpace => "New space",
+            Command::NewWindow => "New window",
+            Command::DetachTab => "Move tab to new window",
         };
         label.to_string()
     }
@@ -372,6 +378,8 @@ pub fn all_commands() -> Vec<Command> {
         Command::TogglePopups,
         Command::UngroupTab,
         Command::ToggleGroup,
+        Command::NewWindow,
+        Command::DetachTab,
     ]) {
         if !all.contains(&command) {
             all.push(command);

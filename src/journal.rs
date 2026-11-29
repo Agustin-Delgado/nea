@@ -80,8 +80,11 @@ pub fn other_copies(entries: &[ProcessEntry], me: u32) -> usize {
     entries.iter().filter(|e| e.pid != me && Some(e.exe.to_ascii_lowercase()) == exe).count()
 }
 
-/// The tree's processor time at the last sample, by process, in 100 ns.
-static LAST_CPU: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
+type CpuSample = (Instant, Vec<(u32, u64)>);
+
+/// The tree's processor time at the last sample (when taken, and per-process
+/// 100 ns). `None` until the first sample seeds the baseline.
+static LAST_CPU: Mutex<Option<CpuSample>> = Mutex::new(None);
 
 /// Where the log goes; called once at start, before any event.
 pub fn install(dir: &Path) {
@@ -167,12 +170,14 @@ pub fn sample(tabs: Tabs) {
         let entries = crate::bench::memory::snapshot();
         let pids = measured(&entries, me, ENGINE.load(Ordering::Relaxed));
         let working: u64 = pids.iter().map(|&pid| crate::bench::memory::private_working_set(pid)).sum();
+        let taken_at = Instant::now();
         let now: Vec<(u32, u64)> = pids.iter().map(|&pid| (pid, cpu_time(pid))).collect();
-        let cpu = {
+        let (cpu, dt_s, first) = {
             let mut last = LAST_CPU.lock().unwrap_or_else(|e| e.into_inner());
-            let delta = cpu_delta(&last, &now);
-            *last = now;
-            delta
+            let prev = last.as_ref().map(|(at, vec)| (*at, vec.as_slice()));
+            let out = sample_cpu(prev, taken_at, &now);
+            *last = Some((taken_at, now));
+            out
         };
         let mb = |bytes: u64| (bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0;
         // Private bytes stay when a working set is trimmed: a leak shows there.
@@ -181,24 +186,45 @@ pub fn sample(tabs: Tabs) {
         held.sort_unstable_by(|a, b| b.cmp(a));
         held.truncate(5);
         let (load, commit) = system_load();
-        let fields = json!({
-            "pid": me,
-            "other_copies": other_copies(&entries, me),
-            "mb": mb(working),
-            "private_mb": mb(held_total),
-            "processes": pids.len(),
-            "largest_private_mb": held.into_iter().map(mb).collect::<Vec<_>>(),
-            "cpu_s": (cpu as f64 / 1e7 * 100.0).round() / 100.0,
-            "system_load": load,
-            "system_commit": commit,
-            "tabs": tabs.total,
-            "live": tabs.live,
-            "suspended": tabs.suspended,
-            "loading": tabs.loading,
-            "minimized": tabs.minimized,
-        });
-        write(&line("sample", fields));
+        let mut map = serde_json::Map::new();
+        map.insert("other_copies".into(), json!(other_copies(&entries, me)));
+        map.insert("mb".into(), json!(mb(working)));
+        map.insert("private_mb".into(), json!(mb(held_total)));
+        map.insert("processes".into(), json!(pids.len()));
+        map.insert("largest_private_mb".into(), json!(held.into_iter().map(mb).collect::<Vec<_>>()));
+        map.insert("cpu_s".into(), json!((cpu as f64 / 1e7 * 100.0).round() / 100.0));
+        if let Some(dt) = dt_s {
+            map.insert("dt_s".into(), json!(dt));
+        }
+        if first {
+            map.insert("first".into(), json!(true));
+        }
+        map.insert("system_load".into(), json!(load));
+        map.insert("system_commit".into(), json!(commit));
+        map.insert("tabs".into(), json!(tabs.total));
+        map.insert("live".into(), json!(tabs.live));
+        map.insert("suspended".into(), json!(tabs.suspended));
+        map.insert("loading".into(), json!(tabs.loading));
+        map.insert("minimized".into(), json!(tabs.minimized));
+        write(&line("sample", Value::Object(map)));
     });
+}
+
+/// Computes `(cpu_delta_100ns, dt_s, first)` for a usage sample. The very
+/// first sample of a process seeds the baseline and reports 0 CPU so an
+/// inherited long-running WebView2 engine does not create a fake CPU spike.
+pub fn sample_cpu(
+    previous: Option<(Instant, &[(u32, u64)])>,
+    taken_at: Instant,
+    now: &[(u32, u64)],
+) -> (u64, Option<f64>, bool) {
+    match previous {
+        None => (0, None, true),
+        Some((prev_at, prev_cpu)) => {
+            let dt = (taken_at.saturating_duration_since(prev_at).as_secs_f64() * 10.0).round() / 10.0;
+            (cpu_delta(prev_cpu, now), Some(dt), false)
+        }
+    }
 }
 
 /// Processor time used since the last sample by the processes that were
@@ -232,11 +258,12 @@ fn system_load() -> (u32, u32) {
     (status.dwMemoryLoad, crate::memory::commit_percent(status.ullTotalPageFile, status.ullAvailPageFile))
 }
 
-/// One line: the time (`t`), the kind and the fields.
+/// One line: the time (`t`), the kind, this copy's `pid`, and the fields.
 pub fn line(kind: &str, fields: Value) -> String {
     let mut object = serde_json::Map::new();
     object.insert("t".into(), Value::String(crate::diag::stamp()));
     object.insert("kind".into(), Value::String(kind.to_string()));
+    object.insert("pid".into(), json!(std::process::id()));
     if let Value::Object(map) = fields {
         object.extend(map);
     }

@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicIsize, AtomicPtr, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -86,6 +86,11 @@ static DETAIL: AtomicU64 = AtomicU64::new(0);
 static SINCE: AtomicU64 = AtomicU64::new(0);
 /// Microseconds the UI thread spent in modal loops (see `modal`), in all.
 static MODAL_US: AtomicU64 = AtomicU64::new(0);
+/// Nesting depth of active modal loops (`modal()`): suppresses false watchdog
+/// hangs while the user holds a menu or drags/resizes the window.
+static IN_MODAL: AtomicU32 = AtomicU32::new(0);
+/// When the outermost active modal loop began (us from process start).
+static MODAL_SINCE_US: AtomicU64 = AtomicU64::new(0);
 /// Microseconds of handlers already written down as stalls, in all.
 static REPORTED_US: AtomicU64 = AtomicU64::new(0);
 
@@ -208,20 +213,33 @@ pub struct Doing {
     excluded: (u64, u64),
 }
 
-/// Marks a modal loop (`TrackPopupMenu`, a message box) until the guard
-/// drops: its time is the person's, not the handler's that opened it.
+/// Marks a modal loop (`TrackPopupMenu`, move/size drag, a message box) until
+/// the guard drops: its time is the person's, not the handler's that opened it,
+/// and the watchdog treats the UI thread as waiting rather than hung.
 pub fn modal() -> Modal {
-    Modal { started: Instant::now() }
+    if IN_MODAL.fetch_add(1, Ordering::Relaxed) == 0 {
+        MODAL_SINCE_US.store(now_us(), Ordering::Relaxed);
+    }
+    Modal { _private: () }
 }
 
 pub struct Modal {
-    started: Instant,
+    _private: (),
 }
 
 impl Drop for Modal {
     fn drop(&mut self) {
-        MODAL_US.fetch_add(self.started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        if IN_MODAL.fetch_sub(1, Ordering::Relaxed) == 1 {
+            let since = MODAL_SINCE_US.load(Ordering::Relaxed);
+            MODAL_US.fetch_add(now_us().saturating_sub(since), Ordering::Relaxed);
+        }
     }
+}
+
+/// Whether the UI thread is legitimately waiting (in `GetMessage` or in a
+/// tracked modal loop) and must not be reported as hung.
+fn is_waiting() -> bool {
+    WAITING.load(Ordering::Relaxed) || IN_MODAL.load(Ordering::Relaxed) > 0
 }
 
 /// The time a handler held the thread itself: `took_us` less the modal
@@ -421,7 +439,7 @@ fn watch() {
     let mut state = Watch::default();
     loop {
         std::thread::sleep(CHECK_EVERY);
-        let verdict = state.check(TICK_AT.load(Ordering::Relaxed), WAITING.load(Ordering::Relaxed), now_ms());
+        let verdict = state.check(TICK_AT.load(Ordering::Relaxed), is_waiting(), now_ms());
         match verdict {
             Verdict::Fine => {}
             Verdict::Ping => {

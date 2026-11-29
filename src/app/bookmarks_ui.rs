@@ -136,8 +136,7 @@ impl App {
     /// Places the bar in `layout` (also the other space's list during a
     /// swipe, so that its tabs sit where this space's do).
     pub(super) fn place_bookmarks_in(&self, layout: &mut tabbar::Layout) {
-        // The compact column has no room for the bar's tiles.
-        let wanted = self.settings.show_bookmarks_bar && !self.collapsed && !(self.vertical && self.compact);
+        let wanted = self.settings.show_bookmarks_bar && !self.collapsed;
         let count = if wanted { self.bookmarks.entries.len() } else { 0 };
         let widths: &[i32] = if count > 0 && !self.vertical { self.bookmarks.measured(self.scale) } else { &[] };
         bookmark_bar::place(layout, count, widths, self.scale);

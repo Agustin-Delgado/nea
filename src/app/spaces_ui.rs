@@ -121,7 +121,9 @@ unsafe extern "system" fn on_card_hold(hwnd: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
-    with_app(|app| app.hide_space_name());
+    if with_app(|app| app.hide_space_name()).is_none() {
+        crate::space_card::hide_current();
+    }
 }
 
 impl App {
@@ -648,11 +650,11 @@ impl App {
         self.screen_rect(self.layout.content)
     }
 
-    /// The card cannot show: the window is minimized or locked, or a page
-    /// holds the whole screen (a video).
+    /// The card cannot show: the window is minimized, covered or locked, or a
+    /// page holds the whole screen (a video).
     fn space_name_hidden(&self) -> bool {
         let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
-        minimized || self.locked() || self.fullscreen.by_page().is_some()
+        minimized || self.memory.pages_hidden() || self.locked() || self.fullscreen.by_page().is_some()
     }
 
     /// A switch committed: the new space's name rises in at the foot of the

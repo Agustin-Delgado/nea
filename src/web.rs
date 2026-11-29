@@ -38,7 +38,7 @@ pub enum Event {
     TitleChanged(u64),
     SourceChanged(u64),
     NavigationStarting(u64),
-    NavigationCompleted(u64, bool),
+    NavigationCompleted(u64, bool, i32),
     /// A page asked for a new window: tab, address, whether a click or a
     /// key was behind it, and the request that the engine holds until the
     /// app answers it (`answer_new_window`). The engine's window is never
@@ -126,7 +126,7 @@ impl Event {
             | Event::TitleChanged(id)
             | Event::SourceChanged(id)
             | Event::NavigationStarting(id)
-            | Event::NavigationCompleted(id, _)
+            | Event::NavigationCompleted(id, ..)
             | Event::NewWindow(id, ..)
             | Event::CloseRequested(id)
             | Event::ProcessFailed(id, ..)
@@ -215,6 +215,9 @@ pub struct WebTab {
     pub controller: ICoreWebView2Controller,
     pub webview: ICoreWebView2,
     pub suspended: bool,
+    /// Bumped on every show/pre-resume so an in-flight async `TrySuspend`
+    /// completion never leaves a visible view stuck suspended.
+    suspend_gen: Rc<Cell<u64>>,
     /// The engine said no to the last suspend (a page that plays media or
     /// holds a lock, for example). Set by the answer, read by `suspend_refused`.
     refused: Rc<Cell<bool>>,
@@ -508,6 +511,7 @@ impl WebTab {
                 controller,
                 webview,
                 suspended: false,
+                suspend_gen: Rc::new(Cell::new(0)),
                 refused: Rc::new(Cell::new(false)),
                 refused_at: None,
                 lowered: false,
@@ -562,11 +566,15 @@ impl WebTab {
             tab.webview.add_NavigationCompleted(
                 &NavigationCompletedEventHandler::create(Box::new(move |_, args| {
                     let mut ok = BOOL(0);
+                    let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
                     if let Some(args) = args {
                         let _ = args.IsSuccess(&mut ok);
+                        let _ = args.WebErrorStatus(&mut status);
                     }
-                    crate::diag::trace(|| format!("navigation completed tab={id} ok={}", ok.as_bool()));
-                    push(Event::NavigationCompleted(id, ok.as_bool()));
+                    crate::diag::trace(|| {
+                        format!("navigation completed tab={id} ok={} status={}", ok.as_bool(), status.0)
+                    });
+                    push(Event::NavigationCompleted(id, ok.as_bool(), status.0));
                     Ok(())
                 })),
                 &mut token,
@@ -746,9 +754,22 @@ impl WebTab {
         unsafe { if self.webview.Source(&mut value).is_ok() { take_pwstr(value) } else { String::new() } }
     }
 
+    /// Whether WebView2 itself currently reports this view as suspended.
+    pub fn is_engine_suspended(&self) -> bool {
+        let mut suspended = BOOL(0);
+        unsafe {
+            if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                let _ = w3.IsSuspended(&mut suspended);
+            }
+        }
+        suspended.as_bool()
+    }
+
     pub fn show(&mut self, bounds: RECT) {
         unsafe {
-            if self.suspended {
+            self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
+            let was_suspended = self.suspended || self.is_engine_suspended();
+            if was_suspended {
                 let _doing = crate::diag::doing(&"view:resume", 0);
                 if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
                     let _ = w3.Resume();
@@ -761,15 +782,87 @@ impl WebTab {
                 }
                 self.lowered = false;
             }
-            self.parked = None;
-            if self.shown != Some(bounds) {
+            let was_parked = self.parked.take().is_some();
+            let waking = self.shown.is_none() || was_parked || was_suspended;
+            if waking {
+                // Make visible before resizing when waking from suspend/park:
+                // resizing a hidden/suspended WebView2 first can leave its
+                // compositor swapchain stuck blank white.
+                {
+                    let _doing = crate::diag::doing(&"view:visible", 0);
+                    let _ = self.controller.SetIsVisible(true);
+                }
+                {
+                    let _doing = crate::diag::doing(&"view:bounds", 0);
+                    let _ = self.controller.SetBounds(bounds);
+                }
+                let _ = self.controller.NotifyParentWindowPositionChanged();
+            } else if self.shown != Some(bounds) {
                 let _doing = crate::diag::doing(&"view:bounds", 0);
                 let _ = self.controller.SetBounds(bounds);
             }
-            if self.shown.is_none() {
-                let _doing = crate::diag::doing(&"view:visible", 0);
-                let _ = self.controller.SetIsVisible(true);
+            self.shown = Some(bounds);
+        }
+    }
+
+    /// Wakes a hidden suspended/lowered view ahead of a click (on tab hover)
+    /// without making it visible yet, so the renderer and bounds are ready by
+    /// the time the person clicks.
+    pub fn pre_resume(&mut self, bounds: RECT) {
+        if self.is_shown() {
+            return;
+        }
+        if !self.suspended && !self.lowered && self.parked.is_none() && !self.is_engine_suspended() {
+            return;
+        }
+        unsafe {
+            self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
+            if self.suspended || self.is_engine_suspended() {
+                if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    let _ = w3.Resume();
+                }
+                self.suspended = false;
             }
+            if self.lowered {
+                if let Ok(w19) = self.webview.cast::<ICoreWebView2_19>() {
+                    let _ = w19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
+                self.lowered = false;
+            }
+            if self.parked.take().is_some() {
+                let _ = self.controller.SetIsVisible(false);
+                self.shown = None;
+            }
+            // Restore full bounds while hidden if the view had been parked at 1 px.
+            let mut current = RECT::default();
+            if self.controller.Bounds(&mut current).is_ok() && current != bounds {
+                let _ = self.controller.SetBounds(bounds);
+            }
+        }
+    }
+
+    /// Forces the compositor surface of a visible view to rebind (after a GPU
+    /// process exit or an explicit recovery reload on a blank view).
+    pub fn nudge_surface(&mut self, bounds: RECT) {
+        unsafe {
+            self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
+            if self.suspended || self.is_engine_suspended() {
+                if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    let _ = w3.Resume();
+                }
+                self.suspended = false;
+            }
+            if self.lowered {
+                if let Ok(w19) = self.webview.cast::<ICoreWebView2_19>() {
+                    let _ = w19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
+                self.lowered = false;
+            }
+            self.parked = None;
+            let _ = self.controller.SetIsVisible(false);
+            let _ = self.controller.SetIsVisible(true);
+            let _ = self.controller.SetBounds(bounds);
+            let _ = self.controller.NotifyParentWindowPositionChanged();
             self.shown = Some(bounds);
         }
     }
@@ -852,13 +945,22 @@ impl WebTab {
         // A background tab is hidden already.
         self.hide();
         self.lower();
+        let ticket = self.suspend_gen.get().wrapping_add(1);
+        self.suspend_gen.set(ticket);
         unsafe {
             if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
                 let refused = self.refused.clone();
+                let gen_cell = self.suspend_gen.clone();
+                let view = w3.clone();
                 let _ = w3.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(move |result, done| {
                     if result.is_err() || !done {
                         crate::diag::trace(|| "suspend refused".to_string());
                         refused.set(true);
+                    } else if gen_cell.get() != ticket {
+                        // Shown or pre-resumed while TrySuspend was in flight:
+                        // undo the late suspend immediately.
+                        crate::diag::trace(|| "late suspend raced with wake; resuming".to_string());
+                        let _ = view.Resume();
                     }
                     Ok(())
                 })));
@@ -977,20 +1079,31 @@ impl WebTab {
         }
     }
 
-    pub fn reload(&self) {
-        unsafe {
-            let _ = self.webview.Reload();
-        }
+    /// Reloads the page after making sure it is awake and visible. Returns
+    /// false when the underlying COM/webview call failed (dead view).
+    pub fn reload(&mut self, bounds: RECT) -> bool {
+        self.show(bounds);
+        unsafe { self.webview.Reload().is_ok() }
     }
 
-    pub fn hard_reload(&self) {
+    /// Hard reload bypassing cache, also rebinding the compositor surface.
+    /// Returns false when the underlying view does not answer.
+    pub fn hard_reload(&mut self, bounds: RECT) -> bool {
+        self.nudge_surface(bounds);
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         unsafe {
-            let _ = self.webview.CallDevToolsProtocolMethod(
-                &HSTRING::from("Page.reload"),
-                &HSTRING::from(r#"{"ignoreCache":true}"#),
-                &handler,
-            );
+            if self
+                .webview
+                .CallDevToolsProtocolMethod(
+                    &HSTRING::from("Page.reload"),
+                    &HSTRING::from(r#"{"ignoreCache":true}"#),
+                    &handler,
+                )
+                .is_ok()
+            {
+                return true;
+            }
+            self.webview.Reload().is_ok()
         }
     }
 
@@ -1173,6 +1286,25 @@ fn tracking_level(block_trackers: bool) -> COREWEBVIEW2_TRACKING_PREVENTION_LEVE
     } else {
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
     }
+}
+
+/// Whether a failed `NavigationCompleted` is a real failure worth logging
+/// (not a normal cancellation such as a download redirect or leaving an
+/// internal page mid-load).
+pub fn is_real_navigation_failure(ok: bool, status: i32, url: &str) -> bool {
+    if ok || status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED.0 {
+        return false;
+    }
+    let lower = url.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.starts_with("about:")
+        || lower.starts_with("edge:")
+        || lower.starts_with("chrome:")
+        || lower.contains("local-ntp")
+    {
+        return false;
+    }
+    true
 }
 
 /// The engine's active match index is already 1-based (measured: the first
