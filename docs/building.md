@@ -210,7 +210,7 @@ data folder can read it.
 
 | `kind` | Contents |
 |---|---|
-| `sample` | Each minute: `mb` (private working set of Nea and all its engine processes), `private_mb` (their private bytes), `largest_private_mb` (the five largest processes), `processes`, `cpu_s` (processor seconds since the last sample), `system_load` and `system_commit` (percent), and the tabs: `tabs`, `live` (with a web view), `suspended`, `loading`, `minimized`. |
+| `sample` | Each minute: `mb` (private working set of Nea and all its engine processes, also when another copy of Nea started the engine: copies with one data folder share it), `pid` (this copy), `other_copies` (how many more copies run), `private_mb` (their private bytes), `largest_private_mb` (the five largest processes), `processes`, `cpu_s` (processor seconds since the last sample), `system_load` and `system_commit` (percent), and the tabs: `tabs`, `live` (with a web view), `suspended`, `loading`, `minimized`. |
 | `start`, `exit` | The version, the profile, the number of tabs and the tab layout. |
 | `navigation_failed` | The site (only the host, not the full address). |
 | `process_failed` | The engine's failure kind and the site of the tab. |

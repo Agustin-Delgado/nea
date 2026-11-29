@@ -5,6 +5,9 @@
 //!
 //! `usage.log` in the data folder, one JSON object per line:
 //! - `sample`, once a minute: the memory of Nea and all its engine processes
+//!   (the engine's browser process and its children too when another Nea
+//!   started it: copies of Nea with one data folder share one engine), with
+//!   `pid` to tell two copies apart and `other_copies` for how many more run
 //!   (`mb` private working set, `private_mb` private bytes, the five largest),
 //!   their processor time since the last sample, the system's memory load and
 //!   commit, and the tabs (how many, with a view, suspended, loading).
@@ -20,12 +23,14 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
+
+use crate::bench::memory::{ProcessEntry, descendants};
 use windows::Win32::{
     Foundation::{CloseHandle, FILETIME},
     System::{
@@ -44,6 +49,37 @@ static ON: AtomicBool = AtomicBool::new(false);
 static DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Serializes the writes of the UI thread and of the sampling threads.
 static WRITE: Mutex<()> = Mutex::new(());
+/// The engine's browser process, from the last view made; 0 before one.
+static ENGINE: AtomicU32 = AtomicU32::new(0);
+
+/// A view reported the engine's browser process.
+pub fn engine_is(pid: u32) {
+    ENGINE.store(pid, Ordering::Relaxed);
+}
+
+/// The processes a sample measures: Nea and its descendants, then the
+/// engine and its descendants when they are not among them, each once. The
+/// engine's parent is the copy of Nea that started it, which can be another
+/// copy, or one that has closed since (an update restarts only the window).
+pub fn measured(entries: &[ProcessEntry], me: u32, engine: u32) -> Vec<u32> {
+    let mut pids = vec![me];
+    pids.extend(descendants(entries, me).into_iter().map(|e| e.pid));
+    if engine != 0 && !pids.contains(&engine) && entries.iter().any(|e| e.pid == engine) {
+        pids.push(engine);
+        let below: Vec<u32> = descendants(entries, engine).into_iter().map(|e| e.pid).collect();
+        pids.extend(below.into_iter().filter(|pid| *pid != me));
+    }
+    let mut seen = std::collections::HashSet::new();
+    pids.retain(|pid| seen.insert(*pid));
+    pids
+}
+
+/// The other copies of Nea that run now.
+pub fn other_copies(entries: &[ProcessEntry], me: u32) -> usize {
+    let exe = entries.iter().find(|e| e.pid == me).map(|e| e.exe.to_ascii_lowercase());
+    entries.iter().filter(|e| e.pid != me && Some(e.exe.to_ascii_lowercase()) == exe).count()
+}
+
 /// The tree's processor time at the last sample, by process, in 100 ns.
 static LAST_CPU: Mutex<Vec<(u32, u64)>> = Mutex::new(Vec::new());
 
@@ -127,8 +163,10 @@ pub fn sample(tabs: Tabs) {
         return;
     }
     let _ = std::thread::Builder::new().name("usage sample".into()).spawn(move || {
-        let tree = crate::bench::memory::measure_tree(std::process::id());
-        let pids: Vec<u32> = std::iter::once(tree.root.pid).chain(tree.children.iter().map(|c| c.pid)).collect();
+        let me = std::process::id();
+        let entries = crate::bench::memory::snapshot();
+        let pids = measured(&entries, me, ENGINE.load(Ordering::Relaxed));
+        let working: u64 = pids.iter().map(|&pid| crate::bench::memory::private_working_set(pid)).sum();
         let now: Vec<(u32, u64)> = pids.iter().map(|&pid| (pid, cpu_time(pid))).collect();
         let cpu = {
             let mut last = LAST_CPU.lock().unwrap_or_else(|e| e.into_inner());
@@ -144,7 +182,9 @@ pub fn sample(tabs: Tabs) {
         held.truncate(5);
         let (load, commit) = system_load();
         let fields = json!({
-            "mb": mb(tree.total),
+            "pid": me,
+            "other_copies": other_copies(&entries, me),
+            "mb": mb(working),
             "private_mb": mb(held_total),
             "processes": pids.len(),
             "largest_private_mb": held.into_iter().map(mb).collect::<Vec<_>>(),

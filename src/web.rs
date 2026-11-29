@@ -487,6 +487,10 @@ impl WebTab {
     ) -> Result<Self> {
         unsafe {
             let webview = controller.CoreWebView2()?;
+            let mut engine = 0u32;
+            if webview.BrowserProcessId(&mut engine).is_ok() {
+                crate::journal::engine_is(engine);
+            }
             // A view parked visible at zero size (the spare, or one just
             // made) shows nothing: left so. Hidden for seconds, its first
             // showing rebuilds what draws it, ~80 ms waiting on the engine.
