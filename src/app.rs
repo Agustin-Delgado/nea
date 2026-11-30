@@ -52,6 +52,7 @@ mod private_tabs;
 mod profiles_ui;
 mod spaces_ui;
 mod split_ui;
+mod tab_ghost;
 mod tooltip_ui;
 mod update_ui;
 mod vault_ui;
@@ -2574,6 +2575,16 @@ impl App {
         } else {
             self.tabs.insert(&tab.url, &tab.title, tab.pinned, None)
         };
+        // Dropped on the strip, it lands where the pointer is, as in Chrome.
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok()
+                && windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut pt).as_bool()
+                && let Some(at) = self.layout.drop_at(pt.x, pt.y)
+            {
+                self.tabs.drop_tab(id, at);
+            }
+        }
         self.tabs.select(id);
         self.relayout();
         self.focus_page();
@@ -2612,6 +2623,12 @@ impl App {
 
     fn detach_tab(&mut self, id: u64, at: Option<(i32, i32)>) {
         if self.tabs.count() <= 1 {
+            // The only tab of a window pulled out moves the window, as in Chrome.
+            if let (true, Some((x, y))) = (self.secondary, at) {
+                unsafe {
+                    let _ = SetWindowPos(self.hwnd, None, x - 40, y - 12, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+                }
+            }
             return;
         }
         let Some(transfer) = self.tab_transfer(id) else { return };

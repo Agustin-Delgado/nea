@@ -47,6 +47,13 @@ pub(crate) fn outside_window(x: i32, y: i32, width: i32, height: i32, margin: i3
     x < -margin || y < -margin || x >= width + margin || y >= height + margin
 }
 
+/// Whether `x` is in the middle fifth-and-a-half of `left..right` (the
+/// part of the page where a dropped tab leaves instead of splitting).
+pub(crate) fn in_middle(left: i32, right: i32, x: i32) -> bool {
+    let mid = (left + right) / 2;
+    (x - mid).abs() < (right - left) / 6
+}
+
 thread_local! {
     static HINT_COLOR: Cell<u32> = const { Cell::new(0) };
 }
@@ -68,8 +75,10 @@ pub(super) struct SplitUi {
     pub(super) drag_origin: Option<u64>,
     /// The translucent window over the half a dragged tab would land on.
     hint: Option<(HWND, Side)>,
-    /// The dragged tab is currently pulled past the window edge to detach/move.
+    /// The dragged tab is pulled out of the window (to detach or move it).
     detaching: bool,
+    /// The card that follows the pointer meanwhile.
+    ghost: super::tab_ghost::Ghost,
 }
 
 impl SplitUi {
@@ -432,19 +441,17 @@ impl App {
     /// the page it shows where a split would land; over the strip it moves
     /// along it, its partner with it.
     pub(super) fn drag_tab(&mut self, dragged: u64, x: i32, y: i32) {
-        let (w, h) = self.client_size();
-        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+        if self.pulls_out(dragged, x, y) {
             self.hide_drop_hint();
             self.split.detaching = true;
+            self.show_ghost(dragged, x, y);
             unsafe {
-                SetCursor(LoadCursorW(None, IDC_SIZEALL).ok());
+                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
             }
             return;
         }
         if std::mem::take(&mut self.split.detaching) {
-            unsafe {
-                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
-            }
+            self.split.ghost.hide();
         }
         if self.settings.split_view && self.layout.content.contains(x, y) {
             self.show_drop_hint(split::side_at(self.layout.content, x));
@@ -488,10 +495,10 @@ impl App {
             let _ = ReleaseCapture();
         }
         self.split.detaching = false;
+        self.split.ghost.hide();
         self.hide_drop_hint();
         let origin = self.split.drag_origin.take();
-        let (w, h) = self.client_size();
-        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+        if self.pulls_out(dragged, x, y) {
             let mut pt = POINT { x, y };
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut pt);
@@ -511,6 +518,7 @@ impl App {
         self.nav_capture_lost();
         self.split.resizing = false;
         self.split.detaching = false;
+        self.split.ghost.hide();
         self.drag = None;
         self.split.drag_origin = None;
         self.hide_drop_hint();
@@ -533,6 +541,50 @@ impl App {
         self.session_dirty = true;
         self.relayout();
         self.focus_page();
+    }
+
+    /// Whether a tab dragged to `(x, y)` leaves the window on release, as
+    /// in Chrome: past the window's edge, or onto the page. With split view
+    /// on, only the middle of the page: its sides make a split.
+    fn pulls_out(&self, dragged: u64, x: i32, y: i32) -> bool {
+        // The last tab of the main window stays: the window would be empty.
+        if self.tabs.count() <= 1 && !self.secondary {
+            return false;
+        }
+        if self.tabs.get(dragged).is_none() {
+            return false;
+        }
+        let (w, h) = self.client_size();
+        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+            return true;
+        }
+        let c = self.layout.content;
+        if !c.contains(x, y) {
+            return false;
+        }
+        !self.settings.split_view || in_middle(c.left, c.right, x)
+    }
+
+    fn show_ghost(&mut self, dragged: u64, x: i32, y: i32) {
+        let mut pt = POINT { x, y };
+        unsafe {
+            let _ = ClientToScreen(self.hwnd, &mut pt);
+        }
+        let profile = crate::profile_launch::current();
+        let target = if crate::profile_launch::find_window_at(pt, profile, self.hwnd).is_some() {
+            super::tab_ghost::Target::OtherWindow
+        } else {
+            super::tab_ghost::Target::NewWindow
+        };
+        let title = self.tabs.get(dragged).map(|t| if t.title.is_empty() { t.url.clone() } else { t.title.clone() });
+        let pal = self.palette;
+        let colors = super::tab_ghost::Colors {
+            ground: pal.field.colorref().0,
+            ink: pal.ink.colorref().0,
+            muted: pal.ink_muted.colorref().0,
+            accent: pal.accent.colorref().0,
+        };
+        self.split.ghost.show(self.hwnd, pt, &title.unwrap_or_default(), target, colors, self.scale);
     }
 
     fn show_drop_hint(&mut self, side: Side) {
@@ -640,3 +692,8 @@ unsafe extern "system" fn hint_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
+
+#[cfg(all(test, nea_tests))]
+#[path = "../../tests/unit/app/split_ui.rs"]
+#[rustfmt::skip]
+mod tests;

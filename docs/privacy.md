@@ -31,12 +31,14 @@ change the tracking prevention of the engine.
 ### Trackers and third-party cookies
 
 The setting is "Block third-party cookies and trackers" in Settings →
-Privacy. It is on by default. It uses the *strict* level of the engine's
-tracking prevention.
+Privacy. It is on by default. It uses the *balanced* level of the engine's
+tracking prevention (off: the *basic* level).
 
-- Measurements show that this level stops scripts from Facebook, Google
-  Analytics and Hotjar on other sites. The balanced level, the engine default,
-  did not stop them.
+- Until 0.1.24 Nea used the *strict* level. That level also blocked the
+  pictures that a company keeps on its other domains: meta.com showed no
+  pictures, because they come from fbcdn.net. The balanced level shows them.
+- The scripts from Facebook, Google Analytics and Hotjar on other sites are
+  still blocked: the ad blocker (EasyPrivacy) stops them, on every level.
 - Sign-ins from Google, Microsoft, GitHub and Amazon continue to work. The
   Google button and One Tap on other sites can read the `accounts.google.com`
   cookies (measured), so Nea has no exception for Google.

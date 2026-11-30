@@ -2025,7 +2025,15 @@ fn paint_row(g: &Painter, rect: RectF, text: &str, picked: f32, hovered: f32, pa
     if let Some(initial) = parts.mark {
         let m = size::MARK * scale;
         let mark = RectF::new(x, cy - m / 2.0, x + m, cy + m / 2.0);
-        crate::tabbar::draw_mark(g, mark, initial, false, false, pal, scale);
+        match parts.address.and_then(site_icon) {
+            Some(icon) => {
+                let px = &icon.pixels;
+                let (l, t) = (mark.left.round(), mark.top.round());
+                let snapped = RectF::new(l, t, l + mark.width().round(), t + mark.height().round());
+                g.image(&px.data, px.width, px.height, snapped, 1.0);
+            }
+            None => crate::tabbar::draw_mark(g, mark, initial, false, false, pal, scale),
+        }
     }
     let x = x + (size::MARK + 10.0) * scale;
     let right = rect.right - 12.0 * scale;
@@ -2046,6 +2054,16 @@ fn paint_row(g: &Painter, rect: RectF, text: &str, picked: f32, hovered: f32, pa
     }
 }
 
+/// The icon kept for the site of a row's address (written without its
+/// scheme).
+fn site_icon(address: &str) -> Option<std::rc::Rc<crate::favicon::Icon>> {
+    if address.contains("://") {
+        crate::favicon::for_url(address)
+    } else {
+        crate::favicon::for_url(&format!("https://{address}"))
+    }
+}
+
 /// How a row's label splits for drawing. The app writes labels as
 /// "title    address    more" (four spaces between parts), the shape the
 /// script control and the tests read back unchanged.
@@ -2054,6 +2072,8 @@ struct RowParts<'a> {
     title: &'a str,
     detail: String,
     mark: Option<char>,
+    /// The row's address, when it has one: its site icon is drawn.
+    address: Option<&'a str>,
 }
 
 impl<'a> RowParts<'a> {
@@ -2063,11 +2083,12 @@ impl<'a> RowParts<'a> {
         let rest: Vec<&str> = parts.collect();
         let detail = rest.join(" · ");
         // The site's letter, from the address when the row has one.
-        let mark = rest.first().filter(|a| a.contains('.') && !a.contains(' ')).and_then(|address| {
+        let address = rest.first().copied().filter(|a| a.contains('.') && !a.contains(' '));
+        let mark = address.and_then(|address| {
             let host = address.trim_start_matches("www.");
             host.chars().find(|c| c.is_alphanumeric())
         });
-        Self { title, detail, mark }
+        Self { title, detail, mark, address }
     }
 }
 

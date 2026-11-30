@@ -549,14 +549,21 @@ impl WebTab {
                 &mut token,
             )?;
             tab.webview.add_NavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                    if crate::diag::tracing() {
-                        let mut uri = PWSTR::null();
-                        if let Some(args) = args {
-                            let _ = args.Uri(&mut uri);
-                        }
-                        let uri = take_pwstr(uri);
-                        crate::diag::trace(|| format!("navigation starting tab={id} {uri}"));
+                &NavigationStartingEventHandler::create(Box::new(move |sender, args| {
+                    let mut uri = PWSTR::null();
+                    if let Some(args) = &args {
+                        let _ = args.Uri(&mut uri);
+                    }
+                    let uri = take_pwstr(uri);
+                    crate::diag::trace(|| format!("navigation starting tab={id} {uri}"));
+                    // The engine has no new-tab page of its own: an
+                    // extension that opens one got an error page.
+                    if is_engine_new_tab_page(&uri)
+                        && let (Some(args), Some(view)) = (&args, sender)
+                    {
+                        args.SetCancel(true)?;
+                        let _ = view.Navigate(&HSTRING::from("about:blank"));
+                        return Ok(());
                     }
                     push(Event::NavigationStarting(id));
                     Ok(())
@@ -1280,11 +1287,24 @@ impl ProcessFailure {
     }
 }
 
+/// The new-tab page of Chrome or Edge, which the engine does not have
+/// (`chrome://newtab` resolves to `chrome-search://local-ntp/...`).
+pub fn is_engine_new_tab_page(uri: &str) -> bool {
+    let lower = uri.trim().to_ascii_lowercase();
+    lower.starts_with("chrome-search://")
+        || ["chrome://newtab", "chrome://new-tab-page", "edge://newtab", "edge://new-tab-page"]
+            .iter()
+            .any(|page| lower.starts_with(page))
+}
+
 fn tracking_level(block_trackers: bool) -> COREWEBVIEW2_TRACKING_PREVENTION_LEVEL {
+    // Strict also blocked what a company serves from its own other
+    // domains (meta.com's pictures on fbcdn.net). Ads and trackers are
+    // blocked by the shield anyway.
     if block_trackers {
-        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_STRICT
-    } else {
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
+    } else {
+        COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC
     }
 }
 

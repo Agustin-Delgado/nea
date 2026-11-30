@@ -46,6 +46,10 @@ pub enum Answer {
     Later,
 }
 
+/// Sends what a page asks its service worker to show as a page
+/// notification, which comes to `NotificationReceived`.
+const BOOT: &str = include_str!("../assets/notify-boot.js");
+
 type Held = (ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Deferral);
 
 thread_local! {
@@ -85,6 +89,10 @@ pub fn watch(webview: &ICoreWebView2, tab: u64) -> Result<()> {
             &mut token,
         )?;
         let Ok(w24) = webview.cast::<ICoreWebView2_24>() else { return Ok(()) };
+        webview.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(BOOT),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )?;
         w24.add_NotificationReceived(
             &NotificationReceivedEventHandler::create(Box::new(move |_, args| {
                 let Some(args) = args else { return Ok(()) };

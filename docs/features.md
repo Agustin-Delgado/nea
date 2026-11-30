@@ -116,7 +116,7 @@ table marks the items that this method cannot test.
 | Sleep and discard of background tabs | Verified. Nea lowers their memory target after 20 s and suspends them (all but the last one at once, that one after the time in Settings). A suspended tab comes back as it was, with no load. Nea then empties the working set of the renderers that have only suspended pages. It discards a tab only when the system has almost no commit left, or after the time in Settings (off by default). Refer to [memory.md](memory.md). |
 | Keep site awake | Verified. |
 | Split view | Verified (pairs, persistence, private tabs). A person checks the drag of tabs and of the divider. |
-| More windows | Verified (a tab moved to a new window, its file of tabs, and the window back after Nea opens again). Each window is a process; the history and the settings are merged between them. A person checks a tab dragged out of the window. |
+| More windows | Verified (a tab moved to a new window, its file of tabs, and the window back after Nea opens again). Each window is a process; the history and the settings are merged between them. As in Chrome, a tab dragged out of the window or onto the middle of the page (its sides make a split) shows a card that follows the pointer; on release it opens in a new window, or goes to the Nea window under the pointer, at the place on its tab list. The only tab of a second window moves its window. Verified: the card and the new window (posted mouse messages). A person checks a drop on another window. |
 | Spaces | Verified: swipe (to the next space, back, too short, past the first space, past the last space and back), switch with the shortcuts and Ctrl+K, move a tab, persistence, deferred restore and old session files. The swipe was sent as wheel messages: a person checks it on a real touchpad. A person checks the menus of a space and of a tab. |
 | Profiles | Verified: separate folders and passwords for a second profile, its own process, the button and the title with two profiles, and nothing with one. The lock by script: no page shows while locked, the title, and the page back after the unlock. A person checks the menu, the Settings group, the desktop shortcut, the window that comes to the front, the Windows Hello and password prompts and the look of the lock screen. Read [Profiles](#profiles). |
 | Tab groups | Verified: create, name, color, collapse, expand, persistence and split pairs in a group. Nea does not save private tabs. A test sent mouse messages to the Nea window to check the tab drag. A person checks the drag of the group label. |
@@ -126,7 +126,7 @@ table marks the items that this method cannot test.
 | Ad and tracker blocking | Verified, with an exception for each site in the tab menu. It uses EasyList and EasyPrivacy. A small built-in list applies while they download. Read [privacy.md](privacy.md). |
 | Pop-ups | Verified with local pages. Nea blocks pop-ups that nobody asked for and ad pop-ups. You can allow pop-ups for one site from the tab menu. A pop-up opens as a tab that keeps its `window.opener`, and it can close itself. |
 | Sign in to Google one time | Verified without an account: the session cookies stay after a restart, a discard and an engine restart. "Sign in with Google" pop-ups, the Google button and One Tap work with strict tracking prevention. No Chrome Sync. Read [sign-in.md](sign-in.md). |
-| Trackers and cookie banners | Verified. Nea uses the strict tracking prevention of the engine. It hides banners before the first frame (EasyList Cookie List). The sites that EasyList marks with `$generichide` (Gmail, Drive, Docs, Calendar and others) get only the rules written for them: the generic rules matched their short class names and hid their icons. |
+| Trackers and cookie banners | Verified. Nea uses the balanced tracking prevention of the engine and blocks trackers with EasyPrivacy (strict hid the pictures of meta.com). It hides banners before the first frame (EasyList Cookie List). The sites that EasyList marks with `$generichide` (Gmail, Drive, Docs, Calendar and others) get only the rules written for them: the generic rules matched their short class names and hid their icons. |
 | Passwords in Credential Manager | Verified. Nea offers to save a password after a sign-in. It never fills in a password without your action. Ctrl+Alt+L opens the panel. |
 | Password import from other browsers | Done for Chrome, Edge, Brave, Vivaldi, Opera, Arc and CSV, all on the local computer. Not verified in this pass, because the tests do not read real profiles. |
 | Passkeys | The engine sends WebAuthn to the Windows Hello dialog (`tests/probes/webauthn_probe.rs`, in the private test repository). Not verified in this pass. |
@@ -371,6 +371,11 @@ A site such as Slack can show notifications in Windows, as in Chrome.
   tab of the site. A silent notification makes no sound. Windows keeps the
   notifications that you did not close in the notification center until Nea
   closes.
+- A notification that a page asks its service worker to show is shown the
+  same way. The engine does not give those to Nea (it showed them in its own
+  pop-up), so a page in Nea has no push messages: a subscription made
+  before ends at the next visit, and the site sends its notifications from
+  the open tab.
 - A tab of a site that may show notifications does not sleep: a sleeping
   page sends nothing.
 - Settings → Privacy shows how many sites you allowed or blocked.
