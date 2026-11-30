@@ -70,12 +70,14 @@ appears, as in Chrome. The card shows these items:
 
 - The full title and the site.
 - The state of the tab: asleep, suspended or always awake.
-- A small preview of the page from the last time you saw it.
+- A small preview of the page from the last time you saw it, if you turn it on.
 
 Nea keeps the previews only in memory, with a limit of 3 MB for all tabs. A
 sleeping tab keeps its preview. When the pointer moves to a different tab,
-the card moves immediately. A click, a drag or the field closes the card. To
-turn off the preview, go to Settings → Tabs. The card stays.
+the card moves immediately. A click, a drag or the field closes the card. The
+preview is off by default (since 0.1.27): a tab gets a picture only after you
+leave it, so most cards had none. Turn it on in Settings → Tabs. Off, Nea
+takes no pictures of the pages.
 
 | | |
 |---|---|

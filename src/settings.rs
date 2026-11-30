@@ -102,7 +102,7 @@ impl Default for Settings {
             block_trackers: true,
             shortcuts: HashMap::new(),
             split_view: true,
-            hover_preview: true,
+            hover_preview: false,
             show_bookmarks_bar: true,
             check_updates: true,
             update_url: String::new(),
