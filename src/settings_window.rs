@@ -214,6 +214,7 @@ struct State {
     bench: HWND,
     usage_log: HWND,
     trackers: HWND,
+    check_now: HWND,
     passwords_offer: HWND,
     tab_layout: HWND,
     collapsed: HWND,
@@ -1035,7 +1036,7 @@ fn controls() -> Vec<Spec> {
     s.page = Some(6);
     s.title("About");
     s.text("", (x, 64, w - 128, 22), ID_VERSION, SS_ENDELLIPSIS, Look::Body);
-    s.button("Check now", ID_CHECK_NOW, (x + w - 120, 59, 120, 30));
+    s.button(check_button_text(updater::ready_version().is_some()), ID_CHECK_NOW, (x + w - 120, 59, 120, 30));
     s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version once a day", x, 100, w);
     s.heading("Testing", 156);
     s.check(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", x, 190, w);
@@ -1342,6 +1343,7 @@ impl Build {
                         bench: self.item(ID_BENCH),
                         usage_log: self.item(ID_USAGE_LOG),
                         trackers: self.item(ID_TRACKERS),
+                        check_now: self.item(ID_CHECK_NOW),
                         passwords_offer: self.item(ID_PASSWORDS_OFFER),
                         status_after_import: false,
                         status: self.item(ID_STATUS),
@@ -1655,7 +1657,24 @@ fn version_line() -> String {
 /// The updater posts this to Settings when a check asked for here ends.
 const WM_APP_CHECKED: u32 = WM_APP + 0x61;
 
+/// Posted to the window that owns Settings: restart into the new version
+/// (the button said Update).
+pub const WM_APP_RESTART_UPDATE: u32 = WM_APP + 0x62;
+
+/// The button's text: Update once a new version is ready.
+pub fn check_button_text(ready: bool) -> &'static str {
+    if ready { "Update" } else { "Check now" }
+}
+
 fn check_now(st: &State) -> Outcome {
+    if updater::ready_version().is_some() {
+        unsafe {
+            if let Ok(owner) = GetWindow(st.hwnd, GW_OWNER) {
+                let _ = PostMessageW(Some(owner), WM_APP_RESTART_UPDATE, WPARAM(0), LPARAM(0));
+            }
+        }
+        return Outcome::Nothing;
+    }
     status(st, "Checking for a new version…");
     updater::check_now(st.hwnd.0 as isize, WM_APP_CHECKED);
     Outcome::Nothing
@@ -1665,7 +1684,7 @@ fn check_now(st: &State) -> Outcome {
 /// line update.json keeps).
 pub fn check_result_line(result: &str, ready: Option<&str>) -> String {
     if let Some(version) = ready {
-        return format!("Nea {version} is ready. Click Update in the window, or open Nea again.");
+        return format!("Nea {version} is ready. Click Update to restart into it.");
     }
     match result {
         "no new version" => "Nea is up to date.".to_string(),
@@ -1678,8 +1697,10 @@ pub fn check_result_line(result: &str, ready: Option<&str>) -> String {
 
 fn checked(st: &State) {
     set_text(st.version, &version_line());
-    let line = check_result_line(&updater::last_result(), updater::ready_version().as_deref());
+    let ready = updater::ready_version();
+    let line = check_result_line(&updater::last_result(), ready.as_deref());
     status(st, &line);
+    set_text(st.check_now, check_button_text(ready.is_some()));
 }
 
 fn toggle_updates(st: &mut State, flip: bool) -> Outcome {

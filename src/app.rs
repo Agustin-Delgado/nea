@@ -48,6 +48,7 @@ mod notify_ui;
 mod panel_ui;
 mod popups_ui;
 mod power_ui;
+mod preload_ui;
 mod private_tabs;
 mod profiles_ui;
 mod spaces_ui;
@@ -249,6 +250,8 @@ struct App {
     /// Closing a secondary window while another stays open closes its tabs
     /// for good, as in other browsers: its file goes.
     drop_slot: bool,
+    /// Tabs that load in the background after start (`preload_ui`).
+    preload: preload_ui::Preload,
 }
 
 thread_local! {
@@ -458,6 +461,7 @@ pub fn run() -> windows::core::Result<()> {
     crate::menu::set_palette(&palette);
     apply_window_theme(hwnd, &palette);
 
+    let mut recent: Vec<u64> = Vec::new();
     let (tabs, splits) = if secondary && !restoring {
         let mut tabs = TabList::default();
         if let Some(url) = launch.url.as_deref() {
@@ -469,6 +473,7 @@ pub fn run() -> windows::core::Result<()> {
     } else {
         let (tabs, restored) = TabList::from_session(&session);
         let splits = Splits::from_saved(&session.splits, &restored);
+        recent = session.recent.iter().filter_map(|&i| restored.get(i).copied()).collect();
         (tabs, splits)
     };
 
@@ -535,6 +540,7 @@ pub fn run() -> windows::core::Result<()> {
         secondary,
         slot,
         drop_slot: false,
+        preload: preload_ui::Preload::new(recent),
     };
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     if !secondary {
@@ -555,6 +561,7 @@ pub fn run() -> windows::core::Result<()> {
     }
     // Before the window shows: a locked profile never draws its pages.
     with_app(|app| app.lock_at_start());
+    with_app(|app| app.start_preload());
     with_app(|app| {
         let tabs = app.tabs.all().count();
         crate::journal::event(
@@ -1003,6 +1010,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         vault_ui::WM_APP_VAULT => {
             vault_ui::on_deferred(hwnd, wparam.0);
+            LRESULT(0)
+        }
+        crate::settings_window::WM_APP_RESTART_UPDATE => {
+            with_app(|app| app.restart_to_update());
             LRESULT(0)
         }
         crate::favicon::WM_APP_FAVICON => {
@@ -3390,6 +3401,7 @@ impl App {
             groups: private_tabs::saved_groups(&self.tabs),
             spaces,
             active_space,
+            recent: private_tabs::recent_tabs(&self.tabs, preload_ui::RECENT),
         }
     }
 

@@ -37,9 +37,9 @@ const MIN_SIDE: i32 = 240;
 const FOCUS_LINE: i32 = 2;
 /// Opacity of the hint over the half a dragged tab would land on.
 const HINT_ALPHA: u8 = 70;
-/// Logical pixels past the window edge where releasing a dragged tab detaches
-/// it into a new window (or drops it onto another open Nea window).
-const DETACH_MARGIN: i32 = 24;
+/// Logical pixels past the column's edge (or below the strip) where a
+/// held tab leaves the list.
+const PULL_OUT: i32 = 12;
 /// Logical pixels a pressed tab moves before it is held (less is a click).
 const DRAG_SLOP: i32 = 4;
 
@@ -49,11 +49,11 @@ pub(crate) fn outside_window(x: i32, y: i32, width: i32, height: i32, margin: i3
     x < -margin || y < -margin || x >= width + margin || y >= height + margin
 }
 
-/// Whether `x` is in the middle fifth-and-a-half of `left..right` (the
-/// part of the page where a dropped tab leaves instead of splitting).
-pub(crate) fn in_middle(left: i32, right: i32, x: i32) -> bool {
-    let mid = (left + right) / 2;
-    (x - mid).abs() < (right - left) / 6
+/// Whether `x` is in the outer quarter of `left..right` on either side:
+/// a tab dropped there makes a split; in the middle half it leaves.
+pub(crate) fn near_edge(left: i32, right: i32, x: i32) -> bool {
+    let quarter = (right - left) / 4;
+    x < left + quarter || x > right - quarter
 }
 
 thread_local! {
@@ -458,21 +458,25 @@ impl App {
             self.split.held = true;
             self.hide_card();
         }
-        self.hold_tab(dragged, x, y);
-        if self.pulls_out(dragged, x, y) {
-            self.hide_drop_hint();
-            self.split.detaching = true;
-            self.show_ghost(dragged, x, y);
-            unsafe {
-                SetCursor(LoadCursorW(None, IDC_ARROW).ok());
+        let out = self.out_of_list(x, y);
+        let leaves = out && self.may_leave(dragged);
+        if leaves != self.split.detaching {
+            self.split.detaching = leaves;
+            if !leaves {
+                self.split.ghost.hide();
             }
-            return;
         }
-        if std::mem::take(&mut self.split.detaching) {
-            self.split.ghost.hide();
+        self.hold_tab(dragged, x, y);
+        if leaves {
+            self.show_ghost(dragged, x, y);
         }
-        if self.settings.split_view && self.layout.content.contains(x, y) {
-            self.show_drop_hint(split::side_at(self.layout.content, x));
+        if out {
+            // Over the page's sides it would make a split; elsewhere it
+            // opens on its own (the floating tab says so by itself).
+            match self.split_side(x, y, leaves) {
+                Some(side) => self.show_drop_hint(side),
+                None => self.hide_drop_hint(),
+            }
             return;
         }
         self.hide_drop_hint();
@@ -512,21 +516,26 @@ impl App {
         unsafe {
             let _ = ReleaseCapture();
         }
+        let held = self.split.held;
         self.let_go_tab();
         self.split.detaching = false;
         self.split.ghost.hide();
         self.hide_drop_hint();
         let origin = self.split.drag_origin.take();
-        if self.pulls_out(dragged, x, y) {
+        if !held || !self.out_of_list(x, y) {
+            return;
+        }
+        let leaves = self.may_leave(dragged);
+        if let Some(side) = self.split_side(x, y, leaves) {
+            self.drop_on_page(dragged, origin, side);
+            return;
+        }
+        if leaves {
             let mut pt = POINT { x, y };
             unsafe {
                 let _ = ClientToScreen(self.hwnd, &mut pt);
             }
             self.drop_tab_outside(dragged, pt);
-            return;
-        }
-        if self.settings.split_view && self.layout.content.contains(x, y) {
-            self.drop_on_page(dragged, origin, split::side_at(self.layout.content, x));
         }
     }
 
@@ -596,26 +605,33 @@ impl App {
         }
     }
 
-    /// Whether a tab dragged to `(x, y)` leaves the window on release, as
-    /// in Chrome: past the window's edge, or onto the page. With split view
-    /// on, only the middle of the page: its sides make a split.
-    fn pulls_out(&self, dragged: u64, x: i32, y: i32) -> bool {
-        // The last tab of the main window stays: the window would be empty.
-        if self.tabs.count() <= 1 && !self.secondary {
-            return false;
-        }
-        if self.tabs.get(dragged).is_none() {
-            return false;
-        }
+    /// Whether the pointer at `(x, y)` is out of the tab list: past the
+    /// column's edge (or below the strip on top), or out of the window.
+    fn out_of_list(&self, x: i32, y: i32) -> bool {
         let (w, h) = self.client_size();
-        if outside_window(x, y, w, h, self.px(DETACH_MARGIN)) {
+        if outside_window(x, y, w, h, 0) {
             return true;
         }
+        let strip = self.layout.strip;
+        let margin = self.px(PULL_OUT);
+        if self.layout.vertical { x >= strip.right + margin } else { y >= strip.bottom + margin }
+    }
+
+    /// Whether the tab may leave its window: not the last tab of the main
+    /// window (it would be left empty).
+    fn may_leave(&self, dragged: u64) -> bool {
+        self.tabs.get(dragged).is_some() && (self.tabs.count() > 1 || self.secondary)
+    }
+
+    /// The half a tab dropped at `(x, y)` would take beside the page. A tab
+    /// that may leave makes a split on the page's outer quarters only (the
+    /// middle opens it in a new window); one that may not, on either half.
+    fn split_side(&self, x: i32, y: i32, leaves: bool) -> Option<Side> {
         let c = self.layout.content;
-        if !c.contains(x, y) {
-            return false;
+        if !self.settings.split_view || !c.contains(x, y) || (leaves && !near_edge(c.left, c.right, x)) {
+            return None;
         }
-        !self.settings.split_view || in_middle(c.left, c.right, x)
+        Some(split::side_at(c, x))
     }
 
     fn show_ghost(&mut self, dragged: u64, x: i32, y: i32) {
@@ -623,21 +639,21 @@ impl App {
         unsafe {
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
-        let profile = crate::profile_launch::current();
-        let target = if crate::profile_launch::find_window_at(pt, profile, self.hwnd).is_some() {
-            super::tab_ghost::Target::OtherWindow
+        let Some(tab) = self.tabs.get(dragged) else { return };
+        let look = super::tab_ghost::Look {
+            title: tab.label().to_string(),
+            url: tab.url.clone(),
+            initial: tab.initial(),
+            private: tab.private,
+            palette: self.palette,
+            scale: self.scale,
+        };
+        let grip = if self.layout.vertical {
+            (12.0 * self.scale) as i32
         } else {
-            super::tab_ghost::Target::NewWindow
+            self.split.press.map_or(0, |(_, _, grip)| grip as i32)
         };
-        let title = self.tabs.get(dragged).map(|t| if t.title.is_empty() { t.url.clone() } else { t.title.clone() });
-        let pal = self.palette;
-        let colors = super::tab_ghost::Colors {
-            ground: pal.field.colorref().0,
-            ink: pal.ink.colorref().0,
-            muted: pal.ink_muted.colorref().0,
-            accent: pal.accent.colorref().0,
-        };
-        self.split.ghost.show(self.hwnd, pt, &title.unwrap_or_default(), target, colors, self.scale);
+        self.split.ghost.show(self.hwnd, pt, grip, look);
     }
 
     fn show_drop_hint(&mut self, side: Side) {

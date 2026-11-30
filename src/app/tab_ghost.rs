@@ -1,56 +1,53 @@
-//! The card that follows the pointer while a tab is pulled out of the
-//! window, as in Chrome: the tab's title and where it goes on release (a
-//! new window, or the Nea window under the pointer).
+//! The tab itself, floating under the pointer once it is pulled out of the
+//! list, as in Chrome: its icon and its title on the live tab's ground,
+//! with the window shadow. Where it lands shows on the page (the split's
+//! half) or by the window it opens; the floating tab says nothing more.
 
 use std::cell::RefCell;
 
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{
-            BeginPaint, CreateFontW, CreateSolidBrush, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-            DT_VCENTER, DeleteObject, DrawTextW, EndPaint, FillRect, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
-            SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-        },
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
     },
     core::w,
 };
 
-/// Logical size of the card, and how far it sits from the pointer.
-const WIDTH: f32 = 260.0;
-const HEIGHT: f32 = 56.0;
-const OFFSET: f32 = 14.0;
-const ALPHA: u8 = 238;
+use crate::{
+    anim::specs,
+    design::{Palette, dwm, size},
+    fade,
+    gfx::{Align, Font, RectF, Surface},
+};
 
-#[derive(Default)]
-struct Look {
-    title: String,
-    hint: String,
-    ground: u32,
-    ink: u32,
-    muted: u32,
-    accent: u32,
-    scale: f32,
+/// Logical size of the floating tab.
+const WIDTH: f32 = 220.0;
+const HEIGHT: f32 = 36.0;
+
+/// What the floating tab shows.
+#[derive(Clone)]
+pub struct Look {
+    pub title: String,
+    pub url: String,
+    pub initial: char,
+    pub private: bool,
+    pub palette: Palette,
+    pub scale: f32,
 }
 
 thread_local! {
-    static LOOK: RefCell<Look> = RefCell::new(Look::default());
+    static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+    static SURFACE: RefCell<Surface> = RefCell::new(Surface::default());
 }
 
-/// What the card says about the release.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Target {
-    NewWindow,
-    OtherWindow,
-}
-
-pub fn hint_text(target: Target) -> &'static str {
-    match target {
-        Target::NewWindow => "Release: new window",
-        Target::OtherWindow => "Release: move to this window",
-    }
+/// Where the floating tab goes, as (x, y, width, height): for the pointer
+/// at `at`, held `grip` pixels from the tab's left edge, centred on it.
+pub fn placement(at: (i32, i32), grip: i32, scale: f32) -> (i32, i32, i32, i32) {
+    let (w, h) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
+    let grip = grip.clamp(0, w);
+    (at.0 - grip, at.1 - h / 2, w, h)
 }
 
 #[derive(Default)]
@@ -58,54 +55,38 @@ pub struct Ghost {
     hwnd: Option<HWND>,
 }
 
-pub struct Colors {
-    pub ground: u32,
-    pub ink: u32,
-    pub muted: u32,
-    pub accent: u32,
-}
-
 impl Ghost {
-    /// Shows the card (or moves it) beside screen point `at`.
-    pub fn show(&mut self, owner: HWND, at: POINT, title: &str, target: Target, colors: Colors, scale: f32) {
+    /// Shows the floating tab (or moves it) under screen point `at`.
+    pub fn show(&mut self, owner: HWND, at: POINT, grip: i32, look: Look) {
         let changed = LOOK.with(|l| {
             let mut l = l.borrow_mut();
-            let hint = hint_text(target);
-            let changed = l.title != title || l.hint != hint || l.scale != scale;
-            *l = Look {
-                title: title.to_string(),
-                hint: hint.to_string(),
-                ground: colors.ground,
-                ink: colors.ink,
-                muted: colors.muted,
-                accent: colors.accent,
-                scale,
-            };
+            let changed = l.as_ref().is_none_or(|old| old.title != look.title || old.scale != look.scale);
+            *l = Some(look.clone());
             changed
         });
         let hwnd = match self.hwnd {
             Some(hwnd) => hwnd,
             None => {
                 let Some(hwnd) = create(owner) else { return };
+                dwm::set(hwnd, dwm::DARK_MODE, look.palette.dark as u32);
+                dwm::set(hwnd, dwm::BORDER_COLOR, look.palette.line.colorref().0);
+                fade::fade_in(hwnd, specs::POPOVER_IN, 255, 0);
                 self.hwnd = Some(hwnd);
-                crate::fade::fade_in(hwnd, crate::anim::specs::POPOVER_IN, ALPHA, 0);
                 hwnd
             }
         };
-        let (w, h) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
-        let off = (OFFSET * scale).round() as i32;
+        let (x, y, w, h) = placement((at.x, at.y), grip, look.scale);
         unsafe {
-            let _ =
-                SetWindowPos(hwnd, Some(HWND_TOPMOST), at.x + off, at.y + off, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if changed {
-                let _ = InvalidateRect(Some(hwnd), None, true);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
         }
     }
 
     pub fn hide(&mut self) {
         if let Some(hwnd) = self.hwnd.take() {
-            crate::fade::fade_out(hwnd, crate::anim::specs::POPOVER_OUT, 0, Some(destroy));
+            fade::fade_out(hwnd, specs::POPOVER_OUT, 0, Some(destroy));
         }
     }
 }
@@ -114,12 +95,14 @@ fn destroy(hwnd: HWND) {
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+    LOOK.with(|l| *l.borrow_mut() = None);
 }
 
 fn create(owner: HWND) -> Option<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None).ok()?.into();
         let class = WNDCLASSW {
+            style: CS_DROPSHADOW,
             lpfnWndProc: Some(ghost_proc),
             hInstance: instance,
             lpszClassName: w!("NeaTabGhost"),
@@ -127,108 +110,71 @@ fn create(owner: HWND) -> Option<HWND> {
         };
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
             w!("NeaTabGhost"),
-            w!(""),
+            None,
             WS_POPUP,
             0,
             0,
-            0,
-            0,
+            10,
+            10,
             Some(owner),
             None,
             Some(instance),
             None,
         )
         .ok()?;
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), ALPHA, LWA_ALPHA);
+        dwm::set(hwnd, dwm::CORNERS, dwm::ROUND);
+        fade::prepare(hwnd, 255);
         Some(hwnd)
     }
 }
 
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().collect()
+fn paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    unsafe {
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+        LOOK.with(|l| {
+            let l = l.borrow();
+            let Some(look) = l.as_ref() else { return };
+            let (pal, s) = (&look.palette, look.scale);
+            SURFACE.with(|surface| {
+                surface.borrow_mut().paint(hdc, rect, |g| {
+                    let ground = if look.private { pal.private_tab } else { pal.tab_active };
+                    g.fill(rect.into(), ground);
+                    let mark = (size::MARK * s).round();
+                    let top = ((rect.bottom as f32 - mark) / 2.0).round();
+                    let left = (10.0 * s).round();
+                    let mark_rect = RectF::new(left, top, left + mark, top + mark);
+                    let icon = if look.private { None } else { crate::favicon::for_url(&look.url) };
+                    match icon {
+                        Some(icon) => {
+                            let px = &icon.pixels;
+                            g.image(&px.data, px.width, px.height, mark_rect, 1.0);
+                        }
+                        None => crate::tabbar::draw_mark(g, mark_rect, look.initial, look.private, false, pal, s),
+                    }
+                    let text =
+                        RectF::new(mark_rect.right + 8.0 * s, 0.0, rect.right as f32 - 10.0 * s, rect.bottom as f32);
+                    let title = if look.title.is_empty() { "New tab" } else { &look.title };
+                    g.text(title, text, Font::new(size::TEXT * s, size::REGULAR, Align::Leading), pal.ink);
+                })
+            });
+        });
+        let _ = EndPaint(hwnd, &ps);
+    }
 }
 
 unsafe extern "system" fn ghost_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
-            LOOK.with(|l| {
-                let l = l.borrow();
-                let s = if l.scale > 0.0 { l.scale } else { 1.0 };
-                let mut ps = PAINTSTRUCT::default();
-                unsafe {
-                    let hdc = BeginPaint(hwnd, &mut ps);
-                    let mut rect = RECT::default();
-                    let _ = GetClientRect(hwnd, &mut rect);
-                    let ground = CreateSolidBrush(COLORREF(l.ground));
-                    FillRect(hdc, &rect, ground);
-                    let _ = DeleteObject(ground.into());
-                    // An accent bar on the left: the card is a tab on the move.
-                    let bar = RECT { right: rect.left + (3.0 * s).round() as i32, ..rect };
-                    let accent = CreateSolidBrush(COLORREF(l.accent));
-                    FillRect(hdc, &bar, accent);
-                    let _ = DeleteObject(accent.into());
-                    SetBkMode(hdc, TRANSPARENT);
-                    let pad = (14.0 * s).round() as i32;
-                    let half = rect.bottom / 2;
-                    let title_font = CreateFontW(
-                        -(14.0 * s).round() as i32,
-                        0,
-                        0,
-                        0,
-                        500,
-                        0,
-                        0,
-                        0,
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        0,
-                        w!("Segoe UI"),
-                    );
-                    let hint_font = CreateFontW(
-                        -(12.0 * s).round() as i32,
-                        0,
-                        0,
-                        0,
-                        400,
-                        0,
-                        0,
-                        0,
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        Default::default(),
-                        0,
-                        w!("Segoe UI"),
-                    );
-                    let flags = DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
-                    let old = SelectObject(hdc, HGDIOBJ(title_font.0));
-                    SetTextColor(hdc, COLORREF(l.ink));
-                    let mut top = RECT { left: pad, top: (4.0 * s) as i32, right: rect.right - pad, bottom: half + 2 };
-                    let mut title = wide(if l.title.is_empty() { "New tab" } else { &l.title });
-                    DrawTextW(hdc, &mut title, &mut top, flags);
-                    SelectObject(hdc, HGDIOBJ(hint_font.0));
-                    SetTextColor(hdc, COLORREF(l.muted));
-                    let mut bottom = RECT {
-                        left: pad,
-                        top: half - 2,
-                        right: rect.right - pad,
-                        bottom: rect.bottom - (4.0 * s) as i32,
-                    };
-                    let mut hint = wide(&l.hint);
-                    DrawTextW(hdc, &mut hint, &mut bottom, flags);
-                    SelectObject(hdc, old);
-                    let _ = DeleteObject(title_font.into());
-                    let _ = DeleteObject(hint_font.into());
-                    let _ = EndPaint(hwnd, &ps);
-                }
-            });
+            paint(hwnd);
             LRESULT(0)
         }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }

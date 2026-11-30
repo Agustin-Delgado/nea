@@ -99,6 +99,21 @@ pub(super) fn saved_tabs<W>(list: &TabList<W>) -> (Vec<SavedTab>, usize) {
     (tabs, active)
 }
 
+/// The positions among the saved tabs of the `n` tabs used last, the
+/// active one left out, the latest first.
+pub(super) fn recent_tabs<W>(list: &TabList<W>, n: usize) -> Vec<usize> {
+    let order = list.in_space_order();
+    let mut kept: Vec<(usize, &crate::tabs::Tab<W>)> = Vec::new();
+    for t in &order {
+        if kept_in_session(t) {
+            kept.push((kept.len(), t));
+        }
+    }
+    kept.retain(|(_, t)| Some(t.id) != list.active);
+    kept.sort_by_key(|k| std::cmp::Reverse(k.1.last_active));
+    kept.into_iter().take(n).map(|(i, _)| i).collect()
+}
+
 /// How many kept tabs come before `tab` in `order`; None when it is not
 /// there.
 fn position_among_kept<W>(order: &[&crate::tabs::Tab<W>], tab: Option<u64>) -> Option<usize> {

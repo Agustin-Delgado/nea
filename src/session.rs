@@ -45,6 +45,10 @@ pub struct Session {
     pub spaces: Vec<crate::spaces::SavedSpace>,
     /// Position in `spaces` of the space on the strip.
     pub active_space: usize,
+    /// Positions in `tabs` of the tabs used last before the active one,
+    /// the latest first: they load in the background at start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent: Vec<usize>,
 }
 
 #[cfg(all(test, nea_tests))]
