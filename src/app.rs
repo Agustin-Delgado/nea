@@ -2813,6 +2813,10 @@ impl App {
                 self.close_omnibar();
                 self.select(id);
                 self.drag = Some(id);
+                let grip = self.layout.items.iter().find(|i| i.id == id).map_or(0.0, |i| {
+                    if self.layout.vertical { (y - i.rect.top) as f32 } else { (x - i.rect.left) as f32 }
+                });
+                self.split.press = Some((x, y, grip));
                 unsafe {
                     SetCapture(self.hwnd);
                 }

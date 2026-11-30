@@ -1079,14 +1079,18 @@ fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
         let ground = if tab.private { pal.private_tab } else { pal.tab_active };
         let opacity = p.motion.opacity_of(item.id) * p.motion.live_opacity();
         let rect = p.motion.live_rect(p.motion.rect_of(item));
-        if opacity > 0.0 && !item.hidden {
+        if opacity > 0.0 && !item.hidden && p.motion.lift().is_none_or(|l| l.id != item.id) {
             let fill = Color::from(ground).with_alpha(opacity);
             g.ring_card(rect, radius, fill, pal.dark, opacity, p.scale);
         }
     }
+    let lifted = p.motion.lift();
 
     let row = 32.0 * p.scale;
     for (item, tab) in p.layout.items.iter().zip(&tabs) {
+        if lifted.is_some_and(|l| l.id == item.id) {
+            continue;
+        }
         let rect = p.motion.rect_of(item);
         // Folded into its group's label, or on its way there: cut to what
         // is left of it.
@@ -1109,6 +1113,21 @@ fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
                 g.clip(rect, |g| paint_tab(g, p, item, tab, whole, shown_partner, fade));
             }
         } else {
+            paint_tab(g, p, item, tab, rect, shown_partner, 1.0);
+        }
+    }
+    // The held tab last, over the others: raised on its card while it
+    // follows the pointer, faded in its place while it is out.
+    if let Some(lift) = lifted
+        && let Some((item, tab)) = p.layout.items.iter().zip(&tabs).find(|(i, _)| i.id == lift.id)
+    {
+        let rect = p.motion.rect_of(item);
+        if lift.out {
+            paint_tab(g, p, item, tab, rect, shown_partner, 0.35);
+        } else {
+            let ground = if tab.private { pal.private_tab } else { pal.tab_active };
+            g.ring_card(rect, radius, ground, pal.dark, 1.0, p.scale);
+            g.ring_card(rect, radius, ground, pal.dark, 1.0, p.scale);
             paint_tab(g, p, item, tab, rect, shown_partner, 1.0);
         }
     }
@@ -1648,6 +1667,36 @@ pub struct Motion {
     /// Windows' "Show animations in Windows" is off: the ring stands still
     /// (the rest lands at once through `anim::reduced`).
     pub reduced: bool,
+    /// The tab held by the pointer in a drag.
+    lift: Option<Lift>,
+}
+
+/// A tab held by the pointer: it follows the pointer along the list (the
+/// others glide out of its way), drawn over them; pulled out of the
+/// window, it stays faded in its place.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lift {
+    pub id: u64,
+    /// Where its leading edge is: its left on a top strip, its top in the
+    /// column.
+    pub at: f32,
+    pub vertical: bool,
+    /// Pulled out of the window.
+    pub out: bool,
+}
+
+impl Lift {
+    /// The rect of a lifted tab whose place in the list is `slot`.
+    pub fn rect(&self, slot: RectF) -> RectF {
+        if self.out {
+            return slot;
+        }
+        if self.vertical {
+            RectF::new(slot.left, self.at, slot.right, self.at + slot.height())
+        } else {
+            RectF::new(self.at, slot.top, self.at + slot.width(), slot.bottom)
+        }
+    }
 }
 
 /// Everything of the strip that glides: tabs, then group labels, with
@@ -1685,6 +1734,26 @@ impl Motion {
     /// (`spaces_ui`).
     pub fn swap_tabs(&mut self) {
         self.swapping = true;
+    }
+
+    /// The tab held by the pointer, or None when it is let go: then it
+    /// glides from where it was drawn to its place.
+    pub fn set_lift(&mut self, lift: Option<Lift>) {
+        if lift.is_none()
+            && let Some(old) = self.lift.take()
+            && let (Some(&from), Some(&to)) = (self.drawn.get(&old.id), self.targets.get(&old.id))
+            && from != to
+        {
+            self.moves.insert(old.id, Tween::new(from, to, Instant::now(), specs::SHIFT));
+        }
+        if let Some(lift) = lift {
+            self.moves.remove(&lift.id);
+        }
+        self.lift = lift;
+    }
+
+    pub fn lift(&self) -> Option<Lift> {
+        self.lift
     }
 
     /// Where the split's focus line should be; it slides there.
@@ -1751,6 +1820,9 @@ impl Motion {
         self.folds.retain(|id, _| layout.labels.iter().any(|l| l.id == *id));
         if same_strip {
             for (id, rect, gone) in placed(layout) {
+                if self.lift.is_some_and(|l| l.id == id) {
+                    continue;
+                }
                 let target = RectF::from(rect);
                 match self.drawn.get(&id) {
                     Some(&drawn) => {
@@ -1877,6 +1949,9 @@ impl Motion {
     }
 
     fn rect_at(&self, id: u64, target: Rect) -> RectF {
+        if let Some(lift) = self.lift.filter(|l| l.id == id) {
+            return lift.rect(RectF::from(target));
+        }
         match self.moves.get(&id) {
             Some(tween) => tween.value(self.at()),
             None => RectF::from(target),
@@ -1967,7 +2042,15 @@ impl Motion {
                 self.hover(HoverKey::Close(item.id)),
                 spin + if active == Some(item.id) { 10.0 } else { 0.0 },
             ];
-            sheet.insert(SheetKey::Item(item.id), Piece { bounds: grow(rect), look });
+            let piece = match self.lift.filter(|l| l.id == item.id) {
+                // A held tab casts a deeper shadow, and fades when it is out.
+                Some(lift) => Piece {
+                    bounds: grow(grow(grow(rect))),
+                    look: [look[0], look[1], look[2], look[3] + if lift.out { 30.0 } else { 20.0 }],
+                },
+                None => Piece { bounds: grow(rect), look },
+            };
+            sheet.insert(SheetKey::Item(item.id), piece);
         }
         if let Some(item) = active.and_then(|id| layout.items.iter().find(|i| i.id == id)) {
             let rect = self.live_rect(self.rect_of(item));

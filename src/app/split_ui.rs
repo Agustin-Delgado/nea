@@ -40,6 +40,8 @@ const HINT_ALPHA: u8 = 70;
 /// Logical pixels past the window edge where releasing a dragged tab detaches
 /// it into a new window (or drops it onto another open Nea window).
 const DETACH_MARGIN: i32 = 24;
+/// Logical pixels a pressed tab moves before it is held (less is a click).
+const DRAG_SLOP: i32 = 4;
 
 /// Whether client point `(x, y)` is past `margin` pixels outside a
 /// `width` × `height` window, meaning a dragged tab drop detaches or moves it.
@@ -79,6 +81,11 @@ pub(super) struct SplitUi {
     detaching: bool,
     /// The card that follows the pointer meanwhile.
     ghost: super::tab_ghost::Ghost,
+    /// Where the press on the dragged tab was, and how far from the tab's
+    /// leading edge: the tab keeps that grip while it follows the pointer.
+    pub(super) press: Option<(i32, i32, f32)>,
+    /// The pointer went far enough from the press: the tab is held.
+    held: bool,
 }
 
 impl SplitUi {
@@ -441,6 +448,17 @@ impl App {
     /// the page it shows where a split would land; over the strip it moves
     /// along it, its partner with it.
     pub(super) fn drag_tab(&mut self, dragged: u64, x: i32, y: i32) {
+        // A press that hardly moves is a click: nothing is held yet.
+        if !self.split.held {
+            let Some((px, py, _)) = self.split.press else { return };
+            let slop = self.px(DRAG_SLOP);
+            if (x - px).abs() < slop && (y - py).abs() < slop {
+                return;
+            }
+            self.split.held = true;
+            self.hide_card();
+        }
+        self.hold_tab(dragged, x, y);
         if self.pulls_out(dragged, x, y) {
             self.hide_drop_hint();
             self.split.detaching = true;
@@ -494,6 +512,7 @@ impl App {
         unsafe {
             let _ = ReleaseCapture();
         }
+        self.let_go_tab();
         self.split.detaching = false;
         self.split.ghost.hide();
         self.hide_drop_hint();
@@ -519,6 +538,7 @@ impl App {
         self.split.resizing = false;
         self.split.detaching = false;
         self.split.ghost.hide();
+        self.let_go_tab();
         self.drag = None;
         self.split.drag_origin = None;
         self.hide_drop_hint();
@@ -541,6 +561,39 @@ impl App {
         self.session_dirty = true;
         self.relayout();
         self.focus_page();
+    }
+
+    /// The held tab follows the pointer along the list, within the list.
+    fn hold_tab(&mut self, dragged: u64, x: i32, y: i32) {
+        let Some((_, _, grip)) = self.split.press else { return };
+        let Some(item) = self.layout.items.iter().find(|i| i.id == dragged) else { return };
+        let vertical = self.layout.vertical;
+        // A pinned tile in the column sits in a grid: it is not lifted.
+        if vertical && item.pinned {
+            return;
+        }
+        let row =
+            |i: &crate::tabbar::Item| if vertical { (i.rect.top, i.rect.bottom) } else { (i.rect.left, i.rect.right) };
+        let peers = self.layout.items.iter().filter(|i| !i.hidden && (!vertical || !i.pinned));
+        let (lo, hi) = peers.map(row).fold((i32::MAX, i32::MIN), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+        let (start, end) = row(item);
+        let pointer = if vertical { y } else { x } as f32;
+        let at = (pointer - grip).clamp(lo as f32, (hi - (end - start)).max(lo) as f32);
+        let out = self.split.detaching;
+        let lift = crate::tabbar::Lift { id: dragged, at, vertical, out };
+        if self.motion.lift() != Some(lift) {
+            self.motion.set_lift(Some(lift));
+            self.invalidate_strip();
+        }
+    }
+
+    /// The tab is let go: it glides to its place.
+    fn let_go_tab(&mut self) {
+        self.split.press = None;
+        if std::mem::take(&mut self.split.held) {
+            self.motion.set_lift(None);
+            self.invalidate_strip();
+        }
     }
 
     /// Whether a tab dragged to `(x, y)` leaves the window on release, as

@@ -88,6 +88,7 @@ impl Ghost {
             None => {
                 let Some(hwnd) = create(owner) else { return };
                 self.hwnd = Some(hwnd);
+                crate::fade::fade_in(hwnd, crate::anim::specs::POPOVER_IN, ALPHA, 0);
                 hwnd
             }
         };
@@ -104,10 +105,14 @@ impl Ghost {
 
     pub fn hide(&mut self) {
         if let Some(hwnd) = self.hwnd.take() {
-            unsafe {
-                let _ = DestroyWindow(hwnd);
-            }
+            crate::fade::fade_out(hwnd, crate::anim::specs::POPOVER_OUT, 0, Some(destroy));
         }
+    }
+}
+
+fn destroy(hwnd: HWND) {
+    unsafe {
+        let _ = DestroyWindow(hwnd);
     }
 }
 
