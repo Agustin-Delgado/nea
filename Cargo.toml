@@ -1,6 +1,6 @@
 [package]
 name = "nea"
-version = "0.1.25"
+version = "0.1.26"
 edition = "2024"
 description = "A browser for Windows: one row of tabs, one field and the page."
 license = "MIT"
