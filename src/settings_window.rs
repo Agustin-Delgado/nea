@@ -81,6 +81,8 @@ const ID_TAB_LAYOUT: i32 = 132;
 const ID_COLLAPSED: i32 = 133;
 const ID_PREVIEW: i32 = 135;
 const ID_PREVIEW_LABEL: i32 = 136;
+const ID_LOAD_ALL: i32 = 170;
+const ID_LOAD_ALL_LABEL: i32 = 171;
 const ID_COLLAPSED_LABEL: i32 = 134;
 const ID_FIELD_POSITION: i32 = 137;
 const ID_EXT_NOTE: i32 = 138;
@@ -203,6 +205,7 @@ struct State {
     pressure: HWND,
     split: HWND,
     preview: HWND,
+    load_all: HWND,
     bookmarks_bar: HWND,
     awake_list: HWND,
     awake_edit: HWND,
@@ -964,8 +967,9 @@ fn controls() -> Vec<Spec> {
     s.number_row("Put tabs to sleep after (seconds)", ID_SUSPEND, 72);
     s.number_row("Discard them after (minutes, 0 = never)", ID_DISCARD, 112);
     s.number_row("Save memory at memory use (%)", ID_PRESSURE, 152);
-    s.label("Sites that never sleep (they use more memory)", (x, 220, w, 22));
-    s.list(ID_AWAKE_LIST, (x, 248, w, 136));
+    s.check(ID_LOAD_ALL, ID_LOAD_ALL_LABEL, "Load every tab at start (they sleep once loaded)", x, 192, w);
+    s.label("Sites that never sleep (they use more memory)", (x, 236, w, 22));
+    s.list(ID_AWAKE_LIST, (x, 264, w, 120));
     s.edit(ID_AWAKE_EDIT, (x, 396, w - 8 - 96 - 6 - 96, 32));
     s.button("Add", ID_AWAKE_ADD, (x + w - 96 - 6 - 96, 397, 96, 30));
     s.button("Remove", ID_AWAKE_REMOVE, (x + w - 96, 397, 96, 30));
@@ -1332,6 +1336,7 @@ impl Build {
                         pressure: self.item(ID_PRESSURE),
                         split: self.item(ID_SPLIT),
                         preview: self.item(ID_PREVIEW),
+                        load_all: self.item(ID_LOAD_ALL),
                         bookmarks_bar: self.item(ID_BOOKMARKS_BAR),
                         awake_list: self.item(ID_AWAKE_LIST),
                         awake_edit: self.item(ID_AWAKE_EDIT),
@@ -1481,6 +1486,8 @@ fn fill_fields(st: &mut State) {
         SendMessageW(st.split, BM_SETCHECK, Some(WPARAM(check as usize)), None);
         SendMessageW(st.preview, BM_SETCHECK, Some(WPARAM(preview as usize)), None);
         SendMessageW(st.bookmarks_bar, BM_SETCHECK, Some(WPARAM(bar as usize)), None);
+        let load_all = if st.settings.load_all_at_start { BST_CHECKED.0 } else { 0 };
+        SendMessageW(st.load_all, BM_SETCHECK, Some(WPARAM(load_all as usize)), None);
     }
     let position_index = FIELD_POSITIONS.iter().position(|(p, _)| *p == st.settings.field_position).unwrap_or(0);
     unsafe {
@@ -1649,7 +1656,7 @@ fn version_line() -> String {
         line.push_str(" (development)");
     }
     if let Some(next) = updater::pending_version() {
-        line.push_str(&format!(" · {next} installs when you open Nea again"));
+        line.push_str(&format!(" · {next} is ready"));
     }
     line
 }
@@ -2004,6 +2011,27 @@ fn toggle_preview(st: &mut State, flip: bool) -> Outcome {
     Outcome::Changed
 }
 
+/// Every tab loads at start, like `toggle_split`.
+fn toggle_load_all(st: &mut State, flip: bool) -> Outcome {
+    unsafe {
+        if flip {
+            let checked = SendMessageW(st.load_all, BM_GETCHECK, None, None).0 as u32 == BST_CHECKED.0;
+            let next = if checked { 0 } else { BST_CHECKED.0 };
+            SendMessageW(st.load_all, BM_SETCHECK, Some(WPARAM(next as usize)), None);
+        }
+        st.settings.load_all_at_start = SendMessageW(st.load_all, BM_GETCHECK, None, None).0 as u32 == BST_CHECKED.0;
+    }
+    status(
+        st,
+        if st.settings.load_all_at_start {
+            "At start every tab loads, one at a time, and then sleeps: opening one does not load it again."
+        } else {
+            "At start only the tabs used last and the sites that notify load."
+        },
+    );
+    Outcome::Changed
+}
+
 /// The bookmarks bar, like `toggle_split`.
 fn toggle_bookmarks_bar(st: &mut State, flip: bool) -> Outcome {
     unsafe {
@@ -2168,6 +2196,8 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_SPLIT_LABEL, STN_CLICKED) => toggle_split(st, true),
         (ID_PREVIEW, BN_CLICKED_CODE) => toggle_preview(st, false),
         (ID_PREVIEW_LABEL, STN_CLICKED) => toggle_preview(st, true),
+        (ID_LOAD_ALL, BN_CLICKED_CODE) => toggle_load_all(st, false),
+        (ID_LOAD_ALL_LABEL, STN_CLICKED) => toggle_load_all(st, true),
         (ID_BOOKMARKS_BAR, BN_CLICKED_CODE) => toggle_bookmarks_bar(st, false),
         (ID_BOOKMARKS_BAR_LABEL, STN_CLICKED) => toggle_bookmarks_bar(st, true),
         (ID_AWAKE_ADD, BN_CLICKED_CODE) => add_awake(st),

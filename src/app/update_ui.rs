@@ -37,7 +37,7 @@ impl App {
     /// Closes the window as the person would (the session is saved), and
     /// starts the app again into the update.
     pub(super) fn restart_to_update(&mut self) {
-        if self.update.is_none() {
+        if updater::ready_version().is_none() {
             return;
         }
         updater::request_restart();

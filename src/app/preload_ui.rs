@@ -38,10 +38,11 @@ impl Preload {
 }
 
 /// What loads, in order: the sites that may notify (or are kept awake),
-/// then the tabs used last; each once, never the tab on screen.
-pub(super) fn order(notifying: &[u64], recent: &[u64], shown: &[u64]) -> Vec<u64> {
+/// then the tabs used last, then `rest` (every other tab, when the person
+/// asked for all of them); each once, never the tab on screen.
+pub(super) fn order(notifying: &[u64], recent: &[u64], rest: &[u64], shown: &[u64]) -> Vec<u64> {
     let mut queue: Vec<u64> = Vec::new();
-    for id in notifying.iter().chain(recent) {
+    for id in notifying.iter().chain(recent).chain(rest) {
         if !queue.contains(id) && !shown.contains(id) {
             queue.push(*id);
         }
@@ -69,7 +70,14 @@ impl App {
             .collect();
         let mut shown = self.visible_tabs();
         shown.extend(self.tabs.active);
-        self.preload.queue = order(&notifying, &self.preload.recent, &shown);
+        // Every tab, when asked for: each sleeps once loaded (the memory
+        // policy keeps `AWAKE_TABS` awake), so it costs commit, not RAM.
+        let rest: Vec<u64> = if self.settings.load_all_at_start {
+            self.tabs.all().filter(|t| !t.private).map(|t| t.id).collect()
+        } else {
+            Vec::new()
+        };
+        self.preload.queue = order(&notifying, &self.preload.recent, &rest, &shown);
         self.preload.recent.clear();
         if !self.preload.queue.is_empty() {
             self.preload_after(FIRST_AFTER);

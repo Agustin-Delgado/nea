@@ -285,6 +285,12 @@ fn set_ready(version: Option<String>) {
 /// changes by editing settings.json, which takes a restart anyway.
 pub fn start(settings: &Settings) {
     configure(settings);
+    // A package that waits from before is ready now, not after the first
+    // wake of the thread: the chip and the Update button of Settings show
+    // it from the start.
+    if std::env::current_exe().is_ok_and(|exe| dev_build(&exe).is_none()) {
+        set_ready(ready_in(&storage::read_json(&state_path()), &update_dir()));
+    }
     if manifest_url(settings).is_none() || STARTED.swap(true, Ordering::Relaxed) {
         return;
     }

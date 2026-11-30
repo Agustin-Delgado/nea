@@ -66,6 +66,10 @@ pub struct Settings {
     pub split_view: bool,
     /// A picture of the page on a tab's hover card (the card shows anyway).
     pub hover_preview: bool,
+    /// At start every tab loads in the background, one at a time, and then
+    /// sleeps (suspended, not discarded): opening one later shows it at
+    /// once. Off: only the tabs used last and the sites that notify load.
+    pub load_all_at_start: bool,
     /// The bookmarks bar: chips under a top strip, tiles at the top of the
     /// column. It shows only when there is a bookmark.
     pub show_bookmarks_bar: bool,
@@ -103,6 +107,7 @@ impl Default for Settings {
             shortcuts: HashMap::new(),
             split_view: true,
             hover_preview: false,
+            load_all_at_start: false,
             show_bookmarks_bar: true,
             check_updates: true,
             update_url: String::new(),
