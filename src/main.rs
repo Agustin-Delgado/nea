@@ -56,6 +56,7 @@ mod spaces;
 mod split;
 mod sqlite;
 mod storage;
+mod stray_engine;
 mod system_dll;
 mod tab_groups;
 mod tabbar;

@@ -62,6 +62,21 @@ const RESTART_WINDOW: Duration = Duration::from_secs(120);
 const ENV_RETRY_MAX: Duration = Duration::from_secs(60);
 const TIMER_ENV_RETRY: usize = 0x44;
 
+/// An engine whose first view has not come by then never gives one: a
+/// browser process left behind by a Nea that is gone holds the profile
+/// (`stray_engine`). The engine itself still says it is ready; only its
+/// views never come. A cold start to the first view takes 0.3-2 s.
+pub(super) const ENV_START_LIMIT_MS: u32 = 12_000;
+pub(super) const TIMER_ENV_WATCH: usize = 0x55;
+
+pub(super) unsafe extern "system" fn on_env_watch_timer(hwnd: HWND, _: u32, _: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_ENV_WATCH);
+    }
+    let _doing = crate::diag::doing(&"timer:engine watch", 0);
+    with_app(|app| app.environment_late());
+}
+
 /// The engine's own work on this thread (a new view wired to the window,
 /// its first showing) comes as one message, posted to its message window
 /// whenever work waits: 25-95 ms each, measured. Inside a slide that is two
@@ -221,6 +236,8 @@ pub(super) struct EngineUi {
     held_focus: Option<u64>,
     /// When the oldest held work was held.
     held_since: Option<Instant>,
+    /// The engine was asked for and no view has come from it yet.
+    awaiting_first_view: bool,
     /// Starts of the engine that failed in a row.
     env_failures: u32,
     /// No new start of the engine before then.
@@ -737,6 +754,43 @@ impl App {
             SetTimer(Some(self.hwnd), TIMER_ENV_RETRY, delay.as_millis() as u32, Some(on_env_retry_timer));
         }
         self.invalidate();
+    }
+
+    /// The engine did not answer in time. What holds its profile and was
+    /// left behind is ended, the late answer (if it ever comes) is made old,
+    /// and the start counts as failed: it is tried again soon.
+    fn environment_late(&mut self) {
+        if !std::mem::take(&mut self.engine.awaiting_first_view) || !self.env_requested {
+            return;
+        }
+        let ended = crate::stray_engine::end_orphans(&crate::storage::engine_dir());
+        crate::diag::log(
+            crate::diag::Log::Crash,
+            format!("{} engine: no view in time, {ended} left-behind process(es) ended", crate::diag::stamp()),
+        );
+        if self.env.is_some() {
+            self.restart_engine();
+        } else {
+            web::next_generation();
+            self.environment_failed("The page engine did not start in time. Nea tries again by itself.".to_string());
+        }
+    }
+
+    /// The engine was asked for: its first view is waited for.
+    pub(super) fn watch_first_view(&mut self) {
+        self.engine.awaiting_first_view = true;
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_ENV_WATCH, ENV_START_LIMIT_MS, Some(on_env_watch_timer));
+        }
+    }
+
+    /// A view came (or an answer for one): the engine works.
+    pub(super) fn first_view_came(&mut self) {
+        if std::mem::take(&mut self.engine.awaiting_first_view) {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_ENV_WATCH);
+            }
+        }
     }
 
     /// Whether the engine may be asked for now (not too soon after a failure).

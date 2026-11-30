@@ -1712,8 +1712,9 @@ impl App {
         self.env_requested = true;
         shield::start();
         let extensions = self.extensions_for_environment();
-        if let Err(err) = web::create_environment(&storage::engine_dir(), extensions) {
-            self.environment_failed(format!("Cannot start WebView2: {err}"));
+        match web::create_environment(&storage::engine_dir(), extensions) {
+            Err(err) => self.environment_failed(format!("Cannot start WebView2: {err}")),
+            Ok(()) => self.watch_first_view(),
         }
     }
 
@@ -2199,8 +2200,14 @@ impl App {
         match event {
             Event::EnvironmentReady(_, result) => self.environment_ready(result),
             Event::BrowserExited(_, failed) => self.browser_exited(failed),
-            Event::ControllerReady(engine_ui::SPARE, _, result) => self.spare_ready(result),
-            Event::ControllerReady(id, _, result) => self.view_ready(id, result),
+            Event::ControllerReady(engine_ui::SPARE, _, result) => {
+                self.first_view_came();
+                self.spare_ready(result)
+            }
+            Event::ControllerReady(id, _, result) => {
+                self.first_view_came();
+                self.view_ready(id, result)
+            }
             Event::TitleChanged(id) => {
                 let records = self.tabs.records(id);
                 if let Some(tab) = self.tabs.get_mut(id)

@@ -517,7 +517,7 @@ pub fn old_path(exe: &Path) -> PathBuf {
 /// package is), and copied otherwise (an install from a download).
 pub fn replace_exe(target: &Path, new: &Path) -> std::io::Result<()> {
     let old = old_path(target);
-    let _ = fs::remove_file(&old);
+    clear_old(target);
     if target.exists() {
         fs::rename(target, &old)?;
     }
@@ -532,13 +532,38 @@ pub fn replace_exe(target: &Path, new: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A numbered place for a replaced executable that can't be removed yet.
+pub fn spare_old_path(exe: &Path, n: u32) -> PathBuf {
+    exe.with_extension(format!("{n}.old"))
+}
+
+/// Removes the replaced executables of earlier updates. One that still runs
+/// (a window of that version that did not end) can't be removed, but it can
+/// be renamed: it steps aside to a numbered name, so `old_path` is free for
+/// the next swap. On 0.1.25 such a process held `nea.old` and every update
+/// after it failed.
+pub fn clear_old(exe: &Path) {
+    for n in 1..=SPARE_OLD {
+        let _ = fs::remove_file(spare_old_path(exe, n));
+    }
+    let old = old_path(exe);
+    if fs::remove_file(&old).is_ok() || !old.exists() {
+        return;
+    }
+    if let Some(free) = (1..=SPARE_OLD).map(|n| spare_old_path(exe, n)).find(|p| !p.exists()) {
+        let _ = fs::rename(&old, free);
+    }
+}
+
+const SPARE_OLD: u32 = 8;
+
 /// First thing at launch. Removes what the previous update left and, when a
 /// verified package is waiting, swaps it in and starts it with the same
 /// arguments. True means the new executable is running and this one should
 /// just exit. A development build leaves the package where it is.
 pub fn apply_pending() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
-    let _ = fs::remove_file(old_path(&exe));
+    clear_old(&exe);
     swap_pending(&exe) && Command::new(&exe).args(std::env::args_os().skip(1)).env_remove(WAIT_VAR).spawn().is_ok()
 }
 
