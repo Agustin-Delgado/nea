@@ -39,6 +39,8 @@ pub enum Event {
     SourceChanged(u64),
     NavigationStarting(u64),
     NavigationCompleted(u64, bool, i32),
+    /// The page of this tab drew a frame on screen after `after_frame`.
+    Drawn(u64),
     /// A page asked for a new window: tab, address, whether a click or a
     /// key was behind it, and the request that the engine holds until the
     /// app answers it (`answer_new_window`). The engine's window is never
@@ -96,6 +98,7 @@ impl Event {
             Event::FindChanged(_) => &"event:FindChanged",
             Event::HistoryChanged(_) => &"event:HistoryChanged",
             Event::NavHistory(..) => &"event:NavHistory",
+            Event::Drawn(_) => &"event:Drawn",
             Event::WebMessage(..) => &"event:WebMessage",
             Event::Command(_) => &"event:Command",
             Event::FullScreen(_) => &"event:FullScreen",
@@ -134,6 +137,7 @@ impl Event {
             | Event::FindChanged(id)
             | Event::HistoryChanged(id)
             | Event::NavHistory(id, ..)
+            | Event::Drawn(id)
             | Event::WebMessage(id, ..)
             | Event::FullScreen(id)
             | Event::ZoomChanged(id, _)
@@ -237,6 +241,9 @@ pub struct WebTab {
     /// Shown out of the window, 1 pixel high, since then, so that the
     /// engine drops what draws it at full size (refer to `park`).
     parked: Option<std::time::Instant>,
+    /// The view drew at its full size and keeps what it drew: false for a
+    /// view made out of sight and for a parked one (`park`).
+    pub drawn: bool,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
 }
@@ -519,6 +526,8 @@ impl WebTab {
                 passwords: true,
                 find: None,
                 parked: None,
+                // A view made visible at zero size (the spare) drew nothing.
+                drawn: false,
                 typing: Rc::new(Cell::new(false)),
             };
             tab.apply_theme(theme);
@@ -809,6 +818,7 @@ impl WebTab {
                 let _ = self.controller.SetBounds(bounds);
             }
             self.shown = Some(bounds);
+            self.drawn = true;
         }
     }
 
@@ -939,6 +949,7 @@ impl WebTab {
         }
         self.shown = Some(parked);
         self.parked = Some(now);
+        self.drawn = false;
     }
 
     /// How long the view is parked, or `None` when it is not.
@@ -1052,6 +1063,24 @@ impl WebTab {
             let _ = self.webview.CanGoForward(&mut forward);
         }
         (back.as_bool(), forward.as_bool())
+    }
+
+    /// Sends `Event::Drawn` when the page has drawn its next frame: two
+    /// animation frames, and the first runs only when the view is on
+    /// screen again. WebView2 has no event of its own for it.
+    pub fn after_frame(&self, id: u64) {
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+            push(Event::Drawn(id));
+            Ok(())
+        }));
+        let params = r#"{"expression":"new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))","awaitPromise":true}"#;
+        unsafe {
+            let _ = self.webview.CallDevToolsProtocolMethod(
+                &HSTRING::from("Runtime.evaluate"),
+                &HSTRING::from(params),
+                &handler,
+            );
+        }
     }
 
     /// Asks for the tab's history (WebView2 has no API of its own for it:

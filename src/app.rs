@@ -42,6 +42,7 @@ mod fullscreen_ui;
 mod groups_ui;
 mod hovercard_ui;
 mod lock_ui;
+mod look_ui;
 mod memory_ui;
 mod nav_ui;
 mod notify_ui;
@@ -1292,6 +1293,7 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        self.drop_look();
         self.tidy_pairs();
         self.lay_out();
         self.show_active();
@@ -1767,7 +1769,9 @@ impl App {
             if unfolds || self.layout.zoom.map(|z| z.percent) != self.zoom_shown() {
                 self.relayout_soft();
             }
+            self.show_look(id);
             self.show_active();
+            self.look_wait(id);
             self.warm_up_if_asleep();
             self.session_dirty = true;
             self.invalidate();
@@ -1829,6 +1833,7 @@ impl App {
     }
 
     fn close_tab(&mut self, id: u64) {
+        self.drop_look();
         self.close_tabs(&[id]);
     }
 
@@ -2280,6 +2285,7 @@ impl App {
                 }
             }
             Event::NavHistory(id, back, json) => self.on_nav_history(id, back, &json),
+            Event::Drawn(id) => self.look_drawn(id),
             Event::FindChanged(id) => {
                 if self.mode == Some(Mode::Find) && self.tabs.active == Some(id) {
                     self.show_find_status();

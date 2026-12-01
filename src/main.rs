@@ -31,6 +31,7 @@ mod installer;
 mod journal;
 mod legacy;
 mod lock_screen;
+mod look;
 mod memory;
 mod menu;
 mod msg_param;

@@ -163,13 +163,21 @@ impl App {
     }
 
     /// Takes the picture of a tab's page as it is now, for its card.
+    /// The same picture, at full size, is the tab's last look on disk
+    /// (`look.rs`): one capture for both.
     pub(super) fn capture_thumb(&self, id: u64) {
-        if !self.settings.hover_preview {
+        let thumb = self.settings.hover_preview;
+        if !thumb {
             THUMBS.with(|t| t.borrow_mut().clear());
+        }
+        let Some(tab) = self.tabs.get(id) else { return };
+        let Live::Ready(web) = &tab.live else { return };
+        if web.suspended {
             return;
         }
-        let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) else { return };
-        if web.suspended {
+        let look = (!tab.private && crate::look::wanted(&tab.url))
+            .then(|| crate::look::path(&crate::storage::data_dir().join(crate::look::DIR), &tab.url));
+        if !thumb && look.is_none() {
             return;
         }
         let Ok(stream) = (unsafe { CreateStreamOnHGlobal(Default::default(), true) }) else { return };
@@ -181,6 +189,12 @@ impl App {
             // Decoding the whole page and encoding it again takes tens of
             // milliseconds: never on the UI thread, which may be drawing.
             let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
+                if let Some(file) = &look {
+                    crate::look::save(file, &full);
+                }
+                if !thumb {
+                    return;
+                }
                 let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
                 let jpeg = image::shrink_to_jpeg(&full, width, JPEG_QUALITY);
                 if com {

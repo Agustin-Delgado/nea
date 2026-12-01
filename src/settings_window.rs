@@ -1881,12 +1881,14 @@ fn commit_field(st: &mut State, id: i32) -> Outcome {
                 Some("The search engine must start with https:// and have {q} where the search text goes.")
             }
         }
-        ID_SUSPEND => match settings::parse_number(&text_of(st.suspend), 5..=86_400) {
+        // 0: a tab sleeps as soon as it is left. Returning to it stays at
+        // once: it keeps what it drew, or its picture (`look.rs`) covers.
+        ID_SUSPEND => match settings::parse_number(&text_of(st.suspend), 0..=86_400) {
             Some(n) => {
                 s.suspend_after_secs = n;
                 None
             }
-            None => Some("Sleep: from 5 to 86400 seconds."),
+            None => Some("Sleep: from 0 to 86400 seconds."),
         },
         ID_DISCARD => match settings::parse_number(&text_of(st.discard), 0..=10_080) {
             Some(n) => {
