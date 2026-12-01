@@ -65,6 +65,17 @@ and Chrome are from 2026-11-27. The Brave runs and the blank tab are from
 that comes back from sleep shows again in approximately 170 ms, with no
 load.
 
+Nea 0.1.32 against 0.1.16 on the same day (2026-12-01, medians of 3 runs,
+one after the other). The real sites were heavier that day than on
+2026-11-27:
+
+| | Nea 0.1.16 | Nea 0.1.32 |
+|---|---:|---:|
+| 20 heavy sites, open | 1020 MB | 632 MB |
+| 20 heavy sites, 5 min with no input | 58 MB | 38 MB |
+| 20 light pages, open | 215 MB | 209 MB |
+| 20 light pages, 5 min with no input | 6.2 MB | 5.6 MB |
+
 1. `nea.exe` only. Nea uses the WebView2 runtime that Windows includes
    (1152 MB, shared with other apps).
 2. Edge blocks trackers, not ads.
