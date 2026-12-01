@@ -49,7 +49,9 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     System::{
         Memory::{
-            CreateMemoryResourceNotification, HeapOptimizeResources, HeapSetInformation, LowMemoryResourceNotification,
+            CreateMemoryResourceNotification, GetProcessWorkingSetSizeEx, HeapOptimizeResources, HeapSetInformation,
+            LowMemoryResourceNotification, QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
+            QUOTA_LIMITS_HARDWS_MIN_DISABLE, SetProcessWorkingSetSizeEx,
         },
         ProcessStatus::EmptyWorkingSet,
         Threading::{
@@ -66,6 +68,16 @@ pub const LOWER_AFTER: Duration = Duration::from_secs(20);
 /// A window minimized for this long hides its pages. A minimize that comes
 /// right back (a look at the desktop) costs nothing.
 pub const MINIMIZED_HIDE_AFTER: Duration = Duration::from_secs(3);
+/// A page that loads does not sleep until its load ends, or for this long
+/// at most: a page that never ends its load (a stream) sleeps too.
+pub const LOAD_BEFORE_SLEEP: Duration = Duration::from_secs(30);
+
+/// Whether a page waits for its load to end before it sleeps. `loading`:
+/// its navigation did not end; `for_time`: since the navigation started.
+pub fn loads_on(loading: bool, for_time: Duration) -> bool {
+    loading && for_time < LOAD_BEFORE_SLEEP
+}
+
 /// After a low memory signal, the next one is waited for this long later.
 /// The signal stays on while memory is low, and the sleep timer already
 /// looks at the load every few seconds.
@@ -83,10 +95,10 @@ pub fn idle_trim_due(quiet: Duration, since_trim: Option<Duration>) -> bool {
 }
 
 /// While nobody uses the window, the engine gives back its working set
-/// again after this time. Spaced out to five minutes so awake background
-/// tabs (notifications, active page) are not forced into continuous page-fault
-/// loops every minute.
-pub const REST_TRIM_EVERY: Duration = Duration::from_secs(300);
+/// again after this time. Nobody uses the window, so a page fault costs
+/// nobody a frame. At five minutes (0.1.29 to 0.1.31), 20 heavy tabs held
+/// 148 MB after five minutes at rest; at one minute, 19 MB.
+pub const REST_TRIM_EVERY: Duration = Duration::from_secs(60);
 
 /// How long nobody used the window. `idle`: no input in the session.
 /// `background`: a window of a different program is in front. A person who
@@ -400,6 +412,76 @@ pub fn trim_process(pid: u32) {
         };
         let _ = EmptyWorkingSet(process);
         let _ = windows::Win32::Foundation::CloseHandle(process);
+    }
+}
+
+/// The most memory a renderer that serves only suspended pages keeps. A
+/// trim alone does not hold: the workers and frames of other sites in a
+/// heavy page bring back 12 to 15 MB for each tab within a minute, so 20
+/// heavy tabs went from 44 MB to 270 MB between two trims. With this hard
+/// limit the system takes back each page the renderer does not use, at the
+/// time it does not use it.
+pub const FROZEN_LIMIT: usize = 4 << 20;
+const FROZEN_MINIMUM: usize = 256 << 10;
+
+/// The renderers with a limit, and a count of the times all limits were
+/// removed: a trim that started before a removal sets no limit.
+static LIMITED: std::sync::Mutex<(Vec<u32>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
+
+/// The count of `LIMITED` now. Read before the processes are listed.
+pub fn limit_epoch() -> u64 {
+    LIMITED.lock().map_or(0, |l| l.1)
+}
+
+/// Trims a renderer that serves only suspended pages and holds it at
+/// `FROZEN_LIMIT` until `unlimit_renderers`. Nothing when the limits were
+/// removed after `epoch`: a page in it may run again.
+pub fn limit_process(pid: u32, epoch: u64) {
+    let Ok(mut limited) = LIMITED.lock() else { return };
+    if limited.1 != epoch {
+        return;
+    }
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return;
+        };
+        let _ = EmptyWorkingSet(process);
+        let set = SetProcessWorkingSetSizeEx(
+            process,
+            FROZEN_MINIMUM,
+            FROZEN_LIMIT,
+            QUOTA_LIMITS_HARDWS_MAX_ENABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+        );
+        crate::diag::trace(|| format!("limit {pid}: {}", set.is_ok()));
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        if set.is_ok() && !limited.0.contains(&pid) {
+            limited.0.push(pid);
+        }
+    }
+}
+
+/// Removes every limit of `limit_process`. Called before a page is
+/// resumed or made: it can use a renderer with a limit, and a page that
+/// runs under one is slow.
+pub fn unlimit_renderers() {
+    let Ok(mut limited) = LIMITED.lock() else { return };
+    limited.1 += 1;
+    for pid in limited.0.drain(..) {
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+                continue;
+            };
+            let (mut minimum, mut maximum, mut flags) = (0usize, 0usize, 0u32);
+            if GetProcessWorkingSetSizeEx(process, &mut minimum, &mut maximum, &mut flags).as_bool() {
+                let _ = SetProcessWorkingSetSizeEx(
+                    process,
+                    minimum,
+                    maximum,
+                    QUOTA_LIMITS_HARDWS_MAX_DISABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+                );
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(process);
+        }
     }
 }
 

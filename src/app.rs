@@ -1356,6 +1356,11 @@ impl App {
             return;
         }
         tab.zoom = factor;
+        // Kept for the site, also after a restart; settings.json would keep
+        // the host of a private page.
+        if !tab.private && self.settings.set_zoom_for(&tab.url, factor) {
+            self.save_settings();
+        }
         if self.tabs.active == Some(id) {
             self.relayout_soft();
             self.motion.press(tabbar::HoverKey::Zoom);
@@ -2048,6 +2053,11 @@ impl App {
             if web.suspend_refused(now, crate::memory::SUSPEND_AGAIN_AFTER) {
                 continue;
             }
+            // A page suspended while it loads does not finish its load: it
+            // comes back white.
+            if !urgent && crate::memory::loads_on(tab.loading, now.duration_since(tab.loading_since)) {
+                continue;
+            }
             let idle = now.duration_since(tab.last_active);
             // Keep notification sites alive, but let the engine shed caches
             // once hidden so they use less background memory and CPU.
@@ -2248,13 +2258,25 @@ impl App {
                 self.after_tab_change(id);
             }
             Event::SourceChanged(id) => {
+                let mut site_zoom = None;
                 if let Some(tab) = self.tabs.get_mut(id)
                     && let Live::Ready(web) = &tab.live
                 {
                     let source = web.source();
                     if !source.is_empty() {
+                        // The view keeps its zoom from page to page: a page of
+                        // another site gets the zoom kept for that site.
+                        let zoom = (!tab.private).then(|| self.settings.zoom_for(&source));
                         tab.url = source;
+                        if let Some(zoom) = zoom.filter(|&z| z != tab.zoom) {
+                            web.set_zoom(zoom);
+                            site_zoom = Some(zoom);
+                        }
                     }
+                }
+                // The engine sends no `ZoomChanged` for a change that the app makes.
+                if let Some(zoom) = site_zoom {
+                    self.zoom_changed(id, zoom);
                 }
                 self.after_tab_change(id);
             }
@@ -2262,6 +2284,7 @@ impl App {
                 self.curtain.navigated(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.loading = true;
+                    tab.loading_since = Instant::now();
                 }
                 self.invalidate();
             }
@@ -2393,7 +2416,11 @@ impl App {
                 if !tab.private {
                     crate::favicon::watch(&web.webview, self.hwnd);
                 }
-                // A new view starts at 100 %: it gets the level of the view before it.
+                // A new view starts at 100 %: it gets the level of the view
+                // before it, or the one kept for its site.
+                if tab.zoom == 1.0 && !tab.private {
+                    tab.zoom = self.settings.zoom_for(&tab.url);
+                }
                 if tab.zoom != 1.0 {
                     web.set_zoom(tab.zoom);
                 }
@@ -3345,11 +3372,10 @@ impl App {
         if let (Mode::NewTab, Some(group)) = (mode, group) {
             self.open_tab_in_group(url, group);
         } else if mode == Mode::NewTab {
-            let at = self.tabs.after_active();
-            self.open_tab(url, at);
+            // A new tab goes last, as in Chrome; a link opens next to its page.
+            self.open_tab(url, None);
         } else if mode == Mode::NewPrivateTab {
-            let at = self.tabs.after_active();
-            self.open_private_tab(url, at);
+            self.open_private_tab(url, None);
         } else {
             self.navigate_active(url);
         }

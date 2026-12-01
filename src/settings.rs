@@ -91,6 +91,9 @@ pub struct Settings {
     /// Origins ("https://app.slack.com") and whether they may show
     /// notifications: true allowed, false blocked. A site not here asks.
     pub notifications: BTreeMap<String, bool>,
+    /// Hosts (`normalize_host`) and the zoom of their pages, when not 100 %.
+    /// Kept after a restart, as in Chrome.
+    pub site_zoom: BTreeMap<String, f64>,
 }
 
 impl Default for Settings {
@@ -120,6 +123,7 @@ impl Default for Settings {
             passwords_offer: true,
             passwords_never: BTreeSet::new(),
             notifications: BTreeMap::new(),
+            site_zoom: BTreeMap::new(),
         }
     }
 }
@@ -134,6 +138,7 @@ pub fn from_window(current: &Settings, edited: Settings) -> Settings {
         popups_allowed: current.popups_allowed.clone(),
         passwords_never: current.passwords_never.clone(),
         update_url: current.update_url.clone(),
+        site_zoom: current.site_zoom.clone(),
         // The window can only forget them all; the app adds each one.
         notifications: if edited.notifications.is_empty() { BTreeMap::new() } else { current.notifications.clone() },
         ..edited
@@ -170,6 +175,21 @@ pub fn parse_number(text: &str, range: std::ops::RangeInclusive<u64>) -> Option<
 /// The host a "keep awake" entry is stored as, the way tabs are compared
 /// against it: no scheme, no path, no "www.". "https://www.YouTube.com/x" -> "youtube.com".
 impl Settings {
+    /// The zoom of the pages of the site of `url` (1.0 when none is kept).
+    pub fn zoom_for(&self, url: &str) -> f64 {
+        normalize_host(url).and_then(|host| self.site_zoom.get(&host).copied()).unwrap_or(1.0)
+    }
+
+    /// Keeps `factor` for the site of `url`; 100 % keeps nothing. Tells
+    /// whether this changed the settings.
+    pub fn set_zoom_for(&mut self, url: &str, factor: f64) -> bool {
+        let Some(host) = normalize_host(url) else { return false };
+        if (factor - 1.0).abs() < 1e-6 {
+            return self.site_zoom.remove(&host).is_some();
+        }
+        self.site_zoom.insert(host, factor) != Some(factor)
+    }
+
     /// Settings written by an older Nea. The old default sleep time (60 s)
     /// becomes 0 one time; a time the person chose stays, and so does 60
     /// set again after this.

@@ -280,11 +280,19 @@ impl App {
                 _ => None,
             })
             .collect();
+        let frozen = self
+            .tabs
+            .all()
+            .filter_map(|tab| match &tab.live {
+                super::Live::Ready(web) if web.suspended => web.main_frame(),
+                _ => None,
+            })
+            .collect();
         let any = !suspended.is_empty();
         if let Some(env) = &self.env
             && (rest || any)
         {
-            crate::web::trim_suspended(env, suspended, rest);
+            crate::web::trim_suspended(env, suspended, frozen, rest);
         }
         any
     }

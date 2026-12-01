@@ -254,8 +254,17 @@ pub struct WebTab {
 /// its own thread. `rest`: nobody uses the window, so all the engine
 /// processes give back their working set: each renderer, also that of the
 /// page on screen, and the browser, GPU and utility processes.
-pub fn trim_suspended(env: &ICoreWebView2Environment, suspended: std::collections::HashSet<u32>, rest: bool) {
+/// `frozen`: the main frames of the pages that are suspended (not only
+/// lowered). The renderers that serve only those also get a limit
+/// (`memory::limit_process`).
+pub fn trim_suspended(
+    env: &ICoreWebView2Environment,
+    suspended: std::collections::HashSet<u32>,
+    frozen: std::collections::HashSet<u32>,
+    rest: bool,
+) {
     let Ok(env) = env.cast::<ICoreWebView2Environment13>() else { return };
+    let epoch = crate::memory::limit_epoch();
     let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, infos| {
         let Some(infos) = infos.filter(|_| result.is_ok()) else { return Ok(()) };
         let (renderers, others) = unsafe { engine_processes(&infos) };
@@ -265,13 +274,18 @@ pub fn trim_suspended(env: &ICoreWebView2Environment, suspended: std::collection
             crate::memory::renderers_to_trim(&renderers, &suspended)
         };
         crate::diag::trace(|| format!("engine trim: {} of {} renderers, rest {rest}", pids.len(), renderers.len()));
+        let frozen_pids = crate::memory::renderers_to_trim(&renderers, &frozen);
         if rest {
             pids.extend(others);
         }
-        if !pids.is_empty() {
+        pids.retain(|pid| !frozen_pids.contains(pid));
+        if !pids.is_empty() || !frozen_pids.is_empty() {
             let _ = std::thread::Builder::new().name("engine trim".into()).spawn(move || {
                 for pid in pids {
                     crate::memory::trim_process(pid);
+                }
+                for pid in frozen_pids {
+                    crate::memory::limit_process(pid, epoch);
                 }
             });
         }
@@ -379,6 +393,7 @@ pub fn create_environment(data_dir: &std::path::Path, extensions: bool) -> Resul
 pub fn create_controller(env: &ICoreWebView2Environment, parent: HWND, id: u64) -> Result<()> {
     crate::diag::trace(|| format!("controller requested tab={id}"));
     let handler = controller_handler(id);
+    crate::memory::unlimit_renderers();
     unsafe { env.CreateCoreWebView2Controller(parent, &handler) }
 }
 
@@ -755,6 +770,7 @@ impl WebTab {
 
     pub fn navigate(&self, url: &str) {
         crate::diag::trace(|| format!("navigate {url}"));
+        crate::memory::unlimit_renderers();
         unsafe {
             let _ = self.webview.Navigate(&HSTRING::from(url));
         }
@@ -788,6 +804,7 @@ impl WebTab {
             if was_suspended {
                 let _doing = crate::diag::doing(&"view:resume", 0);
                 if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    crate::memory::unlimit_renderers();
                     let _ = w3.Resume();
                 }
                 self.suspended = false;
@@ -836,6 +853,7 @@ impl WebTab {
             self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
             if self.suspended || self.is_engine_suspended() {
                 if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    crate::memory::unlimit_renderers();
                     let _ = w3.Resume();
                 }
                 self.suspended = false;
@@ -865,6 +883,7 @@ impl WebTab {
             self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
             if self.suspended || self.is_engine_suspended() {
                 if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    crate::memory::unlimit_renderers();
                     let _ = w3.Resume();
                 }
                 self.suspended = false;
@@ -978,6 +997,7 @@ impl WebTab {
                         // Shown or pre-resumed while TrySuspend was in flight:
                         // undo the late suspend immediately.
                         crate::diag::trace(|| "late suspend raced with wake; resuming".to_string());
+                        crate::memory::unlimit_renderers();
                         let _ = view.Resume();
                     }
                     Ok(())

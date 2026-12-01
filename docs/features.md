@@ -56,13 +56,19 @@ The gear opens Settings and is always visible:
 
 When the pointer is on the gear, the tooltip "Settings (Ctrl+,)" appears.
 
-**Zoom.** Ctrl+wheel, Ctrl+= and Ctrl+- zoom the page. Each tab has its
-own zoom level. When the level of the active tab is not 100%, a small chip
+**Zoom.** Ctrl+wheel, Ctrl+= and Ctrl+- zoom the page. Nea keeps the
+level for each site, as Chrome does: every page of that site opens at that
+level, also after a restart. A private tab keeps its level only while it
+is open. When the level of the active tab is not 100%, a small chip
 shows the level, for example "125%". The chip is at the left of the
 extensions button, on the row of the gear. It flashes at each change of the
 level. Click the chip, or push Ctrl+0, to set the level back to 100%. At
 100%, the chip is not shown. A tab that sleeps keeps its level for the next
 view.
+
+**New tab position.** A new tab (Ctrl+T, the + button) opens at the end of
+the strip, as in Chrome. A link that opens in a new tab and a duplicate
+open next to the tab they come from.
 
 Each tab shows the icon of its site. A tab without an icon, or a private tab,
 shows the initial of the site. When the pointer stops on a tab, a card

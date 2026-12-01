@@ -21,6 +21,8 @@ pub struct Tab<W> {
     /// An InPrivate view: never saved, never reopened, never pinned.
     pub private: bool,
     pub loading: bool,
+    /// When its last navigation started.
+    pub loading_since: Instant,
     pub live: Live<W>,
     pub last_active: Instant,
     /// Opened by a script: never recorded in history, session or
@@ -165,6 +167,7 @@ impl<W> TabList<W> {
                 pinned,
                 private: false,
                 loading: false,
+                loading_since: Instant::now(),
                 live: Live::Asleep,
                 last_active: Instant::now(),
                 test: false,

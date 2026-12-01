@@ -60,6 +60,18 @@ brings memory back, for minutes with a heavy page. Thus the trims come
 again: 2, 20, 25, 30, 35, 45 and 80 s after the last suspend, and then
 each 30 s while a suspended page exists.
 
+A trim alone did not hold. Between two trims, the workers and frames of
+other sites in a heavy page brought back 12 to 15 MB for each tab: 20
+heavy tabs after 5 min with no input were at 44 to 270 MB, by when the
+sample came. Since 0.1.32 the trim also sets a hard limit on the working
+set of such a renderer (`memory::FROZEN_LIMIT`, 4 MB,
+`SetProcessWorkingSetSizeEx`). The system then takes back each page that
+the renderer does not use at that time. Only a renderer whose pages are
+all suspended gets the limit: a lowered page (a site that notifies) runs,
+and a limit makes it slow. Before a view resumes, is made, or goes to an
+address, Nea removes all the limits, because the page can use one of
+those renderers. The next trim sets them again.
+
 The engine can refuse a suspend. Then the view stays awake for Nea, and
 Nea tries again after 30 s.
 
