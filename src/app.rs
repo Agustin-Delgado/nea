@@ -2153,7 +2153,12 @@ impl App {
                                 }
                             }
                         }
-                        crate::memory::Step::Lower => web.lower(),
+                        crate::memory::Step::Lower => {
+                            web.lower();
+                            // A lowered page runs on, but its renderer is
+                            // trimmed with the suspended ones.
+                            suspended = true;
+                        }
                         crate::memory::Step::Keep | crate::memory::Step::Discard => {}
                     }
                 }

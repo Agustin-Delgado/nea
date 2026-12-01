@@ -260,13 +260,23 @@ impl App {
 
     /// `rest`: all the engine processes, also the renderer of the page on
     /// screen.
-    /// Tells whether there are suspended pages.
+    /// Tells whether there are pages to trim.
+    ///
+    /// A lowered page (out of sight, not suspended: a site that notifies, or
+    /// one waiting for its suspend) is trimmed too. It runs on, and gets back
+    /// only the memory it touches: a page that waits for messages touches
+    /// little. Not while it plays sound.
     fn trim_engine(&self, rest: bool) -> bool {
+        let shown = self.visible_tabs();
         let suspended: std::collections::HashSet<u32> = self
             .tabs
             .all()
             .filter_map(|tab| match &tab.live {
-                super::Live::Ready(web) if web.suspended => web.main_frame(),
+                super::Live::Ready(web)
+                    if web.suspended || (web.lowered && !shown.contains(&tab.id) && !web.is_playing_audio()) =>
+                {
+                    web.main_frame()
+                }
                 _ => None,
             })
             .collect();
