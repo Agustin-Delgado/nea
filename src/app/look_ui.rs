@@ -28,8 +28,11 @@ const AFTER_DRAWN_MS: u32 = 50;
 const TIMER_LOOK_SAVE: usize = 0x57;
 /// A page that came on screen gets its picture this much later.
 const SAVE_AFTER_MS: u32 = 1500;
+const SAVE_AGAIN_MS: u32 = 4000;
 
 thread_local! {
+    /// The second picture of this time on screen is asked for.
+    static SAVED_AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static PICTURE: RefCell<Option<image::Pixels>> = const { RefCell::new(None) };
     /// The tab whose picture is up.
@@ -70,9 +73,16 @@ unsafe extern "system" fn on_save_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     }
     super::with_app(|app| {
         for tab in app.visible_tabs() {
-            app.capture_thumb(tab);
+            app.capture_thumb(tab, true);
         }
     });
+    // A page that woke may not have drawn yet at the first one (its empty
+    // picture is not kept): one more, later.
+    if !SAVED_AGAIN.with(|s| s.replace(true)) {
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_LOOK_SAVE, SAVE_AGAIN_MS, Some(on_save_timer));
+        }
+    }
 }
 
 fn window(owner: HWND) -> Option<HWND> {
@@ -174,6 +184,7 @@ impl App {
     /// is left is often lost: the view is hidden before the engine
     /// finishes it.
     pub(super) fn look_wait(&self, id: u64) {
+        SAVED_AGAIN.with(|s| s.set(false));
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK_SAVE, SAVE_AFTER_MS, Some(on_save_timer));
         }

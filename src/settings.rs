@@ -35,8 +35,11 @@ pub struct Settings {
     pub field_position: FieldPosition,
     /// `{q}` is replaced by the encoded query.
     pub search_url: String,
-    /// Seconds a background tab stays live before it is suspended.
+    /// Seconds a background tab stays live before it is suspended. 0: at
+    /// once, when it is left (the default since 0.1.30).
     pub suspend_after_secs: u64,
+    /// The old default (60 s) was changed to 0 once (`migrate`).
+    pub sleep_at_once_set: bool,
     /// Minutes a background tab stays out of sight before its view is
     /// destroyed. 0: never. A suspended tab uses almost no memory of the
     /// computer and comes back as it was, so the default is 0: a tab is
@@ -96,7 +99,8 @@ impl Default for Settings {
             theme: Theme::System,
             field_position: FieldPosition::Top,
             search_url: "https://duckduckgo.com/?q={q}".to_string(),
-            suspend_after_secs: 60,
+            suspend_after_secs: 0,
+            sleep_at_once_set: false,
             discard_after_mins: 0,
             live_tabs_limit: 0,
             memory_pressure_percent: 85,
@@ -165,6 +169,20 @@ pub fn parse_number(text: &str, range: std::ops::RangeInclusive<u64>) -> Option<
 
 /// The host a "keep awake" entry is stored as, the way tabs are compared
 /// against it: no scheme, no path, no "www.". "https://www.YouTube.com/x" -> "youtube.com".
+impl Settings {
+    /// Settings written by an older Nea. The old default sleep time (60 s)
+    /// becomes 0 one time; a time the person chose stays, and so does 60
+    /// set again after this.
+    pub fn migrate(&mut self) {
+        if !self.sleep_at_once_set {
+            if self.suspend_after_secs == 60 {
+                self.suspend_after_secs = 0;
+            }
+            self.sleep_at_once_set = true;
+        }
+    }
+}
+
 pub fn normalize_host(text: &str) -> Option<String> {
     let text = text.trim().to_lowercase();
     let host = crate::omnibox::display_host(&text);

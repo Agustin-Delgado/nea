@@ -15,6 +15,8 @@ use std::{
 pub const DIR: &str = "looks";
 /// How many pictures stay on disk: the newest ones.
 pub const KEEP: usize = 200;
+/// A smaller picture is an empty one and is not kept.
+pub const MIN_BYTES: usize = 4096;
 /// How long the picture stays under the page that wakes. The page draws
 /// over it in 50-400 ms (measured); after this it is only memory.
 pub const HOLD: Duration = Duration::from_millis(2500);
@@ -44,6 +46,11 @@ pub fn path(dir: &Path, url: &str) -> PathBuf {
 /// removes the oldest pictures past `KEEP`.
 pub fn save(file: &Path, jpeg: &[u8]) {
     static PRUNED: std::sync::Once = std::sync::Once::new();
+    // An empty picture (a view hidden or parked before the engine finished
+    // it) is about 1 KB; the plainest page measured was 13 KB.
+    if jpeg.len() < MIN_BYTES {
+        return;
+    }
     let Some(dir) = file.parent() else { return };
     if fs::create_dir_all(dir).is_err() {
         return;

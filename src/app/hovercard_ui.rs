@@ -164,8 +164,10 @@ impl App {
 
     /// Takes the picture of a tab's page as it is now, for its card.
     /// The same picture, at full size, is the tab's last look on disk
-    /// (`look.rs`): one capture for both.
-    pub(super) fn capture_thumb(&self, id: u64) {
+    /// (`look.rs`): one capture for both, when `look`. Not for a tab being
+    /// left: the engine finishes that capture after the view is hidden or
+    /// parked, and it came back empty (1 KB) over the good picture.
+    pub(super) fn capture_thumb(&self, id: u64, look: bool) {
         let thumb = self.settings.hover_preview;
         if !thumb {
             THUMBS.with(|t| t.borrow_mut().clear());
@@ -175,7 +177,7 @@ impl App {
         if web.suspended {
             return;
         }
-        let look = (!tab.private && crate::look::wanted(&tab.url))
+        let look = (look && !tab.private && crate::look::wanted(&tab.url))
             .then(|| crate::look::path(&crate::storage::data_dir().join(crate::look::DIR), &tab.url));
         if !thumb && look.is_none() {
             return;

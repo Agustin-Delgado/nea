@@ -318,6 +318,14 @@ impl App {
         if !matches!(self.hover, Some(crate::tabbar::Hit::Tab(h)) if h == id) {
             return;
         }
+        // The pointer rests on another tab: a click may follow. The page on
+        // screen gets its picture now, as it looks; the one taken when the
+        // tab is left is often lost (`look_ui`).
+        for shown in self.visible_tabs() {
+            if shown != id {
+                self.capture_thumb(shown, true);
+            }
+        }
         let bounds = self.layout.content.win();
         if let Some(tab) = self.tabs.get_mut(id)
             && let super::Live::Ready(web) = &mut tab.live

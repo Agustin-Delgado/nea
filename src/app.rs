@@ -92,6 +92,9 @@ const DISCARDS_PER_TICK: usize = 1;
 /// A lower or a suspend is a shorter call: a few in a tick without a discard.
 const STAGES_PER_TICK: usize = 4;
 const SLEEP_AGAIN_MS: u32 = 250;
+/// With sleep at once, the pass after a switch: once the new page is on
+/// screen and the switch's own work is done.
+const SLEEP_AFTER_SWITCH_MS: u32 = 400;
 /// A discard waits until no key or click came for this long.
 const QUIET_BEFORE_DISCARD: Duration = Duration::from_secs(1);
 const TIMER_SAVE: usize = 2;
@@ -406,7 +409,8 @@ pub fn run() -> windows::core::Result<()> {
     gfx::warm_up();
     storage::watch_session_end();
     let data = storage::data_dir();
-    let settings: Settings = storage::read_json(&data.join("settings.json"));
+    let mut settings: Settings = storage::read_json(&data.join("settings.json"));
+    settings.migrate();
     let session: Session = storage::read_json(&data.join("session.json"));
     let loading = Instant::now();
     let history = History::from_entries(storage::read_json::<Vec<Entry>>(&data.join("history.json")));
@@ -1756,7 +1760,7 @@ impl App {
             return;
         }
         if let Some(leaving) = self.tabs.active {
-            self.capture_thumb(leaving);
+            self.capture_thumb(leaving, false);
             if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
                 web.read_scroll(leaving);
             }
@@ -1779,6 +1783,13 @@ impl App {
             // (90-170 ms measured for a page that just woke): it follows once
             // the live card has slid over.
             self.focus_when_settled(id);
+            // Sleep at once: the tab just left goes to sleep now, not at the
+            // next tick (up to 15 s later).
+            if self.settings.suspend_after_secs == 0 {
+                unsafe {
+                    SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AFTER_SWITCH_MS, None);
+                }
+            }
         }
     }
 
@@ -1998,6 +2009,9 @@ impl App {
         let urgent = pressure == crate::memory::Pressure::High;
         let now = Instant::now();
         let policy = crate::memory::Policy::new(self.settings.suspend_after_secs, self.settings.discard_after_mins);
+        // Sleep at once (0 s): a tab left gives back all it holds, also its
+        // drawing in the GPU process. Its picture covers the return.
+        let at_once = policy.suspend_after.is_zero();
         let minimized = self.memory.minimized();
         let mut to_discard = Vec::new();
         let mut stages = Vec::new();
@@ -2057,7 +2071,9 @@ impl App {
             // budget) still park to release GPU surfaces.
             let park = !low
                 && !shown
-                && (idle >= crate::memory::LONG_OUT_OF_SIGHT || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
+                && (at_once
+                    || idle >= crate::memory::LONG_OUT_OF_SIGHT
+                    || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
             match step {
                 crate::memory::Step::Discard => to_discard.push((tab.last_active, tab.id, Some(facts))),
                 crate::memory::Step::Keep => {}
@@ -2082,7 +2098,8 @@ impl App {
             stages.retain(|(_, stage, ..)| *stage != id);
             let since = awake_views.iter().find(|(_, view)| *view == id).map_or(now, |(since, _)| *since);
             let park = !low
-                && (now.duration_since(since) >= crate::memory::LONG_OUT_OF_SIGHT
+                && (at_once
+                    || now.duration_since(since) >= crate::memory::LONG_OUT_OF_SIGHT
                     || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
             suspended_count += 1;
             stages.push((since, id, crate::memory::Step::Suspend, park));
@@ -2266,7 +2283,7 @@ impl App {
                     }
                 }
                 if ok && self.visible_tabs().contains(&id) {
-                    self.capture_thumb(id);
+                    self.capture_thumb(id, true);
                 }
                 if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live)
                     && let Some((x, y)) = self.scrolls.arrived(id, &web.source(), ok)

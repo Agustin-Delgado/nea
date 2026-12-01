@@ -188,7 +188,7 @@ impl App {
             // A page held off screen keeps the picture it had.
             if matches!(self.tabs.get(leaving).map(|t| &t.live), Some(crate::tabs::Live::Ready(web)) if web.is_shown())
             {
-                self.capture_thumb(leaving);
+                self.capture_thumb(leaving, false);
             }
             if let Some(crate::tabs::Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
                 web.read_scroll(leaving);
