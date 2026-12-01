@@ -45,8 +45,11 @@ service worker and shows the report on the page.
 | `storage.local`, `storage.sync` | Works |
 | `runtime` (messages content ↔ SW, popup ↔ SW) | Works |
 | `tabs.query` | Works |
-| `tabs.create` | Opens the tab. Nea receives it as `NewWindowRequested` and opens it as a Nea tab. The promise returns `undefined`. |
-| `windows.getAll` | Works |
+| `tabs.create`, `windows.create` | Open the tab. Nea receives it as `NewWindowRequested` and opens it as a Nea tab. In the engine, the promise returns `undefined`. For a store extension, Nea gives back the new tab (see "Windows, tabs and tab groups"). |
+| `windows.getAll` | Works. In the engine, each tab is a window of its own, of type `popup`. |
+| `windows.getLastFocused({windowTypes: ['normal']})`, `tabs.group`, `tabGroups.get`, `tabGroups.update` | Fail in the engine ("No last-focused window", "Tabs can only be moved to and from normal windows"). For a store extension, Nea supplies them. |
+| `tabs.captureVisibleTab` | Never ends in the engine. For a store extension, Nea takes the picture with the debugger. |
+| `debugger` (`attach`, `Runtime.evaluate`, `Input.dispatchMouseEvent`, `Input.insertText`, `Page.captureScreenshot`) | Works on a tab that is on screen. A tab out of sight draws nothing, and a sleeping tab does not answer: see "Windows, tabs and tab groups". |
 | `bookmarks`, `history`, `downloads` | They respond with the data of **the engine**, not of Nea. Nea keeps its own bookmarks, history and downloads. Thus the extension sees empty or different lists. |
 | `sidePanel.getOptions` | Responds, but there is no side panel to show it |
 | `sidePanel.open` | Fails: it needs a user gesture and there is no panel |
@@ -57,6 +60,52 @@ service worker and shows the report on the page.
 | `action.setBadgeText`, `action.openPopup` | They exist, but there is no toolbar. The badge is not visible and the popup does not open. |
 | `contextMenus`, `alarms`, `scripting.executeScript`, `notifications`, `cookies`, `webRequest`, `declarativeNetRequest`, `i18n`, `permissions`, `offscreen` | Work |
 | Go to `chrome-extension://<id>/popup.html` or `options.html` from Nea | Works |
+
+## Windows, tabs and tab groups
+
+The engine (WebView2) gives every tab a window of its own, of type `popup`,
+and keeps no tab groups. An extension made for Chrome thus finds no normal
+window and cannot group a tab. Claude in Chrome stopped with "Failed to create
+fallback window for session group".
+
+For each store extension, Nea loads a script before the code of the extension
+(`src/extension_shim.js`, put in place by `src/extension_shim.rs`, at install
+and at each start). The extension sees this:
+
+- One normal window, with all the tabs in it, in the order of the engine.
+- `tabs.create` and `windows.create` give back the new tab, after Nea gives it
+  its view. A change made before that is lost, thus the script waits.
+- Tab groups: `tabs.group`, `tabs.ungroup`, `tabGroups.get`, `query`,
+  `update`, and their events. The script keeps them in `storage.session`.
+  Nea does not show them in its tab strip.
+- `active` is the tab whose page is on screen. Nea parks a sleeping view 1 px
+  high, where the page still says that it is visible. Thus the script also
+  reads the height of the page.
+- `tabs.captureVisibleTab` uses `Page.captureScreenshot` of the debugger.
+- `sidePanel.open` opens the panel page in a tab.
+
+A tab out of sight draws nothing, and Nea puts it to sleep 0.4 s after it is
+left. Thus, before a `debugger` command and before `tabs.update({active:
+true})`, the script asks Nea to show the tab. It asks through a page of the
+extension's tabs (`chrome.webview.postMessage`, in the main world of the page,
+where the page can see the message). Each message carries an HMAC of its
+content with a key of this run of Nea. The key is in the script, which pages
+cannot read. A page can thus not make a message or change one. Nea also
+refuses a message older than 3 s: a sleeping page runs its queued scripts
+when it wakes.
+
+The result: when Claude acts on a tab, Nea shows that tab, as Chrome does with
+"put in front". If the person goes to another tab, the next action of Claude
+shows the tab again.
+
+A click on the toolbar button goes to the code of the extension. WebView2 has
+no way to send it. Thus, for an extension with a button and no popup, the
+menu of the extension has "Open". Nea opens `nea-action.html` of the extension
+out of sight. That page sends the click with the address of the tab on screen
+and closes. For Claude, this opens its panel in a tab.
+
+Unpacked extensions are loaded as they are: the folder of a developer does not
+change.
 
 ## Limitations and solutions
 
@@ -209,7 +258,7 @@ On runtime 157.0.4341.60, with a new data folder:
 | Extension | Result |
 |---|---|
 | JSON Formatter (`bcjindcccaagfpapjjmafapmmgkkhgoa`) | Installs from "Add to Chrome" after the question of Nea. Loads after the restart and formats JSON pages. "Remove from Chrome" on the store page removes it from Nea and from the engine. |
-| Claude (`fcoeoabgfenejglbffodgkkbkcdhlgfn`) | Without a sign-in, the store page says "This item is not available" and the update service answers 404. Nea shows the reason. Not tested with a signed-in account. Its side panel cannot show in WebView2: Nea opens the side panel page in a tab. |
+| Claude (`fcoeoabgfenejglbffodgkkbkcdhlgfn`) | Without a sign-in, the store page says "This item is not available" and the update service answers 404. Nea shows the reason. With the windows, tabs and tab groups of Nea (0.1.31), Claude Code can create its tab group, navigate, read the page, click and type. Its side panel cannot show in WebView2: "Open" in its menu opens the panel page in a tab. |
 
 ## For developers
 

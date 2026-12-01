@@ -357,6 +357,7 @@ pub fn stage_store_package(id: &str, file: &[u8], into: &Path) -> Result<Staged,
         let manifest_path = staging.join("manifest.json");
         let manifest = read_text(&manifest_path).ok_or("the package has no manifest.json")?;
         fs::write(&manifest_path, with_key(&manifest, &verified.public_key)?).map_err(|e| e.to_string())?;
+        crate::extension_shim::apply(&staging)?;
         Ok::<_, String>((read_manifest(&staging)?, permission_warnings(&manifest)))
     })();
     let (info, warnings) = match result {
@@ -428,6 +429,27 @@ pub fn sweep(registry: &Registry) {
             let _ = fs::remove_dir_all(&path);
         }
     }
+}
+
+/// Brings the shim (extension_shim) of every store install up to date:
+/// installs from before it get it, and a new Nea brings its new shim.
+pub fn apply_shims(registry: &Registry) {
+    for extension in registry.extensions.iter().filter(|e| !e.unpacked()) {
+        if let Err(error) = crate::extension_shim::apply(Path::new(&extension.path)) {
+            crate::diag::trace(|| format!("extension shim {}: {error}", extension.name));
+        }
+    }
+}
+
+/// Whether the extension has a toolbar button (ction) with no pop-up:
+/// a click on it goes to the extension's own code.
+pub fn button_without_popup(extension: &Extension) -> bool {
+    let folder = Path::new(&extension.path);
+    extension.popup.is_none()
+        && folder.join(crate::extension_shim::ACTION_PAGE).exists()
+        && read_text(&folder.join("manifest.json"))
+            .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+            .is_some_and(|m| m.get("action").is_some() || m.get("browser_action").is_some())
 }
 
 /// Deletes the files of a removed extension, only if the app put them there.

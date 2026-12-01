@@ -2309,6 +2309,11 @@ impl App {
                 }
             }
             Event::WebMessage(id, source, json) => {
+                let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                if let Some(message) = crate::extension_shim::parse(&json, crate::extension_shim::token(), now) {
+                    self.on_shim_message(id, message);
+                    return;
+                }
                 if let Some(request) = crate::webstore::store_request(&source, &json) {
                     self.store_page_request(id, request);
                     return;

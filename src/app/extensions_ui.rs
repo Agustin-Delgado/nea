@@ -56,6 +56,7 @@ const ITEM_ENABLED: usize = 3;
 const ITEM_PINNED: usize = 4;
 const ITEM_RELOAD: usize = 5;
 const ITEM_REMOVE: usize = 6;
+const ITEM_BUTTON: usize = 7;
 const MENU_INSTALL_HERE: usize = 900;
 const MENU_LOAD_UNPACKED: usize = 901;
 const MENU_SETTINGS: usize = 902;
@@ -85,6 +86,10 @@ pub(super) struct Extensions {
     /// them off the page while it unloads, and they go back once it is in.
     restore: Vec<(String, Vec<(u64, String)>)>,
     synced: bool,
+    /// Out-of-sight tabs that send a click on an extension's button.
+    button_tabs: Vec<u64>,
+    /// The engine's tab id of each tab, as the extensions know them.
+    engine_tabs: std::collections::HashMap<i64, u64>,
     /// The last thing that happened, shown first in the menu.
     notice: Option<String>,
 }
@@ -93,6 +98,7 @@ impl Extensions {
     pub(super) fn load() -> Self {
         let registry = Registry::load();
         extensions::sweep(&registry);
+        extensions::apply_shims(&registry);
         Self { registry, ..Default::default() }
     }
 }
@@ -693,6 +699,52 @@ impl App {
         self.extension_notice(format!("Removed: {name}"));
     }
 
+    /// A click on the button of an extension with no pop-up: its own code
+    /// answers it (Claude opens its panel). The engine has no way to send
+    /// the click, so a page of the extension sends it (extension_shim),
+    /// out of sight, with the address of the tab on screen.
+    fn click_extension_button(&mut self, index: usize) {
+        let Some(extension) = self.extensions.registry.extensions.get(index) else { return };
+        let shown = self.tabs.active_tab().map(|t| t.url.clone()).unwrap_or_default();
+        let Some(page) = extension.page_url(crate::extension_shim::ACTION_PAGE) else { return };
+        let url = format!("{page}?url={}", crate::omnibox::encode_query(&shown));
+        let at = self.tabs.after_active();
+        let id = self.tabs.insert(&url, "", false, at);
+        self.tabs.mark_test(id);
+        self.extensions.button_tabs.push(id);
+        self.wake(id);
+        self.relayout_soft();
+    }
+
+    /// A message of the extension shim, sent through the page of tab id.
+    pub(super) fn on_shim_message(&mut self, id: u64, message: crate::extension_shim::Message) {
+        use crate::extension_shim::Message;
+        match message {
+            Message::Tab(engine) => {
+                crate::diag::trace(|| format!("extension tab {engine} is {id}"));
+                self.extensions.engine_tabs.retain(|_, tab| *tab != id);
+                self.extensions.engine_tabs.insert(engine, id);
+            }
+            Message::Show(engine) => {
+                self.extensions.engine_tabs.retain(|_, tab| self.tabs.get(*tab).is_some());
+                crate::diag::trace(|| format!("extension asks to show {engine} (from {id})"));
+                let Some(&tab) = self.extensions.engine_tabs.get(&engine) else { return };
+                if self.locked() || self.tabs.active == Some(tab) {
+                    return;
+                }
+                crate::diag::trace(|| format!("extension shows tab {tab}"));
+                self.select(tab);
+            }
+        }
+    }
+
+    /// The page that sent a button click closes itself: true for it.
+    pub(super) fn take_button_tab(&mut self, id: u64) -> bool {
+        let found = self.extensions.button_tabs.contains(&id);
+        self.extensions.button_tabs.retain(|t| *t != id);
+        found
+    }
+
     /// Opens one of the extension's pages in a tab next to the active one.
     fn open_extension_page(&mut self, index: usize, page: Option<String>) {
         let Some(extension) = self.extensions.registry.extensions.get(index) else { return };
@@ -741,6 +793,10 @@ impl App {
             let mut sub = Menu::new();
             let base = MENU_BASE + i * MENU_STRIDE;
             let usable = engine_on && extension.enabled && extension.engine_id.is_some();
+            let button = extensions::button_without_popup(extension);
+            if button {
+                sub.item(base + ITEM_BUTTON, "Open").enabled(usable);
+            }
             let pages = [
                 (ITEM_POPUP, &extension.popup, "Open pop-up (in a tab)"),
                 (ITEM_OPTIONS, &extension.options, "Options"),
@@ -751,7 +807,7 @@ impl App {
                     sub.item(base + item, label).enabled(usable);
                 }
             }
-            if pages.iter().any(|(_, p, _)| p.is_some()) {
+            if button || pages.iter().any(|(_, p, _)| p.is_some()) {
                 sub.separator();
             }
             sub.check(base + ITEM_ENABLED, "Enabled", extension.enabled);
@@ -810,6 +866,7 @@ impl App {
                 let (index, item) = ((id - MENU_BASE) / MENU_STRIDE, (id - MENU_BASE) % MENU_STRIDE);
                 let Some(extension) = self.extensions.registry.extensions.get(index) else { return };
                 match item {
+                    ITEM_BUTTON => self.click_extension_button(index),
                     ITEM_POPUP => self.open_extension_page(index, extension.popup.clone()),
                     ITEM_OPTIONS => self.open_extension_page(index, extension.options.clone()),
                     ITEM_SIDE_PANEL => self.open_extension_page(index, extension.side_panel.clone()),

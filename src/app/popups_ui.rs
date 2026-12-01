@@ -167,6 +167,10 @@ impl App {
     /// opened closes (a sign-in pop-up when it is done), and the page that
     /// opened it comes back to the front.
     pub(super) fn page_closed_itself(&mut self, id: u64) {
+        if self.take_button_tab(id) {
+            self.close_tab(id);
+            return;
+        }
         if !self.popups.openings.may_close(id) {
             return;
         }

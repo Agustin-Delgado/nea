@@ -16,6 +16,7 @@ mod diag;
 mod download_watch;
 mod downloads;
 mod extension_host;
+mod extension_shim;
 mod extensions;
 mod fade;
 mod favicon;
