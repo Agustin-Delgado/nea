@@ -11,8 +11,8 @@ A tab that is not on screen goes through these stages:
 
 | Stage | When | What the engine does | Cost to come back |
 |---|---|---|---|
-| Lowered | 20 s after the tab left the screen | Memory target level "low": it drops caches and decoded images. Scripts and timers continue. | A few milliseconds |
-| Suspended | After the "suspend" setting (60 s) | First the view is parked (see below). Then `TrySuspend`: scripts and timers stop, and the working set is trimmed | A resume |
+| Lowered | When a site that notifies leaves the screen. With a "suspend" setting above 0, also each other tab, 20 s after it left the screen | Memory target level "low": it drops caches and decoded images. Scripts and timers continue. | A few milliseconds |
+| Suspended | After the "suspend" setting: 0 s by default since 0.1.30, that is, when the tab is left (the sleep pass runs 0.4 s after a tab change) | First the view is parked (see below). Then `TrySuspend`: scripts and timers stop, and the working set is trimmed | A resume |
 | Discarded | Only when the system has almost no commit left, or after the "discard" setting (off by default) | The view and its renderer close. The address, the title and the scroll position stay. | The page loads again, at the same scroll position |
 
 By default, a tab is not discarded for its time out of sight: it stays
@@ -115,17 +115,27 @@ the same thing for their own windows.
 
 A test run does not do this, unless `NEA_BENCH_SIGHT` is set.
 
-### One view awake
+### Views awake before the suspend
 
-Only one view out of sight stays awake: the tab that you saw last. Nea
-suspends the others at once, before the "suspend" time. A view that is
-awake costs 30 to 40 MB in its renderer, and a suspended tab comes back in
-tens of milliseconds.
+With the default "suspend" setting (0 s), no view out of sight stays
+awake: each tab sleeps when it is left. A site that notifies is only
+lowered, because WebView2 has no push service and a suspended page sends
+no notification.
+
+With a "suspend" setting above 0, at most 3 views out of sight stay awake
+until that time (`memory::AWAKE_TABS`): the tabs seen most recently. Nea
+suspends the others at once. Of the suspended views, the 4 seen most
+recently keep their GPU surfaces for 5 min (`memory::KEEP_SURFACE_TABS`,
+`memory::LONG_OUT_OF_SIGHT`): they are not parked, so they come back
+without a new layout. A view that is awake costs 30 to 40 MB in its
+renderer, and a suspended tab comes back in tens of milliseconds.
 
 ### Commit, and the limit on live views
 
 A suspended view gives back its working set, but it keeps most of its
-commit (approximately 50 MB for each page in the test). Commit is space
+commit: approximately 50 MB for each page in the test, and approximately
+110 MB for each real page in daily use (6 discards gave back 650 MB on
+2 December). Commit is space
 that the system holds in the page file. It is not memory in use. Thus Nea
 discards a suspended tab only when the commit of the system is almost at
 its limit (see "Low memory").
@@ -281,6 +291,40 @@ pressure setting at 1% to hold Low): after 45 s at Low, all 9 tabs out of
 sight were suspended and none was discarded. Three `low_memory` signals
 discarded the tabs of 264, 193 and 88 MB, the largest each time. A second
 signal at once discarded nothing.
+
+## Constants
+
+The values of the policy. A unit test (`the_memory_doc_states_every_constant`)
+reads this table, and it fails when a public constant of `src/memory.rs`
+or a memory setting is not in the table, or has a different value here.
+Thus a change of a value changes this page in the same commit.
+
+| Name | Value | What it is |
+|---|---|---|
+| `LOWER_AFTER` | 20 s | Time out of sight before a tab is lowered (a "suspend" setting below it takes its place) |
+| `MINIMIZED_HIDE_AFTER` | 3 s | Time minimized before the views are hidden |
+| `LOAD_BEFORE_SLEEP` | 30 s | A page that loads sleeps after its load, or after this time |
+| `PRESSURE_RECHECK` | 30 s | Wait after a low memory signal of Windows before Nea waits for the next one |
+| `IDLE_TRIM_AFTER` | 120 s | Time with no use before the app and the engine give back memory |
+| `REST_TRIM_EVERY` | 60 s | The engine trim at rest comes again after this time |
+| `COMMIT_LOW_PERCENT` | 90 % | Commit of the system for `Pressure::Low` |
+| `COMMIT_HIGH_PERCENT` | 97 % | Commit of the system for `Pressure::High` |
+| `HIGH_PRESSURE_CONFIRM` | 10 s | `Pressure::High` from the commit must stay this long |
+| `PRESSURE_DISCARD_EVERY` | 2 s | Under `Pressure::High`, one discard at most this often |
+| `MEASURE_PAGES_EVERY` | 5 s | Under pressure, the commit of each page is measured this often |
+| `PARK_FOR` | 200 ms | Time parked before the suspend |
+| `LONG_OUT_OF_SIGHT` | 300 s | After this time out of sight, a view is parked and counts against half of `live_tabs_limit` |
+| `ENGINE_TRIM_AFTER` | 2 s | First trim of the suspended renderers after a suspend |
+| `ENGINE_TRIM_AGAIN` | 18, 5, 5, 5, 10, 35 s | Waits between the next trims |
+| `ENGINE_TRIM_EVERY` | 30 s | Then one trim each this time while a page is suspended |
+| `SUSPEND_AGAIN_AFTER` | 30 s | The engine refused a suspend: Nea asks again after this time |
+| `AWAKE_TABS` | 3 | Views out of sight that stay awake before the "suspend" time |
+| `KEEP_SURFACE_TABS` | 4 | Suspended views that keep their GPU surfaces |
+| `FROZEN_LIMIT` | 4 MB | Hard working set limit of a renderer with only suspended pages |
+| `suspend_after_secs` | 0 | Setting: seconds out of sight before the suspend |
+| `discard_after_mins` | 0 | Setting: minutes out of sight before a discard (0: never) |
+| `live_tabs_limit` | 0 | Setting: live views out of sight at most (0: no limit) |
+| `memory_pressure_percent` | 85 % | Setting: memory load for `Pressure::Low` |
 
 ## What Nea does not do, and why
 
