@@ -829,6 +829,14 @@ impl Layout {
         if self.settings.contains(x, y) {
             return Some(Hit::Settings);
         }
+        // Beside the gear, also where the gear is out of the strip (the top
+        // bar of side tabs).
+        if self.extensions.contains(x, y) {
+            return Some(Hit::Extensions);
+        }
+        if let Some(i) = self.extension_marks.iter().position(|r| r.contains(x, y)) {
+            return Some(Hit::PinnedExtension(i));
+        }
         if self.zoom.is_some_and(|z| z.rect.contains(x, y)) {
             return Some(Hit::Zoom);
         }
@@ -840,12 +848,6 @@ impl Layout {
         }
         if let Some(hit) = self.bookmarks.hit(x, y) {
             return Some(hit);
-        }
-        if self.extensions.contains(x, y) {
-            return Some(Hit::Extensions);
-        }
-        if let Some(i) = self.extension_marks.iter().position(|r| r.contains(x, y)) {
-            return Some(Hit::PinnedExtension(i));
         }
         if self.space_mark.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::SpaceMark);
