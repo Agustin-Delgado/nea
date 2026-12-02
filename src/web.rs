@@ -256,12 +256,14 @@ pub struct WebTab {
 /// page on screen, and the browser, GPU and utility processes.
 /// `frozen`: the main frames of the pages that are suspended (not only
 /// lowered). The renderers that serve only those also get a limit
-/// (`memory::limit_process`).
+/// (`memory::limit_process`). `others`: the processes that are not
+/// renderers (browser, GPU, utilities) are trimmed too.
 pub fn trim_suspended(
     env: &ICoreWebView2Environment,
     suspended: std::collections::HashSet<u32>,
     frozen: std::collections::HashSet<u32>,
     rest: bool,
+    others_too: bool,
 ) {
     let Ok(env) = env.cast::<ICoreWebView2Environment13>() else { return };
     let epoch = crate::memory::limit_epoch();
@@ -275,7 +277,7 @@ pub fn trim_suspended(
         };
         crate::diag::trace(|| format!("engine trim: {} of {} renderers, rest {rest}", pids.len(), renderers.len()));
         let frozen_pids = crate::memory::renderers_to_trim(&renderers, &frozen);
-        if rest {
+        if rest || others_too {
             pids.extend(others);
         }
         pids.retain(|pid| !frozen_pids.contains(pid));

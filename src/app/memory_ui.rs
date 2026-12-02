@@ -292,7 +292,14 @@ impl App {
         if let Some(env) = &self.env
             && (rest || any)
         {
-            crate::web::trim_suspended(env, suspended, frozen, rest);
+            // Most of what the GPU and browser processes hold is not used
+            // again soon: 20 heavy tabs, GPU process 163 MB -> 9 MB, back
+            // to 20 MB in a minute with an animation on screen, and a page
+            // that scrolled at once after the trim lost no frame. Not while
+            // a page plays sound (a video can drop a frame).
+            let sound =
+                self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
+            crate::web::trim_suspended(env, suspended, frozen, rest, !sound);
         }
         any
     }

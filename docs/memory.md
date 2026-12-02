@@ -224,6 +224,32 @@ page on screen after the trims took 72 and 103 ms, less than the same call
 just after the load (189 and 328 ms): the pages that the trim took out
 come back from memory, not from the disk, while the system has free memory.
 
+## Browser and GPU processes after a tab sleeps
+
+Each trim that comes after a tab is suspended (2 s after, and then on the
+same schedule as the suspended renderers) also gives back the working set
+of the browser, GPU and utility processes. Most of what they hold is the
+memory of pages that are not on screen and graphics driver memory, and it
+is not used again soon. Of a GPU process of 163 MB with 20 heavy tabs, the
+engine tracked approximately 60 to 110 MB (page surfaces 32 to 90 MB,
+Dawn 20 MB, compositor 9 MB); the rest was driver memory. After the trim,
+the GPU process had 9 MB, and 20 MB one minute later with an animation on
+screen. The browser process went from 125 MB to less than 10 MB. A page
+that scrolled immediately after the trim did not drop a frame (3 of 3
+runs).
+
+Nea does not do this while a page plays sound, as for the trims at rest.
+
+Measured on 2026-12-01 against 0.1.32 (`tools/measure.ps1`, one after the
+other): 20 heavy sites open, 396 MB before and 218 MB after (3 runs);
+20 light pages open, 202 MB before and 53 MB after (7 runs). With no
+input for 5 min, the heavy sites went from 44 to 31 MB. The light pages
+gave 2 to 38 MB with each version (average 20.6 MB before, 16.8 MB after).
+The time to come back to a suspended tab did not change (160 to 270 ms),
+and the processor time in 150 s with no input did not increase (32 to
+73 s before, 35 to 38 s after: most of it is the animations of the page
+on screen, in the GPU process).
+
 ## Low memory
 
 There are two levels.
@@ -250,8 +276,6 @@ gives back commit, not memory in use, so Nea does it only here.
   and one crash closes all of them.
 - No `--disable-features=SpareRendererForSitePerProcess`. The measured
   difference was in the noise (less than 2%).
-- No working set trim of the engine processes. The engine manages them, and
-  a trim only moves pages to the page file. It does not decrease the commit.
 - No other engine switches. Each one was measured with 10 tabs (idle,
   total commit; 765 MB without a switch), and none saves memory without a
   cost:

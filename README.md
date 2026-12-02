@@ -76,6 +76,20 @@ one after the other). The real sites were heavier that day than on
 | 20 light pages, open | 215 MB | 209 MB |
 | 20 light pages, 5 min with no input | 6.2 MB | 5.6 MB |
 
+Nea 0.1.33 against 0.1.32 on 2026-12-01 (medians: 3 runs with the heavy
+sites, 7 with the light pages, one after the other):
+
+| | Nea 0.1.32 | Nea 0.1.33 |
+|---|---:|---:|
+| 20 heavy sites, open | 396 MB | 218 MB |
+| 20 heavy sites, 5 min with no input | 44 MB | 31 MB |
+| 20 light pages, open | 202 MB | 53 MB |
+| 20 light pages, 5 min with no input | 18 MB | 20 MB |
+
+With the light pages and no input, both versions give 2 to 38 MB, from
+one run to the next. The average is 20.6 MB with 0.1.32 and 16.8 MB with
+0.1.33.
+
 1. `nea.exe` only. Nea uses the WebView2 runtime that Windows includes
    (1152 MB, shared with other apps).
 2. Edge blocks trackers, not ads.
