@@ -904,6 +904,15 @@ impl WebTab {
     /// Forces the compositor surface of a visible view to rebind (after a GPU
     /// process exit or an explicit recovery reload on a blank view).
     pub fn nudge_surface(&mut self, bounds: RECT) {
+        self.rebind_surface(bounds, true);
+    }
+
+    /// Wakes a view on screen and gives it its bounds again. With `hide`,
+    /// the view is also hidden and shown, which makes the engine bind its
+    /// surface again. For that instant the window behind the view shows
+    /// (an old picture of another page, if one was drawn there), so only a
+    /// GPU process exit does it, not a reload.
+    fn rebind_surface(&mut self, bounds: RECT, hide: bool) {
         unsafe {
             self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
             if self.suspended || self.is_engine_suspended() {
@@ -920,7 +929,9 @@ impl WebTab {
                 self.lowered = false;
             }
             self.parked = None;
-            let _ = self.controller.SetIsVisible(false);
+            if hide {
+                let _ = self.controller.SetIsVisible(false);
+            }
             let _ = self.controller.SetIsVisible(true);
             let _ = self.controller.SetBounds(bounds);
             let _ = self.controller.NotifyParentWindowPositionChanged();
@@ -1167,10 +1178,11 @@ impl WebTab {
         unsafe { self.webview.Reload().is_ok() }
     }
 
-    /// Hard reload bypassing cache, also rebinding the compositor surface.
-    /// Returns false when the underlying view does not answer.
+    /// Hard reload bypassing cache. The view stays on screen: hiding it for
+    /// a moment shows the window behind it. Returns false when the
+    /// underlying view does not answer.
     pub fn hard_reload(&mut self, bounds: RECT) -> bool {
-        self.nudge_surface(bounds);
+        self.rebind_surface(bounds, false);
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
         unsafe {
             if self

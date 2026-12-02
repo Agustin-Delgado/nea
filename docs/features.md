@@ -47,6 +47,10 @@ that direction. The menu shows up to 15 entries, the nearest first. Mouse
 buttons 4 and 5 go back and forward on the tab strip. On the page, the page
 handles them.
 
+A reload keeps the page on screen until the new page draws, also when F5
+is pressed many times. Two hard reloads (Ctrl+F5) in 3 s make the view of
+the tab again: that is the recovery for a page that stays blank.
+
 The gear opens Settings and is always visible:
 
 - Tab strip on top: at the end of the tab strip, at the right of the

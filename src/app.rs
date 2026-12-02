@@ -2760,10 +2760,11 @@ impl App {
 
     // ---------- mouse ----------
 
-    /// Reloads the active tab, also recovering views that went asleep, stuck
-    /// suspended, or blank after a compositor/GPU hiccup. A second quick reload
-    /// nudges the compositor surface; a failed COM call or repeated hard reload
-    /// recreates the view cleanly.
+    /// Reloads the active tab, also recovering views that went asleep or
+    /// stuck suspended. A failed COM call or a repeated hard reload
+    /// recreates the view cleanly. A reload never hides the view: for that
+    /// instant the window behind it showed, with an old picture of the tab
+    /// that was there before.
     fn reload_active(&mut self, hard: bool) {
         let Some(id) = self.tabs.active else { return };
         let now = Instant::now();
@@ -2785,9 +2786,6 @@ impl App {
                     self.discard(id);
                     self.show_active();
                     return;
-                }
-                if repeated {
-                    web.nudge_surface(bounds);
                 }
                 let ok = if hard { web.hard_reload(bounds) } else { web.reload(bounds) };
                 if !ok {
