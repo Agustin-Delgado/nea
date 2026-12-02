@@ -369,6 +369,23 @@ closed).
 
 ## Results
 
+### By version
+
+The 20-tab scenarios of the README (`tools/measure.ps1`, MB, medians). Each
+pair of versions was measured on the same day, one run after the other: the
+real sites change from day to day, so compare only the columns of one day.
+
+| Day | Version | Heavy, open | Heavy, 5 min idle | Light, open | Light, 5 min idle |
+|---|---|---:|---:|---:|---:|
+| 2026-11-27 | 0.1.16 | 416 | 47 | 192 | 20 |
+| 2026-12-01 | 0.1.16 | 1020 | 58 | 215 | 6.2 |
+| 2026-12-01 | 0.1.32 | 632 | 38 | 209 | 5.6 |
+| 2026-12-01 (later) | 0.1.32 | 396 | 44 | 202 | 18 |
+| 2026-12-01 (later) | 0.1.33 | 218 | 31 | 53 | 20 |
+
+When a version changes the memory, add its rows here and put its figures
+in the Nea column of the README table. The README has only that one table.
+
 2026-11-21, WebView2 157.0.4341.60, Windows 11, 32 GB of RAM. Each tab has
 a local page (large DOM, four images, 10 MB of script objects, an animation
 and a timer). Tabs 2 to 5 have real pages (Wikipedia, GitHub, MDN,

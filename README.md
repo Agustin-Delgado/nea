@@ -36,13 +36,13 @@ Nea creates only the view of the active tab.
 
 ## Comparison
 
-| | Nea 0.1.16 | Edge | Chrome | Brave |
+| | Nea 0.1.33 | Edge | Chrome | Brave |
 |---|---:|---:|---:|---:|
 | **Memory** | | | | |
-| One blank tab | 109 MB | 122 MB | 191 MB | 202 MB |
-| 20 heavy sites, open | 416 MB | 2586 MB | 3041 MB | 2651 MB |
-| 20 heavy sites, 5 min with no input | 47 MB | 2619 MB | 3152 MB | 2323 MB |
-| 20 light pages, open | 192 MB | 401 MB | 466 MB | 456 MB |
+| One blank tab | 113 MB | 122 MB | 191 MB | 202 MB |
+| 20 heavy sites, open | 218 MB | 2586 MB | 3041 MB | 2651 MB |
+| 20 heavy sites, 5 min with no input | 31 MB | 2619 MB | 3152 MB | 2323 MB |
+| 20 light pages, open | 53 MB | 401 MB | 466 MB | 456 MB |
 | 20 light pages, 5 min with no input | 20 MB | 408 MB | 506 MB | 463 MB |
 | **Size** | | | | |
 | Installed size | 3 MB ¹ | 1177 MB | 525 MB | 1100 MB |
@@ -59,36 +59,14 @@ Memory is the private working set of the full process tree, with nothing
 forced. Each browser opened the same pages with a new profile. "Heavy
 sites" are 10 real sites, each two times: Wikipedia, GitHub, MDN, YouTube,
 Reddit, Infobae, La Nación, Amazon, Stack Overflow and NYTimes. Each figure
-is the median of 3 to 7 runs on Windows 11. The 20-tab runs of Nea, Edge
-and Chrome are from 2026-11-27. The Brave runs and the blank tab are from
-2026-11-28: on that day, Nea had 473 and 55 MB with the heavy sites. A tab
-that comes back from sleep shows again in approximately 170 ms, with no
-load.
-
-Nea 0.1.32 against 0.1.16 on the same day (2026-12-01, medians of 3 runs,
-one after the other). The real sites were heavier that day than on
-2026-11-27:
-
-| | Nea 0.1.16 | Nea 0.1.32 |
-|---|---:|---:|
-| 20 heavy sites, open | 1020 MB | 632 MB |
-| 20 heavy sites, 5 min with no input | 58 MB | 38 MB |
-| 20 light pages, open | 215 MB | 209 MB |
-| 20 light pages, 5 min with no input | 6.2 MB | 5.6 MB |
-
-Nea 0.1.33 against 0.1.32 on 2026-12-01 (medians: 3 runs with the heavy
-sites, 7 with the light pages, one after the other):
-
-| | Nea 0.1.32 | Nea 0.1.33 |
-|---|---:|---:|
-| 20 heavy sites, open | 396 MB | 218 MB |
-| 20 heavy sites, 5 min with no input | 44 MB | 31 MB |
-| 20 light pages, open | 202 MB | 53 MB |
-| 20 light pages, 5 min with no input | 18 MB | 20 MB |
-
-With the light pages and no input, both versions give 2 to 38 MB, from
-one run to the next. The average is 20.6 MB with 0.1.32 and 16.8 MB with
-0.1.33.
+is the median of 3 to 7 runs on Windows 11. The Nea column is from the
+latest version (2026-12-01 and 2026-12-02). Edge and Chrome are from
+2026-11-27, Brave and the blank tab of the others from 2026-11-28. The real
+sites change from day to day: on 2026-12-01, Nea 0.1.32 had 396 MB with
+the heavy sites open. With the light pages and no input, Nea gives 2 to
+38 MB from one run to the next. A tab that comes back from sleep shows
+again in approximately 170 ms, with no load. The history of each version
+is in [docs/memory.md](docs/memory.md#results).
 
 1. `nea.exe` only. Nea uses the WebView2 runtime that Windows includes
    (1152 MB, shared with other apps).
