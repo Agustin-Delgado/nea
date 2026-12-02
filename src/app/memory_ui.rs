@@ -68,6 +68,10 @@ pub(super) struct MemoryUi {
     pressure_filter: memory::PressureFilter,
     /// Suspended tab hovered long enough to pre-resume before click.
     pre_resume_tab: Option<u64>,
+    /// The last measure of the commit of each page (`web::measure_pages`).
+    pages_measured_at: Option<Instant>,
+    /// The last discard under `Pressure::High`.
+    pub(super) pressure_discard_at: Option<Instant>,
 }
 
 impl MemoryUi {
@@ -307,6 +311,32 @@ impl App {
     /// Smooths polled high pressure so a brief commit spike suspends first.
     pub(super) fn filter_pressure(&mut self, raw: memory::Pressure, now: Instant) -> memory::Pressure {
         self.memory.pressure_filter.filter(raw, now)
+    }
+
+    /// While the system is low on memory, the commit of each page is
+    /// measured, at most every `MEASURE_PAGES_EVERY`: a discard under
+    /// `Pressure::High` takes the largest tab first. Low comes at least
+    /// `HIGH_PRESSURE_CONFIRM` before High, so the measure is there in time.
+    pub(super) fn measure_pages(&mut self, now: Instant) {
+        let due = self.memory.pages_measured_at.is_none_or(|at| now.duration_since(at) >= memory::MEASURE_PAGES_EVERY);
+        if let Some(env) = &self.env
+            && due
+        {
+            self.memory.pages_measured_at = Some(now);
+            crate::web::measure_pages(env);
+        }
+    }
+
+    /// The commit of each tab with a live view, by its id, as last measured.
+    pub(super) fn tab_commit(&self) -> std::collections::HashMap<u64, u64> {
+        let pages = crate::web::page_commit();
+        self.tabs
+            .all()
+            .filter_map(|tab| match &tab.live {
+                super::Live::Ready(web) => web.main_frame().and_then(|frame| pages.get(&frame)).map(|c| (tab.id, *c)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Hovering a suspended or lowered tab wakes it ahead of the click once

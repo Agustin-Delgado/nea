@@ -259,15 +259,28 @@ the commit of the system is at 90% of its limit or more. Nea does these
 steps immediately:
 
 - It suspends each tab out of sight, with no wait and no park.
-- It keeps at most 8 live views out of sight (4 of the views that were out
-  of sight for 5 min). It discards the others.
+- It does not discard a tab.
+- It measures the commit of each page, at most each 5 s.
 - It gives back its own working set (at most each 30 s).
 - It does not make a spare view.
 
-High: the commit of the system is at 97% of its limit or more, or Windows
-signals low memory (`CreateMemoryResourceNotification`). Nea also discards
-each tab out of sight that it can discard. A discard of a suspended tab
+High: the commit of the system stays at 97% of its limit or more for
+10 s, or Windows signals low memory (`CreateMemoryResourceNotification`).
+Nea then discards one tab out of sight: the tab that holds the most
+commit. It measures the pressure again and discards the next one only if
+the pressure stays, at most one each 2 s. A discard of a suspended tab
 gives back commit, not memory in use, so Nea does it only here.
+
+Before 0.1.35, Low also kept only 8 live views out of sight and discarded
+the others. On 2 December another program took the commit of the system
+from 56% to 99% in 2 minutes, with the memory load at 55%. Nea discarded 6
+suspended tabs that a person used, and the system went back to 68%. The
+commit spike of a build or an installer often goes away again, so Low now
+only suspends. Test (`low_memory` in the bench pipe, 10 tabs, memory
+pressure setting at 1% to hold Low): after 45 s at Low, all 9 tabs out of
+sight were suspended and none was discarded. Three `low_memory` signals
+discarded the tabs of 264, 193 and 88 MB, the largest each time. A second
+signal at once discarded nothing.
 
 ## What Nea does not do, and why
 

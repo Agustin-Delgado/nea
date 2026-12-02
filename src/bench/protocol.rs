@@ -64,6 +64,9 @@ pub enum Action {
     /// Puts every background test tab to sleep (its view destroyed), as the
     /// sleep timer would; the person's own tabs are left alone.
     Discard,
+    /// Acts as the low memory signal of Windows (`Pressure::High`) one
+    /// time, and tells the commit of each tab as last measured.
+    LowMemory,
     /// Closes one test tab, or all of them when `tab` is left out.
     Close {
         tab: Option<u64>,

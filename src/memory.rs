@@ -32,12 +32,14 @@
 //! are the pages the person sees first when the window comes back.
 //!
 //! When the system is low on memory (`Pressure::Low`: the load setting, or
-//! a commit near its limit), every tab out of sight is suspended at once
-//! and only `PRESSURE_LIVE_TABS` views out of sight stay live. A discard
-//! of a suspended tab gives back commit, not memory in use, so the other
-//! tabs are discarded only when the system has almost nothing left
+//! a commit near its limit), every tab out of sight is suspended at once.
+//! No tab is discarded then: a suspended tab holds commit, not memory in
+//! use, and a commit spike of another program (a build) often goes away
+//! again. Tabs are discarded only when the system has almost nothing left
 //! (`Pressure::High`: the low memory signal of Windows, or the commit at
-//! its limit). In both cases the app gives back its own working set, and
+//! its limit), one at a time, the tab that holds the most commit first,
+//! and only while the pressure stays (`PRESSURE_DISCARD_EVERY`). In both
+//! cases the app gives back its own working set, and
 //! no spare view is made ahead of time.
 
 use std::{
@@ -121,10 +123,10 @@ pub fn rest_trim_due(away: Duration, since_trim: Option<Duration>) -> bool {
 pub enum Pressure {
     #[default]
     None,
-    /// Tabs out of sight are suspended at once, and only
-    /// `PRESSURE_LIVE_TABS` of them stay live.
+    /// Tabs out of sight are suspended at once. None is discarded.
     Low,
-    /// Each tab out of sight that may be discarded is discarded at once.
+    /// Tabs out of sight that may be discarded go, one at a time, the
+    /// largest first, while the pressure stays.
     High,
 }
 
@@ -135,10 +137,15 @@ pub const COMMIT_LOW_PERCENT: u32 = 90;
 /// The commit from which the system has almost nothing left: at the limit,
 /// an allocation fails in any program.
 pub const COMMIT_HIGH_PERCENT: u32 = 97;
-/// The live views out of sight that stay while the system is low on
-/// memory (half of them after `LONG_OUT_OF_SIGHT`): the tabs that the
-/// person goes back and forth between.
-pub const PRESSURE_LIVE_TABS: usize = 8;
+/// Under `Pressure::High`, one discard at most this often. The engine
+/// process of a discarded tab takes some time to end and give back its
+/// commit; the next tick measures the pressure again before it takes one
+/// more tab.
+pub const PRESSURE_DISCARD_EVERY: Duration = Duration::from_secs(2);
+
+/// How often the commit of each page is measured while the system is low
+/// on memory (`page_commit`).
+pub const MEASURE_PAGES_EVERY: Duration = Duration::from_secs(5);
 
 /// How low the system is, from its memory load and its commit (percent)
 /// and the "memory pressure" setting.
@@ -177,15 +184,43 @@ impl PressureFilter {
 }
 
 /// The live views out of sight that stay at most: the "live tabs limit"
-/// setting (0: no limit), and `PRESSURE_LIVE_TABS` while the system is low
-/// on memory. None: all of them stay.
-pub fn live_limit(setting: usize, pressure: Pressure) -> Option<usize> {
-    let set = (setting > 0).then_some(setting);
-    let low = (pressure != Pressure::None).then_some(PRESSURE_LIVE_TABS);
-    match (set, low) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
+/// setting (0: no limit). None: all of them stay. The pressure of the
+/// system does not lower it: under pressure tabs are suspended, and
+/// discarded only at `Pressure::High`, largest first (`discard_order`).
+pub fn live_limit(setting: usize) -> Option<usize> {
+    (setting > 0).then_some(setting)
+}
+
+/// Orders the tabs due for a discard under `Pressure::High` (when each was
+/// last on screen, and its id): the most commit first (`commit`, measured
+/// for each tab), then the least recently seen. A tab not measured goes
+/// after the measured ones.
+pub fn discard_order<T>(due: &mut [(Instant, u64, T)], commit: &HashMap<u64, u64>) {
+    due.sort_by(|a, b| {
+        let size = |id: &u64| commit.get(id).copied();
+        size(&b.1).cmp(&size(&a.1)).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1))
+    });
+}
+
+/// The commit of each page (its main frame) from the renderers of the
+/// engine (each process id, the main frames it serves) and the private
+/// bytes of each process. A renderer that serves more pages shares out its
+/// commit evenly: a discard of one of them gives back only its part.
+pub fn page_commit(renderers: &[(u32, Vec<u32>)], private: impl Fn(u32) -> u64) -> HashMap<u32, u64> {
+    let mut out = HashMap::new();
+    for (pid, pages) in renderers {
+        let mut pages: Vec<u32> = pages.iter().copied().filter(|p| *p != u32::MAX).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        if pages.is_empty() {
+            continue;
+        }
+        let part = private(*pid) / pages.len() as u64;
+        for page in pages {
+            *out.entry(page).or_insert(0) += part;
+        }
     }
+    out
 }
 
 /// The commit in use as a percent of the commit limit.

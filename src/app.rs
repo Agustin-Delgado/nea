@@ -2114,7 +2114,7 @@ impl App {
             suspended_count += 1;
             stages.push((since, id, crate::memory::Step::Suspend, park));
         }
-        if let Some(limit) = crate::memory::live_limit(self.settings.live_tabs_limit, pressure) {
+        if let Some(limit) = crate::memory::live_limit(self.settings.live_tabs_limit) {
             to_discard
                 .extend(crate::memory::over_cap(&capped, limit, now).into_iter().map(|(since, id)| (since, id, None)));
         }
@@ -2131,8 +2131,24 @@ impl App {
         }
         if low {
             self.trim_under_pressure();
+            self.measure_pages(now);
         }
-        to_discard.sort_by_key(|(since, ..)| *since);
+        // Under High pressure: one tab at a time, the largest first, and the
+        // pressure is measured again before the next one.
+        let mut held_back = false;
+        if urgent {
+            if self
+                .memory
+                .pressure_discard_at
+                .is_some_and(|at| now.duration_since(at) < crate::memory::PRESSURE_DISCARD_EVERY)
+            {
+                held_back = !to_discard.is_empty();
+                to_discard.clear();
+            }
+            crate::memory::discard_order(&mut to_discard, &self.tab_commit());
+        } else {
+            to_discard.sort_by_key(|(since, ..)| *since);
+        }
         stages.sort_by_key(|(since, ..)| *since);
         let mut discarded = 0;
         let mut suspended = false;
@@ -2161,8 +2177,11 @@ impl App {
                 break;
             }
         }
-        let mut more = pending.next().is_some();
+        let mut more = held_back || pending.next().is_some();
         if discarded > 0 {
+            if urgent {
+                self.memory.pressure_discard_at = Some(now);
+            }
             self.invalidate();
             more |= !stages.is_empty();
         } else {

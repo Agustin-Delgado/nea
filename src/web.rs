@@ -168,6 +168,29 @@ thread_local! {
     static NEXT_NEW_WINDOW: Cell<u64> = const { Cell::new(1) };
     static WINDOW: Cell<isize> = const { Cell::new(0) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
+    /// The commit of each page (its main frame), from the last `measure_pages`.
+    static PAGE_COMMIT: RefCell<HashMap<u32, u64>> = RefCell::new(HashMap::new());
+}
+
+/// Measures the commit of each page (refer to `memory::page_commit`). The
+/// engine tells the processes later; `page_commit` gives the last answer.
+pub fn measure_pages(env: &ICoreWebView2Environment) {
+    let Ok(env) = env.cast::<ICoreWebView2Environment13>() else { return };
+    let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, infos| {
+        let Some(infos) = infos.filter(|_| result.is_ok()) else { return Ok(()) };
+        let (renderers, _) = unsafe { engine_processes(&infos) };
+        let pages = crate::memory::page_commit(&renderers, crate::bench::memory::private_bytes);
+        PAGE_COMMIT.with(|cell| *cell.borrow_mut() = pages);
+        Ok(())
+    }));
+    unsafe {
+        let _ = env.GetProcessExtendedInfos(&handler);
+    }
+}
+
+/// The commit of each page (its main frame), as `measure_pages` last found it.
+pub fn page_commit() -> HashMap<u32, u64> {
+    PAGE_COMMIT.with(|cell| cell.borrow().clone())
 }
 
 /// The number of the engine now in use. Each environment asked for, and

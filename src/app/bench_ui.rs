@@ -398,6 +398,14 @@ impl App {
                 self.invalidate();
                 reply.ok(json!({ "discarded": background.len() }));
             }
+            Action::LowMemory => {
+                let commit = self.tab_commit();
+                self.low_memory();
+                let live = self.tabs.all().filter(|t| matches!(t.live, Live::Ready(_))).count();
+                let commit: serde_json::Map<String, serde_json::Value> =
+                    commit.into_iter().map(|(id, bytes)| (id.to_string(), json!(bytes >> 20))).collect();
+                reply.ok(json!({ "live": live, "commit_mb": commit }));
+            }
             Action::Close { tab } => {
                 let ids: Vec<u64> = match tab {
                     Some(id) => match self.tabs.get(id) {
