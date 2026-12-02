@@ -50,6 +50,9 @@ pub enum Message {
     /// Show the engine's tab with this id: the extension acts on it, and a
     /// tab out of sight draws nothing.
     Show(i64),
+    /// The extension opens its side panel (this address, a page of the
+    /// extension) for the page that sent it: Nea shows the two side by side.
+    Panel(String),
 }
 
 /// HMAC-SHA-256 (RFC 2104) of `message` with `key`.
@@ -88,6 +91,10 @@ pub fn parse(json: &str, token: &str, now_ms: u64) -> Option<Message> {
     }
     if let Some(tab) = body.get("tab").and_then(Value::as_i64) {
         return Some(Message::Tab(tab));
+    }
+    if let Some(url) = body.get("panel").and_then(Value::as_str) {
+        // Only a page of an extension goes beside a site this way.
+        return url.starts_with("chrome-extension://").then(|| Message::Panel(url.to_string()));
     }
     Some(Message::Show(body.get("show")?.as_i64()?))
 }

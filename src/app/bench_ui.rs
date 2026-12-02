@@ -686,6 +686,7 @@ impl App {
             "title": self.window_title_text(),
             "bookmarks_bar": self.bookmarks_bar_state(),
             "extensions_button": self.layout.extensions.width() > 0,
+            "extensions_rect": [self.layout.extensions.left, self.layout.extensions.top, self.layout.extensions.right, self.layout.extensions.bottom],
             "card": self.card_state(),
             "tooltip": self.tip_state(),
             "anim": crate::app::tooltip_ui::anim_state(),

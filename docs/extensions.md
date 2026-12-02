@@ -82,7 +82,10 @@ and at each start). The extension sees this:
   high, where the page still says that it is visible. Thus the script also
   reads the height of the page.
 - `tabs.captureVisibleTab` uses `Page.captureScreenshot` of the debugger.
-- `sidePanel.open` opens the panel page in a tab.
+- `sidePanel.open` opens the panel page in a tab, and Nea shows that tab on
+  the right of the page it belongs to (split view, 30 % of the width), as
+  Chrome shows its side panel. The page stays the tab that the extension
+  acts on: a page of the extension next to a site is not the active tab.
 
 A tab out of sight draws nothing, and Nea puts it to sleep 0.4 s after it is
 left. Thus, before a `debugger` command and before `tabs.update({active:
@@ -98,23 +101,32 @@ The result: when Claude acts on a tab, Nea shows that tab, as Chrome does with
 "put in front". If the person goes to another tab, the next action of Claude
 shows the tab again.
 
+The puzzle piece menu starts with the extensions. A click on one does what
+a click on its toolbar button does in Chrome. The same occurs with a click
+on the initial of a pinned extension. "Manage extensions" has, for each
+extension, the other items: its pages, "Enabled", "Pin next to the button"
+and "Remove…".
+
 A click on the toolbar button goes to the code of the extension. WebView2 has
-no way to send it. Thus, for an extension with a button and no popup, the
-menu of the extension has "Open". Nea opens `nea-action.html` of the extension
-out of sight. That page sends the click with the address of the tab on screen
-and closes. For Claude, this opens its panel in a tab.
+no way to send it. Thus, for an extension with a button and no popup, Nea
+opens `nea-action.html` of the extension out of sight. That page sends the
+click with the address of the tab on screen and closes. For Claude, this
+opens its panel on the right of the page.
 
 Unpacked extensions are loaded as they are: the folder of a developer does not
 change.
 
 ## Limitations and solutions
 
-- **The popup, the options and the side panel open in a tab.**
+- **The popup and the options open in a tab.** The side panel opens on the
+  right of the page.
   - WebView2 has no toolbar and no popup bubble.
-  - The puzzle piece menu has these items for each extension: "Open pop-up",
-    "Options" and "Side panel". Each item opens a normal tab.
-  - Pinned extensions show their initial next to the button. Click the
-    initial to open the popup.
+  - A click on an extension in the puzzle piece menu opens its popup, else
+    its side panel, else its options. An extension with a button and no
+    popup gets the click (Claude). Under "Manage extensions", each extension
+    also has "Open pop-up", "Options" and "Side panel".
+  - Pinned extensions show their initial next to the button. A click on the
+    initial does the same as a click on the extension in the menu.
   - The puzzle piece button is always next to the gear. With no extension
     installed, its menu shows "No extensions installed", "Get extensions
     from the Chrome Web Store…" (it opens the store in a new tab) and
@@ -258,7 +270,7 @@ On runtime 157.0.4341.60, with a new data folder:
 | Extension | Result |
 |---|---|
 | JSON Formatter (`bcjindcccaagfpapjjmafapmmgkkhgoa`) | Installs from "Add to Chrome" after the question of Nea. Loads after the restart and formats JSON pages. "Remove from Chrome" on the store page removes it from Nea and from the engine. |
-| Claude (`fcoeoabgfenejglbffodgkkbkcdhlgfn`) | Without a sign-in, the store page says "This item is not available" and the update service answers 404. Nea shows the reason. With the windows, tabs and tab groups of Nea (0.1.31), Claude Code can create its tab group, navigate, read the page, click and type. Its side panel cannot show in WebView2: "Open" in its menu opens the panel page in a tab. |
+| Claude (`fcoeoabgfenejglbffodgkkbkcdhlgfn`) | Without a sign-in, the store page says "This item is not available" and the update service answers 404. Nea shows the reason. With the windows, tabs and tab groups of Nea (0.1.31), Claude Code can create its tab group, navigate, read the page, click and type. A click on Claude in the puzzle piece menu opens its panel on the right of the page (0.1.34). |
 
 ## For developers
 

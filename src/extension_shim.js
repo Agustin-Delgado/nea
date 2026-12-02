@@ -85,7 +85,12 @@
     if (Date.now() - shown.at < 300) return shown.ids;
     const all = await tabs.query({});
     const states = await Promise.all(all.map((t) => onScreen(t.id, 1000)));
-    const ids = new Set(all.filter((t, i) => states[i] === true).map((t) => t.id));
+    let ids = new Set(all.filter((t, i) => states[i] === true).map((t) => t.id));
+    // A page of this extension beside a site (its side panel) is not the
+    // tab it acts on: the site is.
+    const own = c.runtime.getURL('');
+    const sites = all.filter((t) => ids.has(t.id) && !(t.url ?? '').startsWith(own)).map((t) => t.id);
+    if (sites.length) ids = new Set(sites);
     if (ids.size) lastShown = [...ids][0];
     else if (all.some((t) => t.id === lastShown)) ids.add(lastShown);
     shown = { at: Date.now(), ids };
@@ -371,8 +376,9 @@
 
   // ---------- the side panel ----------
 
-  // The engine opens no side panel: the panel's page opens in a tab beside
-  // the page it belongs to.
+  // The engine opens no side panel: the panel's page opens in a tab that
+  // Nea shows beside the page it belongs to (split view), as Chrome shows
+  // its panel. The extension keeps acting on that page.
   const panels = {};
   async function setPanelOptions(options = {}) {
     if (options.path) panels[options.tabId ?? '*'] = options.path;
@@ -384,7 +390,18 @@
     } catch {}
     const path = panels[options.tabId] ?? panels['*'] ?? c.runtime.getManifest().side_panel?.default_path;
     if (!path) throw new Error('Nea: this extension has no side panel');
-    await create({ url: c.runtime.getURL(path), active: true });
+    const url = c.runtime.getURL(path);
+    let target = options.tabId;
+    if (target === undefined) [target] = [...(await shownTabs())];
+    // Told first: Nea puts the new tab beside the page when it opens, or
+    // shows the panel that is open already.
+    const told = target !== undefined && (await tell(target, { panel: url }));
+    const open = (await tabs.query({})).find((t) => t.url === url);
+    if (open) {
+      if (!told) await show(open.id);
+      return;
+    }
+    await create({ url, active: true });
   }
 
   // ---------- callbacks ----------

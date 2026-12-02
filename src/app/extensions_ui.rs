@@ -57,6 +57,9 @@ const ITEM_PINNED: usize = 4;
 const ITEM_RELOAD: usize = 5;
 const ITEM_REMOVE: usize = 6;
 const ITEM_BUTTON: usize = 7;
+/// The extension itself, at the top of the menu: what a click on its
+/// button does in Chrome.
+const ITEM_PRIMARY: usize = 8;
 const MENU_INSTALL_HERE: usize = 900;
 const MENU_LOAD_UNPACKED: usize = 901;
 const MENU_SETTINGS: usize = 902;
@@ -65,6 +68,11 @@ const MENU_WEB_STORE: usize = 904;
 const WEB_STORE_URL: &str = "https://chromewebstore.google.com";
 /// Used when the runtime's version can't be read.
 const FALLBACK_BROWSER_VERSION: &str = "157.0.0.0";
+
+/// A side panel asked for opens within this, or it is a plain tab.
+const PANEL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The page's share of the width beside a side panel.
+const PANEL_PAGE_SHARE: f32 = 0.7;
 
 #[derive(Default)]
 pub(super) struct Extensions {
@@ -90,6 +98,9 @@ pub(super) struct Extensions {
     button_tabs: Vec<u64>,
     /// The engine's tab id of each tab, as the extensions know them.
     engine_tabs: std::collections::HashMap<i64, u64>,
+    /// Side panels asked for and not open yet: (address, the tab they go
+    /// beside, when).
+    panels: Vec<(String, u64, std::time::Instant)>,
     /// The last thing that happened, shown first in the menu.
     notice: Option<String>,
 }
@@ -735,7 +746,46 @@ impl App {
                 crate::diag::trace(|| format!("extension shows tab {tab}"));
                 self.select(tab);
             }
+            Message::Panel(url) => {
+                crate::diag::trace(|| format!("extension panel {url} for {id}"));
+                let open = self.tabs.all().find(|t| t.url == url).map(|t| t.id);
+                if let Some(open) = open {
+                    self.show_panel(id, open);
+                } else {
+                    self.extensions.panels.retain(|(u, _, at)| *u != url && at.elapsed() < PANEL_WAIT);
+                    self.extensions.panels.push((url, id, std::time::Instant::now()));
+                }
+            }
         }
+    }
+
+    /// A tab just opened at `url`: when it is a side panel asked for, it
+    /// goes beside its page.
+    pub(super) fn place_panel(&mut self, url: &str, panel: u64) {
+        let Some(at) = self.extensions.panels.iter().position(|(u, _, when)| u == url && when.elapsed() < PANEL_WAIT)
+        else {
+            return;
+        };
+        let (_, page, _) = self.extensions.panels.remove(at);
+        self.show_panel(page, panel);
+    }
+
+    /// The side panel `panel` on the right of `page`, narrower than it, as
+    /// in Chrome. The panel has the keyboard.
+    fn show_panel(&mut self, page: u64, panel: u64) {
+        if page == panel || self.tabs.get(page).is_none() || self.tabs.get(panel).is_none() || self.locked() {
+            return;
+        }
+        if self.split.splits.pair_of(page).is_some_and(|p| p.contains(panel)) {
+            self.select(panel);
+            return;
+        }
+        if self.tabs.active != Some(page) {
+            self.select(page);
+        }
+        self.split_with(panel);
+        self.split.splits.set_ratio(page, PANEL_PAGE_SHARE);
+        self.relayout();
     }
 
     /// The page that sent a button click closes itself: true for it.
@@ -753,18 +803,40 @@ impl App {
         self.open_tab(&url, at);
     }
 
-    /// A click on a pinned extension: its popup (as a tab), else its options,
-    /// else the menu.
+    /// A click on a pinned extension: what a click on its button does.
     pub(super) fn open_pinned_extension(&mut self, nth: usize) {
         let Some((index, _)) = self.extensions.registry.pinned().get(nth).copied() else { return };
-        let extension = &self.extensions.registry.extensions[index];
-        let usable = self.extensions.engine_on == Some(true) && extension.enabled && extension.engine_id.is_some();
-        let page = extension.popup.clone().or_else(|| extension.options.clone());
-        if usable && page.is_some() {
-            self.open_extension_page(index, page);
-        } else {
+        if !self.open_extension(index) {
             self.extensions_menu();
         }
+    }
+
+    /// What a click on the extension's button does in Chrome: its own code
+    /// answers the click (Claude opens its panel beside the page), else its
+    /// pop-up, its side panel or its options open. False when it has
+    /// nothing to open or cannot run now.
+    fn open_extension(&mut self, index: usize) -> bool {
+        let Some(extension) = self.extensions.registry.extensions.get(index) else { return false };
+        if self.extensions.engine_on != Some(true) || !extension.enabled || extension.engine_id.is_none() {
+            return false;
+        }
+        if extensions::button_without_popup(extension) {
+            self.click_extension_button(index);
+            return true;
+        }
+        if let Some(panel) = extension.popup.is_none().then(|| extension.side_panel.clone()).flatten() {
+            if let (Some(url), Some(page)) = (extension.page_url(&panel), self.tabs.active) {
+                self.extensions.panels.push((url, page, std::time::Instant::now()));
+            }
+            self.open_extension_page(index, Some(panel));
+            return true;
+        }
+        let page = extension.popup.clone().or_else(|| extension.options.clone());
+        if page.is_none() {
+            return false;
+        }
+        self.open_extension_page(index, page);
+        true
     }
 
     /// The puzzle button's menu: every extension with what can be done with
@@ -789,6 +861,19 @@ impl App {
         if self.extensions.registry.extensions.is_empty() {
             append_empty_lines(&mut menu, &empty_menu_lines(store_here.is_some()));
         }
+        // The extensions first, each one opened by a click as from its
+        // button in Chrome; what can be done with them is under "Manage".
+        for (i, extension) in self.extensions.registry.extensions.iter().enumerate() {
+            let usable = engine_on && extension.enabled && extension.engine_id.is_some();
+            let opens = extensions::button_without_popup(extension)
+                || extension.popup.is_some()
+                || extension.side_panel.is_some()
+                || extension.options.is_some();
+            let title =
+                if extension.enabled { extension.name.clone() } else { format!("{} (disabled)", extension.name) };
+            menu.item(MENU_BASE + i * MENU_STRIDE + ITEM_PRIMARY, &title).enabled(usable && opens);
+        }
+        let mut manage = Menu::new();
         for (i, extension) in self.extensions.registry.extensions.iter().enumerate() {
             let mut sub = Menu::new();
             let base = MENU_BASE + i * MENU_STRIDE;
@@ -820,10 +905,11 @@ impl App {
             sub.note(&format!("Version {} · {}", extension.version, source_label(extension)));
             let title =
                 if extension.enabled { extension.name.clone() } else { format!("{} (disabled)", extension.name) };
-            menu.submenu(&title, sub);
+            manage.submenu(&title, sub);
         }
         if !self.extensions.registry.extensions.is_empty() {
             menu.separator();
+            menu.submenu("Manage extensions", manage);
             if store_here.is_some() {
                 menu.item(MENU_INSTALL_HERE, "Install extension from this page");
             }
@@ -866,6 +952,9 @@ impl App {
                 let (index, item) = ((id - MENU_BASE) / MENU_STRIDE, (id - MENU_BASE) % MENU_STRIDE);
                 let Some(extension) = self.extensions.registry.extensions.get(index) else { return };
                 match item {
+                    ITEM_PRIMARY => {
+                        self.open_extension(index);
+                    }
                     ITEM_BUTTON => self.click_extension_button(index),
                     ITEM_POPUP => self.open_extension_page(index, extension.popup.clone()),
                     ITEM_OPTIONS => self.open_extension_page(index, extension.options.clone()),
