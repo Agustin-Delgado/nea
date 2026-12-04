@@ -274,9 +274,13 @@ steps immediately:
 - It gives back its own working set (at most each 30 s).
 - It does not make a spare view.
 
+Windows signals low memory (`CreateMemoryResourceNotification`): Nea does
+the same as at Low at once, and writes `low_memory_signal` in the usage
+log. The signal is about memory in use, and a discard does not give it
+back.
+
 High: the commit of the system stays at 97% of its limit or more for
-10 s, or Windows signals low memory (`CreateMemoryResourceNotification`).
-Nea then discards one tab out of sight: the tab that holds the most
+10 s. Nea then discards one tab out of sight: the tab that holds the most
 commit. It measures the pressure again and discards the next one only if
 the pressure stays, at most one each 2 s. A discard of a suspended tab
 gives back commit, not memory in use, so Nea does it only here.
@@ -291,6 +295,13 @@ pressure setting at 1% to hold Low): after 45 s at Low, all 9 tabs out of
 sight were suspended and none was discarded. Three `low_memory` signals
 discarded the tabs of 264, 193 and 88 MB, the largest each time. A second
 signal at once discarded nothing.
+
+Before 0.1.41, the low memory signal of Windows was High. On 4 December
+the memory load of the system went to 93% (a build), with the commit at
+94% to 96%: never at 97%. Windows signalled low memory each 30 s, and Nea
+discarded 6 tabs in 11 minutes. The pressure in the usage log stayed at
+Low, because the signal did not go through it. Now the signal only
+suspends and trims.
 
 ## Constants
 

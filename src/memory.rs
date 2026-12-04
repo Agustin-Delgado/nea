@@ -35,9 +35,10 @@
 //! a commit near its limit), every tab out of sight is suspended at once.
 //! No tab is discarded then: a suspended tab holds commit, not memory in
 //! use, and a commit spike of another program (a build) often goes away
-//! again. Tabs are discarded only when the system has almost nothing left
-//! (`Pressure::High`: the low memory signal of Windows, or the commit at
-//! its limit), one at a time, the tab that holds the most commit first,
+//! again. The low memory signal of Windows is about memory in use, which a
+//! discard does not give back, so it counts as `Pressure::Low` too. Tabs
+//! are discarded only when the commit stays at its limit
+//! (`Pressure::High`), one at a time, the tab that holds the most commit first,
 //! and only while the pressure stays (`PRESSURE_DISCARD_EVERY`). In both
 //! cases the app gives back its own working set, and
 //! no spare view is made ahead of time.

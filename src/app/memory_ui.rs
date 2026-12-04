@@ -381,9 +381,14 @@ impl App {
         }
     }
 
-    /// The low memory signal: every tab out of sight to its last stage now.
+    /// The low memory signal of Windows: every tab out of sight sleeps now,
+    /// and the app gives back its working set. It is about memory in use,
+    /// and a discard of a suspended tab gives back commit, not memory in
+    /// use: thus no tab is discarded here. Only commit at its limit
+    /// (`Pressure::High`, polled) discards.
     pub(super) fn low_memory(&mut self) {
-        self.sleep_pass(memory::Pressure::High);
+        crate::journal::event("low_memory_signal", serde_json::json!({}));
+        self.sleep_pass(memory::Pressure::Low);
     }
 
     /// Under pressure: the app's working set back to the system, at most

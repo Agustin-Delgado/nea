@@ -217,6 +217,7 @@ data folder can read it.
 | `process_failed` | The engine's failure kind and the site of the tab. |
 | `discard` | The site, how long the tab was idle, and whether it was pinned. |
 | `pressure` | The memory pressure level changed (`from`, `to`). |
+| `low_memory_signal` | Windows signalled low memory in use. Nea suspends the tabs out of sight; it does not discard one. |
 | `log_on` | The log started, with the version. |
 
 ### Read a crash.log
