@@ -200,13 +200,24 @@ pub fn read_profile(webview: &ICoreWebView2, done: impl FnOnce(Vec<(String, bool
 
 /// Makes the profile forget its decision for `origin`: the site asks again.
 pub fn forget_in_profile(webview: &ICoreWebView2, origin: &str) {
+    set_in_profile(webview, origin, None);
+}
+
+/// Sets the profile's decision for `origin`: allowed, blocked, or none
+/// (the site asks again).
+pub fn set_in_profile(webview: &ICoreWebView2, origin: &str, allowed: Option<bool>) {
     let Some(profile) = profile(webview) else { return };
+    let state = match allowed {
+        Some(true) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        Some(false) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+        None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+    };
     let handler = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
     unsafe {
         let _ = profile.SetPermissionState(
             COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
             &HSTRING::from(origin),
-            COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+            state,
             &handler,
         );
     }

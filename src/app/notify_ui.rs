@@ -86,7 +86,7 @@ impl App {
     }
 
     /// The stored decision for a site, of a private tab or not.
-    fn notify_decision(&self, origin: &str, private: bool) -> Option<bool> {
+    pub(super) fn notify_decision(&self, origin: &str, private: bool) -> Option<bool> {
         if private {
             self.notify.private.get(origin).copied()
         } else {
@@ -324,6 +324,24 @@ impl App {
         if changed {
             self.save_settings();
             crate::settings_window::sync(&self.settings);
+        }
+    }
+
+    /// The site info menu decided for `origin`: allowed, blocked, or none
+    /// (it asks again). A site that may notify stays awake.
+    pub(super) fn notify_set(&mut self, origin: &str, allowed: Option<bool>) {
+        match allowed {
+            Some(allowed) => self.settings.notifications.insert(origin.to_string(), allowed),
+            None => self.settings.notifications.remove(origin),
+        };
+        self.save_settings();
+        crate::settings_window::sync(&self.settings);
+        let view = self.tabs.all().find_map(|t| match &t.live {
+            Live::Ready(web) if !t.private => Some(web.webview.clone()),
+            _ => None,
+        });
+        if let Some(view) = view {
+            notify_watch::set_in_profile(&view, origin, allowed);
         }
     }
 

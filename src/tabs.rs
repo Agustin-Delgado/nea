@@ -34,6 +34,9 @@ pub struct Tab<W> {
     /// the view; the tab keeps it for the next view after a sleep or a
     /// crash. It is not saved in the session.
     pub zoom: f64,
+    /// Its sound is off. The engine keeps it in the view; the tab keeps it
+    /// for the next view after a sleep or a crash.
+    pub muted: bool,
     /// The space it belongs to (`spaces`).
     pub space: u64,
 }
@@ -173,6 +176,7 @@ impl<W> TabList<W> {
                 test: false,
                 group: None,
                 zoom: 1.0,
+                muted: false,
                 space: self.space,
             },
         );

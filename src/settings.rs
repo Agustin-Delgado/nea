@@ -76,6 +76,10 @@ pub struct Settings {
     /// The bookmarks bar: chips under a top strip, tiles at the top of the
     /// column. It shows only when there is a bookmark.
     pub show_bookmarks_bar: bool,
+    /// Tabs on top: the toolbar row under the tabs, with the address as a
+    /// pill that is typed in (Ctrl+L, Ctrl+T). Off: back, forward and
+    /// reload go on the tabs' row, and the field opens over the page.
+    pub show_address_bar: bool,
     /// Look for a new version once a day.
     pub check_updates: bool,
     /// Manifest address; empty means the one built in (`updater`).
@@ -116,6 +120,7 @@ impl Default for Settings {
             hover_preview: false,
             load_all_at_start: false,
             show_bookmarks_bar: true,
+            show_address_bar: true,
             check_updates: true,
             update_url: String::new(),
             bench_enabled: false,

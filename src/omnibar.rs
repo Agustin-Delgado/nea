@@ -213,6 +213,9 @@ pub struct Frame {
     pub top: i32,
     pub width: i32,
     pub bottom: i32,
+    /// The field is set over a pill of the window (the toolbar's address)
+    /// this high: it takes the pill's height and place, and does not slide.
+    pub field: Option<i32>,
 }
 
 /// The measures the layout needs, in device pixels.
@@ -222,12 +225,33 @@ struct Metrics {
     row: i32,
     pad: i32,
     list_radius: f32,
+    /// The glass's column at the field's left.
+    glass: i32,
+    /// Set over a pill of the window (`Frame::field`).
+    inline: bool,
 }
 
 impl Metrics {
     fn at(scale: f32) -> Self {
         let px = |v: f32| (v * scale).round() as i32;
-        Self { field: px(FIELD_HEIGHT), row: px(ROW_HEIGHT), pad: px(LIST_PAD), list_radius: LIST_RADIUS * scale }
+        Self {
+            field: px(FIELD_HEIGHT),
+            row: px(ROW_HEIGHT),
+            pad: px(LIST_PAD),
+            list_radius: LIST_RADIUS * scale,
+            glass: px(GLASS_COLUMN),
+            inline: false,
+        }
+    }
+
+    /// For `frame`: a field `frame.field` high has its glass where the
+    /// pill under it has its icon.
+    fn for_frame(scale: f32, frame: Frame) -> Self {
+        let m = Self::at(scale);
+        match frame.field {
+            Some(field) => Self { field, glass: field + (6.0 * scale).round() as i32, inline: true, ..m },
+            None => m,
+        }
     }
 }
 
@@ -995,7 +1019,7 @@ pub struct Omnibar {
     /// The font the other controls use (the edit has its own).
     ui_font: HFONT,
     rows: usize,
-    metrics: Metrics,
+    metrics: Cell<Metrics>,
     scale: f32,
     /// The edit's text line, for centring it in the pill.
     line_height: i32,
@@ -1026,7 +1050,7 @@ impl Omnibar {
             owner,
             ui_font: HFONT::default(),
             rows: 0,
-            metrics: Metrics::at(1.0),
+            metrics: Cell::new(Metrics::at(1.0)),
             scale: 1.0,
             line_height: 19,
             visible_rows: usize::MAX,
@@ -1176,7 +1200,7 @@ impl Omnibar {
     /// the one other controls use; this one is the field's own).
     pub fn set_font(&mut self, font: HFONT, scale: f32) {
         self.ui_font = font;
-        self.metrics = Metrics::at(scale);
+        self.metrics.set(Metrics::at(scale));
         self.scale = scale;
         LOOK.with(|l| l.set(l.get().map(|(p, _)| (p, scale))));
         self.apply_font();
@@ -1203,7 +1227,7 @@ impl Omnibar {
             SelectObject(dc, before);
             ReleaseDC(Some(self.edit), dc);
             // Owner-drawn rows: their height is ours, not the font's.
-            SendMessageW(self.list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(self.metrics.row as isize)));
+            SendMessageW(self.list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(self.metrics.get().row as isize)));
         }
     }
 
@@ -1327,10 +1351,11 @@ impl Omnibar {
     }
 
     pub fn place(&self, frame: Frame) {
-        let layout = layout(self.position, frame, self.metrics, self.rows, self.visible_rows);
+        let m = Metrics::for_frame(self.scale, frame);
+        self.metrics.set(m);
+        let layout = layout(self.position, frame, m, self.rows, self.visible_rows);
         let before = self.layout.replace(Some(layout));
-        let m = self.metrics;
-        let glass = (GLASS_COLUMN * self.scale).round() as i32;
+        let glass = m.glass;
         let (width, height) = (layout.width(), layout.height());
         let line = self.line_height.min(m.field);
         unsafe {
@@ -1474,7 +1499,7 @@ impl Omnibar {
         let (w, h) = (layout.width(), layout.height());
         let mut content = Canvas::new(w, h)?;
         let rect = RECT { left: 0, top: 0, right: w, bottom: h };
-        let m = self.metrics;
+        let m = self.metrics.get();
         SURFACES
             .with(|s| s.borrow_mut().0.paint(content.dc, rect, |g| paint_panel(g, rect, &layout, m, &palette, scale)));
         let mut origin = RECT::default();
@@ -1536,7 +1561,7 @@ impl Omnibar {
             height: bh,
             at: POINT { x: layout.panel.left + clip.left, y: layout.panel.top + clip.top },
             pivot: pivot(self.position, panel),
-            slide: slide(self.position, self.scale) as f32,
+            slide: if self.metrics.get().inline { 0.0 } else { slide(self.position, self.scale) as f32 },
         })
     }
 
@@ -1692,7 +1717,7 @@ impl Omnibar {
             let _ = GetWindowRect(self.popup, &mut rect);
         }
         let field_top = self.layout.get().map_or(0, |l| l.field_top);
-        POINT { x: rect.left, y: rect.top + field_top + self.metrics.field }
+        POINT { x: rect.left, y: rect.top + field_top + self.metrics.get().field }
     }
 
     pub fn text(&self) -> String {
@@ -1927,7 +1952,8 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rect = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rect);
-                let placed = INSTANCE.with(|i| i.get()).and_then(|o| (*o).layout.get().map(|l| (l, (*o).metrics)));
+                let placed =
+                    INSTANCE.with(|i| i.get()).and_then(|o| (*o).layout.get().map(|l| (l, (*o).metrics.get())));
                 if let (Some((palette, scale)), Some((layout, metrics))) = (LOOK.with(|l| l.get()), placed) {
                     // Only what is in sight: the list covers most of the
                     // panel, and a software target draws each pixel it is
@@ -2003,7 +2029,7 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 /// in from the edges as far as the rows are.
 fn paint_panel(g: &Painter, rect: RECT, layout: &Layout, m: Metrics, pal: &Palette, scale: f32) {
     g.fill(rect.into(), pal.field);
-    let column = GLASS_COLUMN * scale;
+    let column = m.glass as f32;
     let (cx, cy) = (column * 0.55 - scale, layout.field_top as f32 + m.field as f32 / 2.0 - scale);
     let r = 5.5 * scale;
     let ink = Color::from(pal.ink_muted);

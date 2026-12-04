@@ -56,7 +56,8 @@ impl App {
         let theme_changed = settings.theme != self.settings.theme;
         let shortcuts_changed = settings.shortcuts != self.settings.shortcuts;
         let split_changed = settings.split_view != self.settings.split_view;
-        let bar_changed = settings.show_bookmarks_bar != self.settings.show_bookmarks_bar;
+        let bar_changed = settings.show_bookmarks_bar != self.settings.show_bookmarks_bar
+            || settings.show_address_bar != self.settings.show_address_bar;
         let bench_changed = settings.bench_enabled != self.settings.bench_enabled;
         let trackers_changed = settings.block_trackers != self.settings.block_trackers;
         let forgotten: Vec<String> =

@@ -138,6 +138,11 @@ const MENU_SPLIT: usize = 40;
 const MENU_UNSPLIT: usize = 41;
 const MENU_TAB_LAYOUT: usize = 42;
 const MENU_COMPACT: usize = 43;
+const MENU_MUTE: usize = 44;
+const MENU_NOTIFY_ALLOW: usize = 45;
+const MENU_NOTIFY_BLOCK: usize = 46;
+const MENU_NOTIFY_ASK: usize = 47;
+const MENU_CLEAR_SITE: usize = 48;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -1326,7 +1331,7 @@ impl App {
             return;
         }
         let metrics = Metrics { scale: self.scale };
-        self.layout = tabbar::layout_chrome(
+        self.layout = tabbar::layout_chrome_with(
             &self.tab_infos(),
             &self.group_infos(),
             width,
@@ -1340,6 +1345,7 @@ impl App {
             self.update.is_some(),
             self.space_mark_width(),
             self.profiles_shown(),
+            self.settings.show_address_bar,
         );
         self.place_bookmarks();
         if self.fullscreen.on() {
@@ -2461,6 +2467,9 @@ impl App {
                 if tab.zoom != 1.0 {
                     web.set_zoom(tab.zoom);
                 }
+                if tab.muted {
+                    web.set_muted(true);
+                }
                 let url = if tab.url.is_empty() { "about:blank".to_string() } else { tab.url.clone() };
                 // A tab that a page opened gets its page from the engine.
                 if !self.answer_opening(id, &web.webview) {
@@ -2939,6 +2948,11 @@ impl App {
                 self.close_omnibar();
                 self.open_omnibar(Mode::Address);
             }
+            Some(Hit::SiteInfo) => {
+                self.close_omnibar();
+                self.motion.press(tabbar::HoverKey::SiteInfo);
+                self.site_menu();
+            }
             Some(Hit::Group(group)) => self.group_mouse_down(group, x, y),
             Some(Hit::SpaceMark) => self.space_mouse_down(x, y),
             Some(Hit::Profile) => {
@@ -3030,6 +3044,7 @@ impl App {
         menu.item(MENU_DUPLICATE, &self.with_chord("Duplicate tab", Command::DuplicateTab));
         menu.item(MENU_DETACH, &self.with_chord("Move to new window", Command::DetachTab))
             .enabled(self.tabs.count() > 1);
+        menu.check(MENU_MUTE, "Mute tab", tab.muted);
         menu.check(MENU_KEEP_AWAKE, "Keep site awake (uses more memory)", awake);
         if let Some(on) = shielded {
             menu.check(MENU_SHIELD, "Block ads on this site", on);
@@ -3085,6 +3100,7 @@ impl App {
                 self.relayout_soft();
             }
             MENU_DUPLICATE => self.run(Command::DuplicateTab),
+            MENU_MUTE => self.toggle_mute(id),
             MENU_KEEP_AWAKE => self.run(Command::KeepAwake),
             MENU_SHIELD => self.run(Command::ToggleShield),
             MENU_POPUPS => self.run(Command::TogglePopups),
@@ -3127,6 +3143,77 @@ impl App {
     // ---------- the single field ----------
 
     /// The column of the focused page the field may float in (screen px).
+    /// The site info menu, under the icon of the address pill: what the
+    /// live page's site may do, and its data.
+    fn site_menu(&mut self) {
+        let Some(icon) = self.layout.site_info() else { return };
+        let Some(tab) = self.tabs.active_tab() else { return };
+        let (id, url, private, muted) = (tab.id, tab.url.clone(), tab.private, tab.muted);
+        let host = omnibox::display_host(&url).to_string();
+        if host.is_empty() {
+            return;
+        }
+        let secure = url.starts_with("https://");
+        let origin = crate::notifications::origin_of(&url);
+        let site = if private { "" } else { shield::site_key(&url) };
+        let mut menu = Menu::new();
+        menu.note(&host);
+        menu.note(if secure { "Connection is secure" } else { "Connection is not secure" });
+        menu.separator();
+        if let Some(origin) = origin.as_deref().filter(|_| !private) {
+            let decided = self.notify_decision(origin, false);
+            let mut notify = Menu::new();
+            notify.check(MENU_NOTIFY_ALLOW, "Allow", decided == Some(true));
+            notify.check(MENU_NOTIFY_BLOCK, "Block", decided == Some(false));
+            notify.check(MENU_NOTIFY_ASK, "Ask", decided.is_none());
+            menu.submenu("Notifications", notify);
+        }
+        if !site.is_empty() {
+            menu.check(MENU_SHIELD, "Block ads and trackers", !self.settings.shield_disabled.contains(site));
+        }
+        menu.check(MENU_POPUPS, "Allow pop-ups", self.popups_allowed_for(&url, private));
+        if !private {
+            menu.check(MENU_KEEP_AWAKE, "Keep site awake (uses more memory)", self.keeps_awake(&url));
+        }
+        menu.check(MENU_MUTE, "Mute tab", muted);
+        if origin.is_some() {
+            menu.separator();
+            menu.item(MENU_CLEAR_SITE, "Delete cookies and site data");
+        }
+        let chosen = self.show_menu(menu, icon.left, icon.bottom + (4.0 * self.scale).round() as i32);
+        let notify = |app: &mut Self, allowed| {
+            if let Some(origin) = &origin {
+                app.notify_set(origin, allowed);
+            }
+        };
+        match chosen {
+            MENU_NOTIFY_ALLOW => notify(self, Some(true)),
+            MENU_NOTIFY_BLOCK => notify(self, Some(false)),
+            MENU_NOTIFY_ASK => notify(self, None),
+            MENU_SHIELD => self.run(Command::ToggleShield),
+            MENU_POPUPS => self.run(Command::TogglePopups),
+            MENU_KEEP_AWAKE => self.run(Command::KeepAwake),
+            MENU_MUTE => self.toggle_mute(id),
+            MENU_CLEAR_SITE => {
+                if let (Some(origin), Some(Live::Ready(web))) = (&origin, self.tabs.get(id).map(|t| &t.live)) {
+                    web.clear_site_data(origin);
+                }
+            }
+            _ => {}
+        }
+        self.invalidate();
+    }
+
+    /// Turns the sound of a tab off, or on again.
+    fn toggle_mute(&mut self, id: u64) {
+        let Some(tab) = self.tabs.get_mut(id) else { return };
+        tab.muted = !tab.muted;
+        if let Live::Ready(web) = &tab.live {
+            web.set_muted(tab.muted);
+        }
+        self.invalidate();
+    }
+
     fn omnibar_frame(&self) -> crate::omnibar::Frame {
         let content = self.focused_pane();
         let px = |v: f32| (v * self.scale).round() as i32;
@@ -3134,9 +3221,9 @@ impl App {
         let mut left = content.left + (content.width() - width) / 2;
         let gap = px(crate::omnibar::EDGE_GAP);
         let mut top = POINT { x: left, y: content.top + gap };
-        // A top strip's toolbar: the field opens over its address pill.
-        if let Some(address) = self.layout.address.filter(|_| !self.layout.vertical && self.mode == Some(Mode::Address))
-        {
+        // A top strip's toolbar: the field is the address pill itself.
+        let pill = self.pill_field();
+        if let Some(address) = pill {
             width = address.width().max(px(240.0));
             left = address.left;
             top = POINT { x: left, y: address.top };
@@ -3146,7 +3233,14 @@ impl App {
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut top);
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut bottom);
         }
-        crate::omnibar::Frame { left: top.x, top: top.y, width, bottom: bottom.y }
+        crate::omnibar::Frame { left: top.x, top: top.y, width, bottom: bottom.y, field: pill.map(|a| a.height()) }
+    }
+
+    /// The toolbar's address pill, when the field of the mode open now is
+    /// typed in it: an address, or a new tab's.
+    fn pill_field(&self) -> Option<tabbar::Rect> {
+        let typed_there = matches!(self.mode, Some(Mode::Address | Mode::NewTab | Mode::NewPrivateTab));
+        self.layout.address.filter(|_| !self.layout.vertical && typed_there)
     }
 
     fn place_omnibar(&self) {
@@ -3207,7 +3301,11 @@ impl App {
             Mode::Panel(_) => self.omnibar.set_list_mode(panel_ui::PANEL_VISIBLE_ROWS, true),
             _ => self.omnibar.set_list_mode(usize::MAX, false),
         }
-        let position = crate::omnibar::position_for(self.settings.field_position, mode == Mode::Find);
+        let position = if self.pill_field().is_some() {
+            crate::settings::FieldPosition::Top
+        } else {
+            crate::omnibar::position_for(self.settings.field_position, mode == Mode::Find)
+        };
         // A list that shows at once opens with its rows: the field is
         // placed, shaped and drawn once, not empty and then again.
         let rows = match mode {

@@ -118,7 +118,9 @@ table marks the items that this method cannot test.
 
 | Feature | Status |
 |---|---|
-| One field for addresses and searches | Verified. Nea sends nothing until Enter. The live page's address is always on screen: a field under the caption row of the column, or a round pill in the toolbar under the tabs of a top strip. A click on it opens the field (on a top strip, over the pill). A test clicked both with the real mouse. |
+| One field for addresses and searches | Verified. Nea sends nothing until Enter. The live page's address is always on screen: a field under the caption row of the column, or a round pill in the toolbar under the tabs of a top strip. A click on it opens the field. On a top strip, a click, Ctrl+L and Ctrl+T type in the pill itself; the setting "Address bar under tabs on top" (Settings → General) turns the toolbar off, and the field opens over the page. A test clicked both with the real mouse. |
+| Site menu | Done, a person checks it. The icon at the left end of the address pill opens it: the host, whether the connection is secure, notifications (allow, block, ask), "Block ads and trackers", "Allow pop-ups", "Keep site awake", "Mute tab" and "Delete cookies and site data" (cookies, storage, cache and service workers of the origin; the page loads again). |
+| Mute a tab | Done, a person checks it. "Mute tab" in the tab menu and in the site menu. The tab stays muted after it sleeps or its page crashes; not after a restart. |
 | Suggestions from the local history | Verified (suggestions and inline completion). |
 | Tab strip on top or on the side, collapsible column | Verified. Select it in Settings → Tabs → Position, in the right-click menu of the tab strip or the window, or with Ctrl+Shift+S. |
 | Column with icons only | Verified: the layout (unit tests) and the switch with the shortcut (Ctrl+Alt+S). The column is 56 px wide and shows one icon for each tab. The window's buttons, back, forward, reload and the gear go to a slim row over the column and the page. A group shows as a short bar of its color. A tab has no cross: close it with a middle click or Ctrl+W. The bookmarks bar does not show. |
@@ -348,10 +350,12 @@ The bookmarks bar shows your bookmarks above the tabs, as Safari and Arc do.
 It shows only when you have one or more bookmarks. Ctrl+D bookmarks
 the current page.
 
-- **Tab strip on top:** a slim bar (28 px) under the strip. Each bookmark is
+- **Tab strip on top:** on the toolbar, after the address. Each bookmark is
   a chip with the icon of the site and the title. A long title stops at
-  160 px. The bookmarks that do not fit go into the **»** menu at the right
-  end. The page moves down by the height of the bar.
+  160 px. The address keeps at least half of the row; the bookmarks that do
+  not fit go into the **»** menu at the right end. With the toolbar off, the
+  bookmarks are a slim bar (28 px) under the strip, and the page moves down
+  by its height.
 - **Tab strip on the side:** square tiles at the top of the column, above
   the tabs, as the favorites of Arc. Each tile shows the icon of the site,
   or its initial. The tiles fill the width of the column, with up to three

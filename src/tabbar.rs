@@ -33,6 +33,9 @@ pub enum Hit {
     /// The address of the live page, at the top of the column: a click
     /// opens the field on it.
     Address,
+    /// The icon at the left end of the toolbar's address pill: the site's
+    /// information and its permissions.
+    SiteInfo,
     /// The zoom level of the page, shown when it is not 100 %. A click sets
     /// it back to 100 %.
     Zoom,
@@ -356,6 +359,7 @@ pub fn layout_with(
 /// shows the space mark (two spaces or more). `profile`: the strip shows
 /// the profile's button (two profiles or more). `compact`: a column shows
 /// only the icons (refer to `layout_compact`).
+#[cfg(all(test, nea_tests))]
 #[allow(clippy::too_many_arguments)]
 pub fn layout_chrome(
     tabs: &[TabInfo],
@@ -371,6 +375,32 @@ pub fn layout_chrome(
     update: bool,
     space_mark: Option<i32>,
     profile: bool,
+) -> Layout {
+    layout_chrome_with(
+        tabs, groups, width, height, vertical, collapsed, compact, m, extensions, zoom, update, space_mark, profile,
+        true,
+    )
+}
+
+/// `layout_chrome`; `toolbar`: a top strip has the toolbar row (back,
+/// forward, reload, the address pill and the controls) under its tabs.
+/// Without it, all of that is on the tabs' row.
+#[allow(clippy::too_many_arguments)]
+pub fn layout_chrome_with(
+    tabs: &[TabInfo],
+    groups: &[GroupInfo],
+    width: i32,
+    height: i32,
+    vertical: bool,
+    collapsed: bool,
+    compact: bool,
+    m: &Metrics,
+    extensions: Option<usize>,
+    zoom: Option<u32>,
+    update: bool,
+    space_mark: Option<i32>,
+    profile: bool,
+    toolbar: bool,
 ) -> Layout {
     if collapsed {
         // No tabs, but the window still needs its buttons and somewhere to
@@ -402,8 +432,11 @@ pub fn layout_chrome(
         layout_compact(tabs, groups, width, height, m)
     } else if vertical {
         layout_vertical(tabs, groups, width, height, m)
-    } else {
+    } else if toolbar {
         layout_horizontal(tabs, groups, width, height, m)
+    } else {
+        let controls = extensions.map_or(0, |n| m.px(SETTINGS_W + 2) + shown_marks(n, width / 4, m) as i32 * m.px(30));
+        layout_one_row(tabs, groups, width, height, m, controls + chips)
     };
     if vertical {
         make_card(&mut layout, m);
@@ -416,7 +449,7 @@ pub fn layout_chrome(
     if profile {
         place_profile(&mut layout, m);
     }
-    if !vertical {
+    if !vertical && toolbar {
         place_address_bar(&mut layout, m);
     }
     if let Some(name_w) = space_mark.filter(|_| vertical && !compact) {
@@ -545,7 +578,7 @@ const SETTINGS_W: i32 = 30;
 /// back, forward, reload, the gear (a tab's height).
 const CONTROL_H: i32 = 28;
 /// A tab's height on a top strip.
-const TOP_TAB_H: i32 = 30;
+const TOP_TAB_H: i32 = 28;
 /// Back, forward and reload: a pinned tab's width, a hair narrower.
 const NAV_W: i32 = 28;
 
@@ -601,17 +634,89 @@ fn layout_horizontal(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height:
     // Two rows. The tabs, floating as pills, with + after them and the
     // window's buttons at the right end; under them the toolbar: back,
     // forward and reload, the address field, and the controls at the right
-    // (placed after this, beside the gear).
+    // (placed after this, beside the gear). The same air above the tabs,
+    // between them and the toolbar's controls, and under those.
+    // The same air at the left and right ends, too.
     let edge = m.px(TOP_EDGE);
-    let tab_row = 2 * edge + m.px(TOP_TAB_H);
-    let bar = tab_row + m.px(TOOLBAR_H);
-    let pad = m.px(8);
+    let pad = edge;
+    let item_top = edge;
+    let item_bottom = item_top + m.px(TOP_TAB_H);
+    let tab_row = item_bottom + edge / 3;
+    let tool_top = item_bottom + edge;
+    let tool_bottom = tool_top + m.px(CONTROL_H);
+    let bar = tool_bottom + edge;
+    // The window's buttons on the tabs' line.
+    let frame = Frame::new(Rect::new(0, 0, width, item_bottom + item_top), m.px(frame::LEAD), m.scale);
+    let nav = nav_row(pad, tool_top, tool_bottom, m);
+    let settings = Rect::new(width - pad - m.px(SETTINGS_W), tool_top, width - pad, tool_bottom);
+    let reserved = (width - frame.left()) + m.px(frame::NAV_LEAD) + m.px(DRAG_ROOM);
+    let (items, labels, new_tab) = lay_top_tabs(tabs, groups, pad, width - reserved, (item_top, item_bottom), m);
+    Layout {
+        strip: Rect::new(0, 0, width, bar),
+        tab_row,
+        content: Rect::new(0, bar, width, height.max(bar)),
+        items,
+        labels,
+        new_tab,
+        vertical: false,
+        frame,
+        nav,
+        settings,
+        ..Default::default()
+    }
+}
+
+/// A top strip without its toolbar: one row with back, forward and
+/// reload at its left, then the tabs, and the controls and the window's
+/// buttons at its right. `controls`: what the extensions and the chips
+/// take left of the gear.
+fn layout_one_row(
+    tabs: &[TabInfo],
+    groups: &[GroupInfo],
+    width: i32,
+    height: i32,
+    m: &Metrics,
+    controls: i32,
+) -> Layout {
+    let edge = m.px(TOP_EDGE);
+    let pad = edge;
+    let (item_top, item_bottom) = (edge, edge + m.px(TOP_TAB_H));
+    let bar = item_bottom + edge;
+    let frame = Frame::new(Rect::new(0, 0, width, bar), m.px(frame::LEAD), m.scale);
+    let nav = nav_row(pad, item_top, item_bottom, m);
+    let right = frame.left() - m.px(frame::NAV_LEAD);
+    let settings = Rect::new(right - m.px(SETTINGS_W), item_top, right, item_bottom);
+    let end = settings.left - m.px(2) - controls - m.px(DRAG_ROOM);
+    let (items, labels, new_tab) = lay_top_tabs(tabs, groups, nav[2].right + pad, end, (item_top, item_bottom), m);
+    Layout {
+        strip: Rect::new(0, 0, width, bar),
+        tab_row: bar,
+        content: Rect::new(0, bar, width, height.max(bar)),
+        items,
+        labels,
+        new_tab,
+        vertical: false,
+        frame,
+        nav,
+        settings,
+        ..Default::default()
+    }
+}
+
+/// The tabs of a top strip from `start`, sized so they and + end by `end`
+/// (each between 44 px and `TOP_TAB_MAX_W`), with each group's label
+/// before its first tab: the tabs, the labels and the + button.
+fn lay_top_tabs(
+    tabs: &[TabInfo],
+    groups: &[GroupInfo],
+    start: i32,
+    end: i32,
+    (item_top, item_bottom): (i32, i32),
+    m: &Metrics,
+) -> (Vec<Item>, Vec<Label>, Rect) {
     let gap = m.px(2);
     let pinned_w = m.px(36);
     let plus_w = m.px(30);
-    let item_top = edge;
-    let item_bottom = tab_row - edge;
-
     let pinned = tabs.iter().filter(|t| t.pinned).count() as i32;
     let folded = |t: &TabInfo| group_of(t, groups).is_some_and(|g| g.collapsed);
     let normal = tabs.iter().filter(|t| !t.pinned && !folded(t)).count() as i32;
@@ -625,16 +730,7 @@ fn layout_horizontal(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height:
             previous = group.map(|g| g.id);
         }
     }
-    let frame = Frame::new(Rect::new(0, 0, width, tab_row), m.px(frame::LEAD), m.scale);
-    // The toolbar's controls keep the row's pad under them and at the
-    // right of the gear: the corner is square.
-    let tool_bottom = bar - pad;
-    let tool_top = tool_bottom - m.px(CONTROL_H);
-    let nav = nav_row(pad, tool_top, tool_bottom, m);
-    let settings = Rect::new(width - pad - m.px(SETTINGS_W), tool_top, width - pad, tool_bottom);
-    let start = pad;
-    let reserved = (width - frame.left()) + m.px(frame::NAV_LEAD) + m.px(DRAG_ROOM);
-    let available = width - start - plus_w - pinned * (pinned_w + gap) - normal * gap - labels_w - reserved;
+    let available = end - start - plus_w - pinned * (pinned_w + gap) - normal * gap - labels_w;
     let normal_w = if normal > 0 { (available / normal).clamp(m.px(44), m.px(TOP_TAB_MAX_W)) } else { 0 };
 
     let mut x = start;
@@ -670,20 +766,8 @@ fn layout_horizontal(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height:
         items.push(Item { id: tab.id, rect, close, pinned: tab.pinned, group: id, hidden: false });
         x += w + gap;
     }
-    let new_tab = Rect::new(x, item_top, (x + plus_w).min(width), item_bottom);
-    Layout {
-        strip: Rect::new(0, 0, width, bar),
-        tab_row,
-        content: Rect::new(0, bar, width, height.max(bar)),
-        items,
-        labels,
-        new_tab,
-        vertical: false,
-        frame,
-        nav,
-        settings,
-        ..Default::default()
-    }
+    let new_tab = Rect::new(x, item_top, x + plus_w, item_bottom);
+    (items, labels, new_tab)
 }
 
 fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i32, m: &Metrics) -> Layout {
@@ -807,11 +891,12 @@ const PINNED_PER_ROW: i32 = 3;
 const PINNED_GAP: i32 = 6;
 /// The tabs of a top strip: this wide at most.
 const TOP_TAB_MAX_W: i32 = 220;
-/// A top strip's rows: the air above and under its tabs, then the
-/// toolbar's height and its address pill's.
-const TOP_EDGE: i32 = 4;
-const TOOLBAR_H: i32 = 40;
-const ADDRESS_BAR_H: i32 = 32;
+/// A top strip's air: above the tabs, between the tabs and the toolbar,
+/// and under the toolbar. The same each time, so no row looks pressed
+/// against its neighbour.
+const TOP_EDGE: i32 = 6;
+/// The address pill of the toolbar: as high as the controls beside it.
+const ADDRESS_BAR_H: i32 = CONTROL_H;
 
 /// An address as the strip shows it: the host, then the rest (path and
 /// query), without the scheme and a leading "www.".
@@ -905,6 +990,13 @@ fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i3
 const COMPACT_CELL: i32 = 40;
 
 impl Layout {
+    /// The site icon at the left end of the toolbar's address pill (a top
+    /// strip): a square of the pill's height, and a little more.
+    pub fn site_info(&self) -> Option<Rect> {
+        let a = self.address.filter(|_| !self.vertical)?;
+        Some(Rect::new(a.left, a.top, a.left + a.height() + a.height() / 4, a.bottom))
+    }
+
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
         if let Some(button) = self.frame.button_at(x, y) {
             return Some(Hit::Window(button));
@@ -934,6 +1026,9 @@ impl Layout {
         }
         if let Some(hit) = self.bookmarks.hit(x, y) {
             return Some(hit);
+        }
+        if self.site_info().is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::SiteInfo);
         }
         if self.address.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Address);
@@ -1070,6 +1165,12 @@ fn paint_strip(g: &Painter, p: &Paint) {
 pub fn tabs_area(layout: &Layout, scale: f32) -> RectF {
     if layout.vertical || layout.strip.width() == 0 {
         return RectF::from(layout.strip);
+    }
+    if layout.address.is_none() {
+        // One row: between reload and the controls.
+        let left = layout.nav[2].right + frame::px(2, scale);
+        let right = leftmost_control(layout).left - frame::px(2, scale);
+        return RectF::new(left as f32, 0.0, right.max(left) as f32, layout.tab_row as f32);
     }
     let right = layout.frame.left() - frame::px(2, scale);
     RectF::new(0.0, 0.0, right as f32, layout.tab_row as f32)
@@ -1565,9 +1666,22 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
         let ground = pal.tab_hover.mix(pal.tab_active, over).mix(pal.pin_live, pressed);
         g.round(rect, rect.height() / 2.0, ground);
         let url = p.tabs.iter().find_map(|t| t.address);
-        let (_, cy) = rect.center();
-        if url.is_some_and(|u| u.starts_with("https://")) {
-            draw_lock(g, rect.left + px(18.0), cy, pal.ink_muted.into(), p.scale);
+        if let Some(icon) = p.layout.site_info().filter(|_| url.is_some()) {
+            // The site's settings (Chrome's page info): a round ground of
+            // its own under the pointer, in the pill.
+            let icon = RectF::from(icon);
+            let (cx, cy) = (icon.left + icon.height() / 2.0 + px(4.0), icon.center().1);
+            let d = icon.height() - px(6.0);
+            let spot = RectF::new(cx - d / 2.0, cy - d / 2.0, cx + d / 2.0, cy + d / 2.0);
+            let over = p.motion.hover(HoverKey::SiteInfo);
+            let pressed = p.motion.pressed(HoverKey::SiteInfo);
+            if over + pressed > 0.0 {
+                let under = pal.tab_active.mix(pal.pin_live, pressed);
+                g.round(spot, d / 2.0, Color::from(under).with_alpha((over + pressed).min(1.0)));
+            }
+            let secure = url.is_some_and(|u| u.starts_with("https://") || !u.contains("://"));
+            let ink = if secure { pal.ink_muted } else { pal.ink };
+            draw_tune(g, cx, cy, ink.into(), p.scale);
         }
         let inner = RectF::new(rect.left + px(36.0), rect.top, rect.right - px(36.0), rect.bottom);
         let font = Font::new(px(size::TEXT), size::REGULAR, Align::Center);
@@ -1589,6 +1703,19 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
     match url {
         Some(url) => draw_address(g, url, text, font, pal.ink.into(), pal.ink_muted.into()),
         None => g.text("Search or enter address", text, font, pal.ink_muted),
+    }
+}
+
+/// Two sliders, 12 px wide, centred on (`cx`, `cy`): the site's settings.
+fn draw_tune(g: &Painter, cx: f32, cy: f32, ink: Color, scale: f32) {
+    let s = |v: f32| v * scale;
+    let w = s(1.4);
+    let r = s(2.2);
+    for (dy, knob) in [(-3.0, 2.5), (3.0, -2.5)] {
+        let (y, kx) = (cy + s(dy), cx + s(knob));
+        g.line((cx - s(6.0), y), (kx - r, y), w, ink);
+        g.line((kx + r, y), (cx + s(6.0), y), w, ink);
+        g.arc(kx, y, r, 0.0, std::f32::consts::TAU - 0.01, w, ink);
     }
 }
 
@@ -1774,6 +1901,7 @@ pub enum HoverKey {
     Nav(NavButton),
     Settings,
     Address,
+    SiteInfo,
     Zoom,
     Update,
     SpaceMark,
@@ -1795,6 +1923,7 @@ impl HoverKey {
             Hit::Nav(b) => [Some(HoverKey::Nav(b)), None],
             Hit::Settings => [Some(HoverKey::Settings), None],
             Hit::Address => [Some(HoverKey::Address), None],
+            Hit::SiteInfo => [Some(HoverKey::SiteInfo), Some(HoverKey::Address)],
             Hit::Zoom => [Some(HoverKey::Zoom), None],
             Hit::Update => [Some(HoverKey::Update), None],
             Hit::SpaceMark => [Some(HoverKey::SpaceMark), None],

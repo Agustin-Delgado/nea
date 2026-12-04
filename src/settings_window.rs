@@ -90,6 +90,8 @@ const ID_STATUS: i32 = 139;
 const ID_VERSION: i32 = 140;
 const ID_BOOKMARKS_BAR: i32 = 141;
 const ID_BOOKMARKS_BAR_LABEL: i32 = 142;
+const ID_ADDRESS_BAR: i32 = 192;
+const ID_ADDRESS_BAR_LABEL: i32 = 193;
 const ID_NOTIFY_NOTE: i32 = 143;
 const ID_NOTIFY_FORGET: i32 = 144;
 const ID_PROFILES_LIST: i32 = 145;
@@ -207,6 +209,7 @@ struct State {
     preview: HWND,
     load_all: HWND,
     bookmarks_bar: HWND,
+    address_bar: HWND,
     awake_list: HWND,
     awake_edit: HWND,
     key_search: HWND,
@@ -956,10 +959,11 @@ fn controls() -> Vec<Spec> {
     s.check(ID_SPLIT, ID_SPLIT_LABEL, "Split view", x + 262, 210, 262);
     s.check(ID_PREVIEW, ID_PREVIEW_LABEL, "Page preview on hover", x, 246, 250);
     s.check(ID_BOOKMARKS_BAR, ID_BOOKMARKS_BAR_LABEL, "Show bookmarks bar", x + 262, 246, 262);
-    s.label("Default search engine (address with {q})", (x, 288, w, 22));
-    s.edit(ID_SEARCH, (x, 312, w, 32));
-    s.note("Open links from other apps in Nea.", (x, 369, w - 188 - 12, 22), -1, 0);
-    s.button("Make Nea the default…", ID_DEFAULT_BROWSER, (x + w - 188, 364, 188, 30));
+    s.check(ID_ADDRESS_BAR, ID_ADDRESS_BAR_LABEL, "Address bar under tabs on top", x, 282, 250);
+    s.label("Default search engine (address with {q})", (x, 324, w, 22));
+    s.edit(ID_SEARCH, (x, 348, w, 32));
+    s.note("Open links from other apps in Nea.", (x, 405, w - 188 - 12, 22), -1, 0);
+    s.button("Make Nea the default…", ID_DEFAULT_BROWSER, (x + w - 188, 400, 188, 30));
 
     // Memory: when tabs sleep, and the sites that never do.
     s.page = Some(1);
@@ -1338,6 +1342,7 @@ impl Build {
                         preview: self.item(ID_PREVIEW),
                         load_all: self.item(ID_LOAD_ALL),
                         bookmarks_bar: self.item(ID_BOOKMARKS_BAR),
+                        address_bar: self.item(ID_ADDRESS_BAR),
                         awake_list: self.item(ID_AWAKE_LIST),
                         awake_edit: self.item(ID_AWAKE_EDIT),
                         key_search: self.item(ID_KEY_SEARCH),
@@ -1486,6 +1491,8 @@ fn fill_fields(st: &mut State) {
         SendMessageW(st.split, BM_SETCHECK, Some(WPARAM(check as usize)), None);
         SendMessageW(st.preview, BM_SETCHECK, Some(WPARAM(preview as usize)), None);
         SendMessageW(st.bookmarks_bar, BM_SETCHECK, Some(WPARAM(bar as usize)), None);
+        let address = if st.settings.show_address_bar { BST_CHECKED.0 } else { 0 };
+        SendMessageW(st.address_bar, BM_SETCHECK, Some(WPARAM(address as usize)), None);
         let load_all = if st.settings.load_all_at_start { BST_CHECKED.0 } else { 0 };
         SendMessageW(st.load_all, BM_SETCHECK, Some(WPARAM(load_all as usize)), None);
     }
@@ -2034,6 +2041,27 @@ fn toggle_load_all(st: &mut State, flip: bool) -> Outcome {
     Outcome::Changed
 }
 
+/// The address bar of tabs on top, like `toggle_split`.
+fn toggle_address_bar(st: &mut State, flip: bool) -> Outcome {
+    unsafe {
+        if flip {
+            let checked = SendMessageW(st.address_bar, BM_GETCHECK, None, None).0 as u32 == BST_CHECKED.0;
+            let next = if checked { 0 } else { BST_CHECKED.0 };
+            SendMessageW(st.address_bar, BM_SETCHECK, Some(WPARAM(next as usize)), None);
+        }
+        st.settings.show_address_bar = SendMessageW(st.address_bar, BM_GETCHECK, None, None).0 as u32 == BST_CHECKED.0;
+    }
+    status(
+        st,
+        if st.settings.show_address_bar {
+            "Tabs on top have an address bar under them. Ctrl+L and Ctrl+T type in it."
+        } else {
+            "Tabs on top take one row. Ctrl+L opens the field over the page."
+        },
+    );
+    Outcome::Changed
+}
+
 /// The bookmarks bar, like `toggle_split`.
 fn toggle_bookmarks_bar(st: &mut State, flip: bool) -> Outcome {
     unsafe {
@@ -2201,6 +2229,8 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_LOAD_ALL, BN_CLICKED_CODE) => toggle_load_all(st, false),
         (ID_LOAD_ALL_LABEL, STN_CLICKED) => toggle_load_all(st, true),
         (ID_BOOKMARKS_BAR, BN_CLICKED_CODE) => toggle_bookmarks_bar(st, false),
+        (ID_ADDRESS_BAR, BN_CLICKED_CODE) => toggle_address_bar(st, false),
+        (ID_ADDRESS_BAR_LABEL, STN_CLICKED) => toggle_address_bar(st, true),
         (ID_BOOKMARKS_BAR_LABEL, STN_CLICKED) => toggle_bookmarks_bar(st, true),
         (ID_AWAKE_ADD, BN_CLICKED_CODE) => add_awake(st),
         (ID_AWAKE_REMOVE, BN_CLICKED_CODE) => remove_awake(st),

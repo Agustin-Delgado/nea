@@ -578,7 +578,7 @@ impl App {
     /// The layout of another space's list: the active list's, with its tabs.
     fn beside_layout(&self, infos: &[tabbar::TabInfo], groups: &[tabbar::GroupInfo]) -> tabbar::Layout {
         let (width, height) = self.client_size();
-        let mut layout = tabbar::layout_chrome(
+        let mut layout = tabbar::layout_chrome_with(
             infos,
             groups,
             width,
@@ -592,6 +592,7 @@ impl App {
             self.update.is_some(),
             self.space_mark_width(),
             self.profiles_shown(),
+            self.settings.show_address_bar,
         );
         self.place_bookmarks_in(&mut layout);
         layout

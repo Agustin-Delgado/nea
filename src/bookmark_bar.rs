@@ -38,6 +38,10 @@ const COMPACT_SEP_AIR: i32 = 5;
 /// the pinned tabs).
 const COLUMN_PAD: i32 = 8;
 const TILE_AIR: i32 = 6;
+/// On the toolbar: the address pill keeps at least this much, and the air
+/// between it and the first chip.
+const PILL_MIN_W: i32 = 320;
+const PILL_AIR: i32 = 8;
 /// Chips measured at most: past this many, none fits on a screen anyway.
 pub const MEASURED: usize = 64;
 
@@ -80,6 +84,9 @@ pub struct BarLayout {
     pub area: Rect,
     /// Tiles in the column, chips under a top strip.
     pub tiles: bool,
+    /// The chips are on the toolbar's row, after the address pill: the
+    /// pill gave them `area` (its right part).
+    pub in_toolbar: bool,
     /// `items[i]` is the place of bookmark `i`; the rest are behind `more`.
     pub items: Vec<Rect>,
     /// The overflow button, when not all bookmarks fit.
@@ -238,16 +245,46 @@ pub fn place(layout: &mut Layout, count: usize, widths: &[i32], scale: f32) {
         let extra = if layout.compact { m.px(COMPACT_SEP_AIR) } else { 0 };
         let dy = bottom - top + m.px(TILE_AIR) + extra;
         shift_column(layout, dy);
-        layout.bookmarks =
-            BarLayout { area: Rect::new(0, top, layout.strip.right, top + dy), tiles: true, items, more };
+        layout.bookmarks = BarLayout {
+            area: Rect::new(0, top, layout.strip.right, top + dy),
+            tiles: true,
+            in_toolbar: false,
+            items,
+            more,
+        };
+    } else if let Some(address) = layout.address {
+        // On the toolbar, after the address pill: the pill keeps at least
+        // half the row (and `PILL_MIN_W`), and gives the rest it does not need.
+        let (gap, air) = (m.px(GAP), m.px(PILL_AIR));
+        let room = address.width();
+        let wanted = widths.iter().take(count).map(|w| w + gap).sum::<i32>() + air;
+        let least = (room / 2).max(m.px(PILL_MIN_W)).min(room);
+        let pill_right = address.left + (room - wanted).max(least);
+        let chip_top = (address.top + address.bottom - m.px(CHIP_H)) / 2;
+        let (items, more) = lay_chips(widths, count, pill_right + air, chip_top, address.right, scale);
+        layout.bookmarks = BarLayout {
+            area: Rect::new(pill_right, address.top, address.right, address.bottom),
+            tiles: false,
+            in_toolbar: true,
+            items,
+            more,
+        };
+        if let Some(a) = &mut layout.address {
+            a.right = pill_right;
+        }
     } else {
         let top = layout.strip.bottom;
         let h = m.px(BAR_H);
         let edge = m.px(frame::LEAD);
         let chip_top = top + (h - m.px(CHIP_H)) / 2;
         let (items, more) = lay_chips(widths, count, edge, chip_top, layout.strip.right - edge, scale);
-        layout.bookmarks =
-            BarLayout { area: Rect::new(0, top, layout.strip.right, top + h), tiles: false, items, more };
+        layout.bookmarks = BarLayout {
+            area: Rect::new(0, top, layout.strip.right, top + h),
+            tiles: false,
+            in_toolbar: false,
+            items,
+            more,
+        };
         // The band belongs to the strip: its line moves under the band, and
         // a hover in the band repaints with the strip.
         layout.strip.bottom += h;
@@ -258,6 +295,12 @@ pub fn place(layout: &mut Layout, count: usize, widths: &[i32], scale: f32) {
 /// Takes out a bar placed before, so a second `place` does not stack.
 fn unplace(layout: &mut Layout) {
     let bar = std::mem::take(&mut layout.bookmarks);
+    if bar.in_toolbar {
+        if let Some(a) = &mut layout.address {
+            a.right = bar.area.right;
+        }
+        return;
+    }
     let h = bar.area.height();
     if h == 0 {
         return;

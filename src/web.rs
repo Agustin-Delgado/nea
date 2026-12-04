@@ -1076,6 +1076,15 @@ impl WebTab {
         Some(id)
     }
 
+    /// Turns the page's sound off or on.
+    pub fn set_muted(&self, muted: bool) {
+        unsafe {
+            if let Ok(w8) = self.webview.cast::<ICoreWebView2_8>() {
+                let _ = w8.SetIsMuted(muted);
+            }
+        }
+    }
+
     pub fn is_playing_audio(&self) -> bool {
         let mut playing = BOOL(0);
         unsafe {
@@ -1188,6 +1197,26 @@ impl WebTab {
     pub fn reload(&mut self, bounds: RECT) -> bool {
         self.show(bounds);
         unsafe { self.webview.Reload().is_ok() }
+    }
+
+    /// Deletes what `origin` keeps in the profile (cookies, storage, cache,
+    /// service workers) and loads the page again, signed out.
+    pub fn clear_site_data(&self, origin: &str) {
+        let params = serde_json::json!({ "origin": origin, "storageTypes": "all" }).to_string();
+        let webview = self.webview.clone();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+            unsafe {
+                let _ = webview.Reload();
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = self.webview.CallDevToolsProtocolMethod(
+                &HSTRING::from("Storage.clearDataForOrigin"),
+                &HSTRING::from(params),
+                &handler,
+            );
+        }
     }
 
     /// Stops the load: the page keeps what arrived, as with Esc in Chrome.
