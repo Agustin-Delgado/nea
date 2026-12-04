@@ -30,6 +30,9 @@ pub enum Hit {
     Nav(NavButton),
     /// The gear: Settings, always there.
     Settings,
+    /// The address of the live page, at the top of the column: a click
+    /// opens the field on it.
+    Address,
     /// The zoom level of the page, shown when it is not 100 %. A click sets
     /// it back to 100 %.
     Zoom,
@@ -117,6 +120,9 @@ pub struct TabInfo<'a> {
     pub icon: Option<std::rc::Rc<crate::favicon::Icon>>,
     /// Its tab group, if any (see `GroupInfo`).
     pub group: Option<u64>,
+    /// The address of the live tab (None for the others): on a top strip
+    /// the live tab shows it in place of its title, wider than the others.
+    pub address: Option<&'a str>,
 }
 
 /// What the strip needs to know about one tab group.
@@ -264,6 +270,14 @@ pub struct Layout {
     /// The column shows only the icons: a narrow column under a slim caption
     /// row that holds the window's buttons, the page's and the gear.
     pub compact: bool,
+    /// The page is a card: air between it and the window's edges, and round
+    /// corners (`corners`). Not with the tabs hidden, nor in full screen.
+    pub card: bool,
+    /// The live page's address: under the caption row of the column, in
+    /// the toolbar of a top strip.
+    pub address: Option<Rect>,
+    /// A top strip: the bottom of its tabs' row (the toolbar is under it).
+    pub tab_row: i32,
 }
 
 /// The zoom level and where it shows.
@@ -367,8 +381,8 @@ pub fn layout_chrome(
         let row = 2 * edge + m.px(CONTROL_H);
         let caption = Rect::new(0, 0, width, row);
         let frame = Frame::new(caption, edge, m.scale);
-        let nav = nav_row(frame.right() + m.px(frame::NAV_LEAD), edge, row - edge, m);
-        let right = width - edge;
+        let nav = nav_row(edge, edge, row - edge, m);
+        let right = frame.left() - m.px(frame::NAV_LEAD);
         let settings = Rect::new(right - m.px(SETTINGS_W), edge, right, row - edge);
         let mut layout = Layout {
             content: Rect::new(0, row, width, height.max(row)),
@@ -389,8 +403,11 @@ pub fn layout_chrome(
     } else if vertical {
         layout_vertical(tabs, groups, width, height, m)
     } else {
-        layout_horizontal(tabs, groups, width, height, m, extensions, chips)
+        layout_horizontal(tabs, groups, width, height, m)
     };
+    if vertical {
+        make_card(&mut layout, m);
+    }
     if let Some(pinned) = extensions {
         place_extensions(&mut layout, pinned, chips, m);
     }
@@ -398,6 +415,9 @@ pub fn layout_chrome(
     place_update(&mut layout, update, m);
     if profile {
         place_profile(&mut layout, m);
+    }
+    if !vertical {
+        place_address_bar(&mut layout, m);
     }
     if let Some(name_w) = space_mark.filter(|_| vertical && !compact) {
         // On the gear's row, from the column's pad (or the profile's
@@ -412,6 +432,47 @@ pub fn layout_chrome(
         }
     }
     layout
+}
+
+/// The toolbar's address field: a pill from after reload to before the
+/// first control at its right.
+fn place_address_bar(layout: &mut Layout, m: &Metrics) {
+    let end = [layout.profile, layout.update, layout.zoom.map(|z| z.rect), layout.extension_marks.first().copied()]
+        .into_iter()
+        .flatten()
+        .chain([layout.extensions, layout.settings])
+        .filter(|r| r.width() > 0)
+        .map(|r| r.left)
+        .min()
+        .unwrap_or(layout.strip.right);
+    let gear = layout.settings;
+    let (cy, h) = ((gear.top + gear.bottom) / 2, m.px(ADDRESS_BAR_H));
+    let left = layout.nav[2].right + m.px(8);
+    let right = (end - m.px(8)).max(left);
+    layout.address = Some(Rect::new(left, cy - h / 2, right, cy - h / 2 + h));
+}
+
+/// The air between the page card and the window's edges: the column's pad
+/// beside a column, the strip's edge margin under a top strip.
+pub const CARD_AIR: i32 = 8;
+/// The page card's corner.
+pub const CARD_RADIUS: f32 = size::RADIUS_PANEL;
+
+/// Sets the page in from the window's edges: the page is a card on the
+/// shell. Beside the column its top is level with the column's first row
+/// (the caption's controls); under a caption row or a top strip it starts
+/// under it.
+fn make_card(layout: &mut Layout, m: &Metrics) {
+    let c = layout.content;
+    let (air, top) = if layout.vertical {
+        let air = m.px(CARD_AIR);
+        (air, if layout.compact { c.top } else { c.top + air })
+    } else {
+        (m.px(frame::LEAD), c.top)
+    };
+    let left = if layout.vertical { c.left } else { c.left + air };
+    layout.content = Rect::new(left, top, (c.right - air).max(left), (c.bottom - air).max(top));
+    layout.card = true;
 }
 
 /// The zoom chip's width: room for "500%" in the caption type.
@@ -483,6 +544,8 @@ const SETTINGS_W: i32 = 30;
 /// The height of the controls in a caption row: the window's capsule,
 /// back, forward, reload, the gear (a tab's height).
 const CONTROL_H: i32 = 28;
+/// A tab's height on a top strip.
+const TOP_TAB_H: i32 = 30;
 /// Back, forward and reload: a pinned tab's width, a hair narrower.
 const NAV_W: i32 = 28;
 
@@ -495,20 +558,10 @@ fn nav_row(left: i32, top: i32, bottom: i32, m: &Metrics) -> [Rect; 3] {
     })
 }
 
-/// The width of the three, gaps included.
-fn nav_width(m: &Metrics) -> i32 {
-    3 * m.px(NAV_W) + 2 * m.px(2)
-}
-
 /// Room always left free between the last tab (or +) and what sits at the
 /// right of the strip, so the window can be grabbed however many tabs there are.
 /// (Between the window's buttons and back there is always a little more.)
 const DRAG_ROOM: i32 = 32;
-
-/// Width the extensions block takes at the right of a horizontal strip.
-fn extensions_width(pinned: usize, width: i32, m: &Metrics) -> i32 {
-    m.px(30) + m.px(8) + shown_marks(pinned, width / 4, m) as i32 * (m.px(28) + m.px(2))
-}
 
 /// Pinned extensions that fit in `room` pixels.
 fn shown_marks(pinned: usize, room: i32, m: &Metrics) -> usize {
@@ -544,26 +597,20 @@ fn group_of<'a>(tab: &TabInfo, groups: &'a [GroupInfo<'a>]) -> Option<&'a GroupI
     tab.group.and_then(|g| groups.iter().find(|i| i.id == g))
 }
 
-fn layout_horizontal(
-    tabs: &[TabInfo],
-    groups: &[GroupInfo],
-    width: i32,
-    height: i32,
-    m: &Metrics,
-    extensions: Option<usize>,
-    chips: i32,
-) -> Layout {
-    // The strip's edge margin: the air above and under its controls, also
-    // left of the capsule and right of the gear. The strip is the controls
-    // and that air (40 at 100 %), so it stays even at every scale.
-    let edge = m.px(frame::LEAD);
-    let bar = 2 * edge + m.px(CONTROL_H);
+fn layout_horizontal(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i32, m: &Metrics) -> Layout {
+    // Two rows. The tabs, floating as pills, with + after them and the
+    // window's buttons at the right end; under them the toolbar: back,
+    // forward and reload, the address field, and the controls at the right
+    // (placed after this, beside the gear).
+    let edge = m.px(TOP_EDGE);
+    let tab_row = 2 * edge + m.px(TOP_TAB_H);
+    let bar = tab_row + m.px(TOOLBAR_H);
     let pad = m.px(8);
     let gap = m.px(2);
-    let pinned_w = m.px(30);
+    let pinned_w = m.px(36);
     let plus_w = m.px(30);
     let item_top = edge;
-    let item_bottom = bar - edge;
+    let item_bottom = tab_row - edge;
 
     let pinned = tabs.iter().filter(|t| t.pinned).count() as i32;
     let folded = |t: &TabInfo| group_of(t, groups).is_some_and(|g| g.collapsed);
@@ -578,16 +625,17 @@ fn layout_horizontal(
             previous = group.map(|g| g.id);
         }
     }
-    // The window's buttons lead, the page's follow, then the tabs; the gear
-    // (and the extensions) close the strip at the right.
-    let frame = Frame::new(Rect::new(0, 0, width, bar), edge, m.scale);
-    let nav = nav_row(frame.right() + m.px(frame::NAV_LEAD), item_top, item_bottom, m);
-    let start = nav[2].right + pad;
-    let settings = Rect::new(width - edge - m.px(SETTINGS_W), item_top, width - edge, item_bottom);
-    let reserved =
-        extensions.map_or(0, |n| extensions_width(n, width, m)) + chips + m.px(SETTINGS_W + 2) + edge + m.px(DRAG_ROOM);
+    let frame = Frame::new(Rect::new(0, 0, width, tab_row), m.px(frame::LEAD), m.scale);
+    // The toolbar's controls keep the row's pad under them and at the
+    // right of the gear: the corner is square.
+    let tool_bottom = bar - pad;
+    let tool_top = tool_bottom - m.px(CONTROL_H);
+    let nav = nav_row(pad, tool_top, tool_bottom, m);
+    let settings = Rect::new(width - pad - m.px(SETTINGS_W), tool_top, width - pad, tool_bottom);
+    let start = pad;
+    let reserved = (width - frame.left()) + m.px(frame::NAV_LEAD) + m.px(DRAG_ROOM);
     let available = width - start - plus_w - pinned * (pinned_w + gap) - normal * gap - labels_w - reserved;
-    let normal_w = if normal > 0 { (available / normal).clamp(m.px(44), m.px(200)) } else { 0 };
+    let normal_w = if normal > 0 { (available / normal).clamp(m.px(44), m.px(TOP_TAB_MAX_W)) } else { 0 };
 
     let mut x = start;
     let mut items = Vec::with_capacity(tabs.len());
@@ -625,6 +673,7 @@ fn layout_horizontal(
     let new_tab = Rect::new(x, item_top, (x + plus_w).min(width), item_bottom);
     Layout {
         strip: Rect::new(0, 0, width, bar),
+        tab_row,
         content: Rect::new(0, bar, width, height.max(bar)),
         items,
         labels,
@@ -638,11 +687,11 @@ fn layout_horizontal(
 }
 
 fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i32, m: &Metrics) -> Layout {
-    let side = m.px(232).min(width / 2);
-    let pad = m.px(8);
-    let row = m.px(32);
+    let side = m.px(COLUMN_W).min(width / 2);
+    let pad = m.px(COLUMN_PAD);
+    let row = m.px(COLUMN_ROW);
     let gap = m.px(2);
-    let cell = m.px(40);
+    let cell = m.px(PINNED_TILE_H);
 
     let mut items = Vec::with_capacity(tabs.len());
     // The top row is the caption: the window's buttons at its left, back,
@@ -653,17 +702,20 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
     // starts at the caption's bottom).
     let caption = Rect::new(0, 0, side, 2 * pad + m.px(CONTROL_H));
     let frame = Frame::new(caption, pad, m.scale);
-    let nav = nav_row(side - pad - nav_width(m), pad, caption.bottom - pad, m);
-    // Pinned tabs: a grid of squares under it.
-    let per_row = ((side - 2 * pad + gap) / (cell + gap)).max(1);
-    let start = caption.bottom;
+    let nav = nav_row(pad, pad, caption.bottom - pad, m);
+    // The live page's address, as a field under the caption row.
+    let address = Rect::new(pad, caption.bottom, side - pad, caption.bottom + m.px(ADDRESS_H));
+    // Pinned tabs: a grid of three tiles a row, as wide as the column.
+    let per_row = PINNED_PER_ROW;
+    let tile = (side - 2 * pad - (per_row - 1) * m.px(PINNED_GAP)) / per_row;
+    let start = address.bottom + m.px(10);
     let mut y = start;
     let mut col = 0;
     for tab in tabs.iter().filter(|t| t.pinned) {
-        let x = pad + col * (cell + gap);
+        let x = pad + col * (tile + m.px(PINNED_GAP));
         items.push(Item {
             id: tab.id,
-            rect: Rect::new(x, y, x + cell, y + cell),
+            rect: Rect::new(x, y, x + tile, y + cell),
             close: None,
             pinned: true,
             group: None,
@@ -672,14 +724,14 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
         col += 1;
         if col == per_row {
             col = 0;
-            y += cell + gap;
+            y += cell + m.px(PINNED_GAP);
         }
     }
     if col > 0 {
-        y += cell + gap;
+        y += cell + m.px(PINNED_GAP);
     }
     if y > start {
-        y += m.px(6);
+        y += m.px(10) - m.px(PINNED_GAP);
     }
     // Rows; a group is a header with its tabs under it, set in a little
     // (Edge's vertical tabs), with some air around it.
@@ -734,7 +786,41 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
         vertical: true,
         frame,
         nav,
+        address: Some(address),
         ..Default::default()
+    }
+}
+
+/// The column: its width, the air at its sides, a tab row's height.
+const COLUMN_W: i32 = 248;
+const COLUMN_PAD: i32 = 10;
+const COLUMN_ROW: i32 = 34;
+/// A pinned tile's height in the column.
+const PINNED_TILE_H: i32 = 42;
+/// The corner of the column's address field, its pinned tiles and the
+/// tabs of a top strip: a step rounder than a field's.
+pub const TILE_RADIUS: f32 = 10.0;
+/// The address field of the column: its height.
+const ADDRESS_H: i32 = 36;
+/// Pinned tabs in the column: tiles a row, and the gap between them.
+const PINNED_PER_ROW: i32 = 3;
+const PINNED_GAP: i32 = 6;
+/// The tabs of a top strip: this wide at most.
+const TOP_TAB_MAX_W: i32 = 220;
+/// A top strip's rows: the air above and under its tabs, then the
+/// toolbar's height and its address pill's.
+const TOP_EDGE: i32 = 4;
+const TOOLBAR_H: i32 = 40;
+const ADDRESS_BAR_H: i32 = 32;
+
+/// An address as the strip shows it: the host, then the rest (path and
+/// query), without the scheme and a leading "www.".
+pub fn address_parts(url: &str) -> (&str, &str) {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, ""),
     }
 }
 
@@ -748,8 +834,8 @@ fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i3
     let bar = 2 * edge + m.px(CONTROL_H);
     let caption = Rect::new(0, 0, width, bar);
     let frame = Frame::new(caption, edge, m.scale);
-    let nav = nav_row(frame.right() + m.px(frame::NAV_LEAD), edge, bar - edge, m);
-    let right = width - edge;
+    let nav = nav_row(edge, edge, bar - edge, m);
+    let right = frame.left() - m.px(frame::NAV_LEAD);
     let settings = Rect::new(right - m.px(SETTINGS_W), edge, right, bar - edge);
     let pad = m.px(8);
     let cell = m.px(COMPACT_CELL);
@@ -849,6 +935,9 @@ impl Layout {
         if let Some(hit) = self.bookmarks.hit(x, y) {
             return Some(hit);
         }
+        if self.address.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::Address);
+        }
         if self.space_mark.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::SpaceMark);
         }
@@ -939,7 +1028,15 @@ pub fn paint(g: &Painter, width: i32, height: i32, p: &Paint) {
     g.fill(RectF::new(0.0, 0.0, width as f32, height as f32), pal.chrome);
     // The page's ground: what an empty tab (or the space behind a page that
     // has not drawn yet) shows. The field floats on it, as on a page.
-    g.fill(p.layout.content.into(), pal.field);
+    if p.layout.card {
+        // A hairline ring just outside the card; the corner windows draw
+        // its curve over the page.
+        let ring = RectF::from(p.layout.content).inset(-1.0, -1.0);
+        g.outline(ring, px(CARD_RADIUS) + 1.0, 1.0, pal.line);
+        g.round(p.layout.content.into(), px(CARD_RADIUS), pal.field);
+    } else {
+        g.fill(p.layout.content.into(), pal.field);
+    }
 
     // The column coming back slides in from the window's edge.
     let dx = -(1.0 - p.motion.rail()) * p.layout.strip.width() as f32;
@@ -966,25 +1063,16 @@ fn paint_strip(g: &Painter, p: &Paint) {
     paint_controls(g, p);
 }
 
-/// Where the tab list is drawn: the column, or the top strip from the
-/// page's buttons to the first control at its right. On a top strip the
-/// tabs, past their smallest width, run on under the extensions and the
-/// gear: they are cut short of them. A list sliding between spaces is cut
+/// Where the tab list is drawn: the column, or the tabs' row of a top
+/// strip up to the window's buttons. On a top strip the tabs, past their
+/// smallest width, run on under the buttons: they are cut short of them. A list sliding between spaces is cut
 /// to it too.
 pub fn tabs_area(layout: &Layout, scale: f32) -> RectF {
     if layout.vertical || layout.strip.width() == 0 {
         return RectF::from(layout.strip);
     }
-    let end = [layout.profile, layout.extension_marks.first().copied(), Some(layout.extensions), Some(layout.settings)]
-        .into_iter()
-        .flatten()
-        .filter(|r| r.width() > 0)
-        .map(|r| r.left)
-        .min()
-        .unwrap_or(layout.strip.right);
-    // Half the pad after Reload: a tab sliding out goes before it reaches the button.
-    let left = layout.nav[2].right + frame::px(4, scale);
-    RectF::new(left as f32, 0.0, (end - frame::px(2, scale)) as f32, layout.strip.bottom as f32)
+    let right = layout.frame.left() - frame::px(2, scale);
+    RectF::new(0.0, 0.0, right as f32, layout.tab_row as f32)
 }
 
 /// The rows the tab list takes in the column, top and bottom: from its
@@ -1069,7 +1157,7 @@ fn paint_new_tab(g: &Painter, p: &Paint) {
 /// The group lines, the live tab's card, the tabs and the group labels.
 fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
     let pal = p.palette;
-    let radius = size::RADIUS * p.scale;
+    let radius = TILE_RADIUS * p.scale;
     paint_group_lines(g, p);
 
     // The live tab's card first, on its own: it slides from the tab that
@@ -1087,6 +1175,9 @@ fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
         }
     }
     let lifted = p.motion.lift();
+    if !p.layout.vertical {
+        paint_separators(g, p);
+    }
 
     let row = 32.0 * p.scale;
     for (item, tab) in p.layout.items.iter().zip(&tabs) {
@@ -1136,6 +1227,24 @@ fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
     paint_labels(g, p);
 }
 
+/// A faint line between two tabs of a top strip that rest side by side:
+/// none next to the live tab, a pinned one or one under the pointer.
+fn paint_separators(g: &Painter, p: &Paint) {
+    let quiet =
+        |i: &Item| !i.pinned && !i.hidden && p.active != Some(i.id) && p.motion.hover(HoverKey::Tab(i.id)) == 0.0;
+    let h = 16.0 * p.scale;
+    for pair in p.layout.items.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if !quiet(a) || !quiet(b) || a.group != b.group {
+            continue;
+        }
+        let rect = p.motion.rect_of(b);
+        let (_, cy) = rect.center();
+        let x = (rect.left - p.scale).round();
+        g.fill(RectF::new(x, cy - h / 2.0, x + p.scale.round().max(1.0), cy + h / 2.0), p.palette.line);
+    }
+}
+
 /// How opaque a folding tab is for how much of it is left (0..1): it is
 /// gone a little before its room is, so nothing squeezes at the end.
 fn fold_fade(left: f32) -> f32 {
@@ -1147,14 +1256,16 @@ fn fold_fade(left: f32) -> f32 {
 fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, shown_partner: Option<u64>, fade: f32) {
     let pal = p.palette;
     let px = |v: f32| v * p.scale;
-    let radius = px(size::RADIUS);
+    let radius = px(TILE_RADIUS);
     let vertical = p.layout.vertical;
     {
         let active = p.active == Some(item.id);
         let hover = p.motion.hover(HoverKey::Tab(item.id)) * fade;
         let opacity = p.motion.opacity_of(item.id) * fade;
         if !active {
-            if item.pinned {
+            // A pinned tile of the column rests on a ground; on a top strip
+            // the pinned tabs float as the others do.
+            if item.pinned && vertical {
                 g.round(rect, radius, Color::from(pal.tab_tile.mix(pal.tab_hover, hover)).with_alpha(opacity));
             } else if hover > 0.0 {
                 g.round(rect, radius, Color::from(pal.tab_hover).with_alpha(hover));
@@ -1174,7 +1285,7 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
         let mark = px(size::MARK);
         let (cx, cy) = rect.center();
         let centred = item.pinned || p.layout.compact;
-        let mark_x = if centred { cx - mark / 2.0 } else { rect.left + px(8.0) };
+        let mark_x = if centred { cx - mark / 2.0 } else { rect.left + px(10.0) };
         let mark_rect = RectF::new(mark_x, cy - mark / 2.0, mark_x + mark, cy + mark / 2.0);
         if tab.loading {
             let r = px(5.5);
@@ -1190,7 +1301,8 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
         }
 
         if !item.pinned && !p.layout.compact && rect.width() >= px(56.0) {
-            let mut text = RectF::new(mark_rect.right + px(8.0), rect.top, rect.right - px(8.0), rect.bottom);
+            let air = if vertical { 10.0 } else { 8.0 };
+            let mut text = RectF::new(mark_rect.right + px(air), rect.top, rect.right - px(8.0), rect.bottom);
             let close_shown = item.close.is_some() && (active || hover > 0.0);
             if close_shown {
                 text.right -= px(18.0);
@@ -1198,7 +1310,8 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
             // One weight for every tab: a heavier active title is wider and
             // shifts as the selection moves. The ink alone says which is live.
             let text_size = if vertical { size::TEXT } else { size::TEXT_SMALL };
-            g.text(tab.label, text, Font::new(px(text_size), size::REGULAR, Align::Leading), ink);
+            let font = Font::new(px(text_size), size::REGULAR, Align::Leading);
+            g.text(tab.label, text, font, ink);
             if let Some(close) = item.close.filter(|_| close_shown) {
                 // The cross rides with its tab while the tab glides.
                 let dx = rect.left - item.rect.left as f32;
@@ -1366,7 +1479,7 @@ fn paint_controls(g: &Painter, p: &Paint) {
     let radius = px(size::RADIUS);
     let vertical = p.layout.vertical;
 
-    if p.layout.strip.width() > 0 {
+    if p.layout.strip.width() > 0 && !p.layout.card {
         let s = p.layout.strip;
         let line = if vertical {
             RectF::new(s.right as f32 - 1.0, s.top as f32, s.right as f32, s.bottom as f32)
@@ -1374,6 +1487,10 @@ fn paint_controls(g: &Painter, p: &Paint) {
             RectF::new(0.0, s.bottom as f32 - 1.0, s.right as f32, s.bottom as f32)
         };
         g.fill(line, pal.line);
+    }
+
+    if let Some(field) = p.layout.address {
+        paint_address_field(g, field, p);
     }
 
     if p.layout.extensions.width() > 0 {
@@ -1395,7 +1512,7 @@ fn paint_controls(g: &Painter, p: &Paint) {
     }
 
     // Collapsed or compact: the caption row stands over the page, with its line.
-    if (p.layout.strip.width() == 0 || p.layout.compact) && p.layout.frame.caption.width() > 0 {
+    if (p.layout.strip.width() == 0 || p.layout.compact) && !p.layout.card && p.layout.frame.caption.width() > 0 {
         let c = p.layout.frame.caption;
         g.fill(RectF::new(0.0, c.bottom as f32 - 1.0, c.right as f32, c.bottom as f32), pal.line);
     }
@@ -1429,6 +1546,74 @@ fn paint_controls(g: &Painter, p: &Paint) {
     frame::paint(g, &p.layout.frame, pal, p.scale, p.maximized, p.window_active, p.pressed, |b| {
         p.motion.hover(HoverKey::Window(b))
     });
+}
+
+/// The address field, on the soft ground of a pinned tab. In the column:
+/// the live page's host in full ink and the rest quieter. In a top strip's
+/// toolbar: a pill with the host alone, centred. With no live page, the
+/// hint of the field.
+fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
+    let pal = p.palette;
+    let px = |v: f32| v * p.scale;
+    let rect: RectF = field.into();
+    let over = p.motion.hover(HoverKey::Address);
+    let pressed = p.motion.pressed(HoverKey::Address);
+    let ground = pal.tab_tile.mix(pal.tab_hover, over).mix(pal.pin_live, pressed);
+    if !p.layout.vertical {
+        // A step lighter than the column's field: on the toolbar it stands
+        // alone, with nothing around it to frame it.
+        let ground = pal.tab_hover.mix(pal.tab_active, over).mix(pal.pin_live, pressed);
+        g.round(rect, rect.height() / 2.0, ground);
+        let url = p.tabs.iter().find_map(|t| t.address);
+        let (_, cy) = rect.center();
+        if url.is_some_and(|u| u.starts_with("https://")) {
+            draw_lock(g, rect.left + px(18.0), cy, pal.ink_muted.into(), p.scale);
+        }
+        let inner = RectF::new(rect.left + px(36.0), rect.top, rect.right - px(36.0), rect.bottom);
+        let font = Font::new(px(size::TEXT), size::REGULAR, Align::Center);
+        match url {
+            Some(url) => g.text(address_parts(url).0, inner, font, pal.ink),
+            None => g.text("Search or enter address", inner, font, pal.ink_muted),
+        }
+        return;
+    }
+    g.round(rect, px(TILE_RADIUS), ground);
+    let mut text = RectF::new(rect.left + px(12.0), rect.top, rect.right - px(12.0), rect.bottom);
+    let font = Font::new(px(size::TEXT), size::REGULAR, Align::Leading);
+    let url = p.tabs.iter().find_map(|t| t.address);
+    if url.is_some_and(|u| u.starts_with("https://")) {
+        let (_, cy) = rect.center();
+        draw_lock(g, text.left + px(6.0), cy, pal.ink_muted.into(), p.scale);
+        text.left += px(20.0);
+    }
+    match url {
+        Some(url) => draw_address(g, url, text, font, pal.ink.into(), pal.ink_muted.into()),
+        None => g.text("Search or enter address", text, font, pal.ink_muted),
+    }
+}
+
+/// A padlock 12 px high, centred on (`cx`, `cy`): a secure page.
+fn draw_lock(g: &Painter, cx: f32, cy: f32, ink: Color, scale: f32) {
+    let s = |v: f32| v * scale;
+    let w = s(1.4);
+    let body = RectF::new(cx - s(5.0), cy - s(1.0), cx + s(5.0), cy + s(6.0));
+    g.outline(body, s(2.0), w, ink);
+    let r = s(3.0);
+    let top = body.top + w / 2.0;
+    g.line((cx - r, top), (cx - r, cy - s(3.0)), w, ink);
+    g.line((cx + r, top), (cx + r, cy - s(3.0)), w, ink);
+    g.arc(cx, cy - s(3.0), r, -std::f32::consts::FRAC_PI_2, std::f32::consts::PI, w, ink);
+}
+
+/// An address on one line: the host in `ink`, then the rest in `quiet`.
+fn draw_address(g: &Painter, url: &str, rect: RectF, font: Font, ink: Color, quiet: Color) {
+    let (host, rest) = address_parts(url);
+    // One pixel of slack: the measure and the drawn text round apart.
+    let host_w = (g.measure(host, font) + 1.0).min(rect.width());
+    g.text(host, RectF::new(rect.left, rect.top, rect.left + host_w, rect.bottom), font, ink);
+    if !rest.is_empty() && host_w < rect.width() {
+        g.text(rest, RectF::new(rect.left + host_w, rect.top, rect.right, rect.bottom), font, quiet);
+    }
 }
 
 /// The zoom chip: the percent in the caption type on a soft ground, as a
@@ -1588,6 +1773,7 @@ pub enum HoverKey {
     Window(WindowButton),
     Nav(NavButton),
     Settings,
+    Address,
     Zoom,
     Update,
     SpaceMark,
@@ -1608,6 +1794,7 @@ impl HoverKey {
             Hit::Window(b) => [Some(HoverKey::Window(b)), None],
             Hit::Nav(b) => [Some(HoverKey::Nav(b)), None],
             Hit::Settings => [Some(HoverKey::Settings), None],
+            Hit::Address => [Some(HoverKey::Address), None],
             Hit::Zoom => [Some(HoverKey::Zoom), None],
             Hit::Update => [Some(HoverKey::Update), None],
             Hit::SpaceMark => [Some(HoverKey::SpaceMark), None],

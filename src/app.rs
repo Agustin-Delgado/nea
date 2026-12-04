@@ -231,6 +231,8 @@ struct App {
     engine: engine_ui::EngineUi,
     memory: memory_ui::MemoryUi,
     cover: cover_ui::CoverUi,
+    /// The round corners of the pages on screen (`corners`).
+    corners: crate::corners::Corners,
     /// Where the pages were scrolled when they left the screen (`memory::ScrollMemo`).
     scrolls: crate::memory::ScrollMemo,
     power: power_ui::PowerUi,
@@ -534,6 +536,7 @@ pub fn run() -> windows::core::Result<()> {
         engine: Default::default(),
         memory: Default::default(),
         cover: Default::default(),
+        corners: Default::default(),
         scrolls: Default::default(),
         power: Default::default(),
         fullscreen: Default::default(),
@@ -892,6 +895,7 @@ fn tab_info(t: &crate::tabs::Tab<WebTab>) -> TabInfo<'_> {
         private: t.private,
         icon: if t.private { None } else { crate::favicon::for_url(&t.url) },
         group: t.group,
+        address: None,
     }
 }
 
@@ -1293,7 +1297,9 @@ impl App {
     }
 
     fn tab_infos(&self) -> Vec<TabInfo<'_>> {
-        self.tabs.tabs.iter().map(tab_info).collect()
+        let active = self.tabs.active;
+        let live = |t: &crate::tabs::Tab<WebTab>| Some(t.id) == active;
+        self.tabs.tabs.iter().map(|t| TabInfo { address: live(t).then_some(t.url.as_str()), ..tab_info(t) }).collect()
     }
 
     fn relayout(&mut self) {
@@ -2929,6 +2935,10 @@ impl App {
                 }
             }
             Some(Hit::Close(id)) => self.close_tab(id),
+            Some(Hit::Address) => {
+                self.close_omnibar();
+                self.open_omnibar(Mode::Address);
+            }
             Some(Hit::Group(group)) => self.group_mouse_down(group, x, y),
             Some(Hit::SpaceMark) => self.space_mouse_down(x, y),
             Some(Hit::Profile) => {
@@ -3120,10 +3130,17 @@ impl App {
     fn omnibar_frame(&self) -> crate::omnibar::Frame {
         let content = self.focused_pane();
         let px = |v: f32| (v * self.scale).round() as i32;
-        let width = px(640.0).min(content.width() - px(32.0)).max(px(240.0));
-        let left = content.left + (content.width() - width) / 2;
+        let mut width = px(640.0).min(content.width() - px(32.0)).max(px(240.0));
+        let mut left = content.left + (content.width() - width) / 2;
         let gap = px(crate::omnibar::EDGE_GAP);
         let mut top = POINT { x: left, y: content.top + gap };
+        // A top strip's toolbar: the field opens over its address pill.
+        if let Some(address) = self.layout.address.filter(|_| !self.layout.vertical && self.mode == Some(Mode::Address))
+        {
+            width = address.width().max(px(240.0));
+            left = address.left;
+            top = POINT { x: left, y: address.top };
+        }
         let mut bottom = POINT { x: left, y: content.bottom - gap };
         unsafe {
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.hwnd, &mut top);

@@ -118,7 +118,7 @@ table marks the items that this method cannot test.
 
 | Feature | Status |
 |---|---|
-| One field for addresses and searches | Verified. Nea sends nothing until Enter. |
+| One field for addresses and searches | Verified. Nea sends nothing until Enter. The live page's address is always on screen: a field under the caption row of the column, or a round pill in the toolbar under the tabs of a top strip. A click on it opens the field (on a top strip, over the pill). A test clicked both with the real mouse. |
 | Suggestions from the local history | Verified (suggestions and inline completion). |
 | Tab strip on top or on the side, collapsible column | Verified. Select it in Settings → Tabs → Position, in the right-click menu of the tab strip or the window, or with Ctrl+Shift+S. |
 | Column with icons only | Verified: the layout (unit tests) and the switch with the shortcut (Ctrl+Alt+S). The column is 56 px wide and shows one icon for each tab. The window's buttons, back, forward, reload and the gear go to a slim row over the column and the page. A group shows as a short bar of its color. A tab has no cross: close it with a middle click or Ctrl+W. The bookmarks bar does not show. |

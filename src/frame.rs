@@ -1,6 +1,6 @@
 //! The window's own frame: no title bar, the tab strip in its place and the
-//! three window buttons drawn here: Windows' own glyphs, smaller, in one
-//! faint capsule at the strip's left end. This is the geometry (where the
+//! three window buttons drawn here: Windows' own glyphs, smaller, at the
+//! strip's right end, as Windows puts them. This is the geometry (where the
 //! buttons and the caption are, and what the pointer is over: tested) and
 //! how the buttons are drawn.
 
@@ -29,17 +29,16 @@ pub const BUTTON_W: i32 = 28;
 /// collapsed column's row): the air above and under the strip's 28 px
 /// controls, so the capsule has the same margin on its three outer sides.
 pub const LEAD: i32 = 6;
-/// From the capsule to back: more than between the segments, so the window's
-/// buttons and the page's read as two groups.
+/// From the last control of a row to the window's buttons: more than
+/// between the controls, so the page's and the window's read as two groups.
 pub const NAV_LEAD: i32 = 12;
 /// The capsule's height (a tab's) and its corner.
 const CAPSULE_H: f32 = 28.0;
 const CAPSULE_RADIUS: f32 = 7.0;
 /// The glyphs' outer box: Windows draws 10 px, these 8.
 const GLYPH: f32 = 8.0;
-/// How far the capsule's ground goes from the strip towards the ink, and
-/// how much further a segment goes under the pointer and held down.
-const CAPSULE_TINT: f32 = 0.05;
+/// How far a button's ground goes from the strip towards the ink under the
+/// pointer and held down.
 const SEGMENT_HOVER: f32 = 0.06;
 const SEGMENT_PRESSED: f32 = 0.11;
 
@@ -59,11 +58,11 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The buttons from `lead` (device pixels) in from the caption's left
-    /// end, across its full height.
+    /// The buttons `lead` (device pixels) in from the caption's right end,
+    /// across its full height.
     pub fn new(caption: Rect, lead: i32, scale: f32) -> Self {
         let w = px(BUTTON_W, scale);
-        let left = caption.left + lead;
+        let left = caption.right - lead - 3 * w;
         let mut buttons = [Rect::default(); 3];
         for (i, slot) in buttons.iter_mut().enumerate() {
             let l = left + i as i32 * w;
@@ -72,7 +71,12 @@ impl Frame {
         Self { caption, buttons }
     }
 
-    /// Where the buttons end: what comes after them starts past here.
+    /// Where the buttons start: what comes before them ends before here.
+    pub fn left(&self) -> i32 {
+        self.buttons[0].left
+    }
+
+    /// Where the buttons end.
     pub fn right(&self) -> i32 {
         self.buttons[2].right
     }
@@ -145,10 +149,9 @@ const CLOSE_HOVER: Rgb = Rgb(0xC4, 0x2B, 0x1C);
 const CLOSE_PRESSED: Rgb = Rgb(0xC8, 0x40, 0x31);
 const CLOSE_INK: Rgb = Rgb(0xFF, 0xFF, 0xFF);
 
-/// Draws the three buttons: one faint capsule under them, split in three
-/// segments that darken under the pointer (red under close, as Windows
-/// does, the capsule's rounded end kept), and Windows' glyphs on whole
-/// pixels. `hover` gives each one's fade (0..1). In a window that is not
+/// Draws the three buttons: Windows' glyphs on whole pixels, with no
+/// ground at rest; under the pointer a rounded ground (red under close, as
+/// Windows does). `hover` gives each one's fade (0..1). In a window that is not
 /// the active one the glyphs go quieter.
 #[allow(clippy::too_many_arguments)]
 pub fn paint(
@@ -168,29 +171,20 @@ pub fn paint(
     let s = |v: f32| (v * scale).round();
     let stroke = s(1.0).max(1.0);
     let radius = s(CAPSULE_RADIUS);
-    let capsule = capsule(frame, scale);
-    g.round(capsule, radius, tint(pal, CAPSULE_TINT));
-    for (i, button) in WindowButton::ALL.into_iter().enumerate() {
+    let row = capsule(frame, scale);
+    for button in WindowButton::ALL {
         let area: RectF = frame.rect_of(button).into();
-        let segment = RectF::new(area.left, capsule.top, area.right, capsule.bottom);
         let over = hover(button);
         if over > 0.0 {
             let down = pressed == Some(button);
             let fill = match (button, down) {
                 (WindowButton::Close, false) => CLOSE_HOVER,
                 (WindowButton::Close, true) => CLOSE_PRESSED,
-                (_, false) => tint(pal, CAPSULE_TINT + SEGMENT_HOVER),
-                (_, true) => tint(pal, CAPSULE_TINT + SEGMENT_PRESSED),
+                (_, false) => tint(pal, SEGMENT_HOVER),
+                (_, true) => tint(pal, SEGMENT_PRESSED),
             };
-            // The end segments keep the capsule's rounded end: a rounded
-            // shape running past the inner edge, cut there.
-            let shape = match i {
-                0 => RectF::new(segment.left, segment.top, segment.right + radius, segment.bottom),
-                2 => RectF::new(segment.left - radius, segment.top, segment.right, segment.bottom),
-                _ => segment,
-            };
-            let corner = if i == 1 { 0.0 } else { radius };
-            g.clip(segment, |g| g.round(shape, corner, Color::from(fill).with_alpha(over)));
+            let ground = RectF::new(area.left + 1.0, row.top, area.right - 1.0, row.bottom);
+            g.round(ground, radius, Color::from(fill).with_alpha(over));
         }
         let lit = if button == WindowButton::Close { CLOSE_INK } else { pal.ink };
         let ink = Color::from(rest.mix(lit, over));
@@ -198,8 +192,8 @@ pub fn paint(
     }
 }
 
-/// The capsule: the three buttons' width, a tab's height, centred in the
-/// caption on whole pixels.
+/// The buttons' row: their width, a tab's height, centred in the caption
+/// on whole pixels. A hovered button's ground is this high.
 fn capsule(frame: &Frame, scale: f32) -> RectF {
     let first: RectF = frame.buttons[0].into();
     let h = (CAPSULE_H * scale).round().min(first.height() - (4.0 * scale).round());

@@ -88,6 +88,19 @@ impl App {
         self.autofill_follow();
         self.place_vault_bar();
         self.refresh_nav();
+        self.place_corners();
+    }
+
+    /// The round corners over the pages on screen, on top of their views.
+    pub(super) fn place_corners(&mut self) {
+        let pages: Vec<windows::Win32::Foundation::RECT> =
+            if self.layout.card && !self.memory.pages_hidden() && !self.locked() && !self.fullscreen.on() {
+                self.shown_panes().into_iter().map(|(_, r)| r).collect()
+            } else {
+                Vec::new()
+            };
+        let radius = (crate::tabbar::CARD_RADIUS * self.scale).round() as i32;
+        self.corners.place(self.hwnd, &pages, radius, self.palette.chrome, self.palette.line);
     }
 }
 

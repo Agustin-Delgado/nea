@@ -1285,6 +1285,15 @@ impl Omnibar {
             self.start_motion(false);
         }
         self.place(frame);
+        unsafe {
+            // The selection was set at the edit's old width, which scrolled
+            // the text to show the caret; at the new width it may all fit.
+            // Back to the start first, then the selection again.
+            let len = text.encode_utf16().count() as isize;
+            let start = if select_all { 0 } else { len };
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(0)));
+            SendMessageW(self.edit, EM_SETSEL, Some(WPARAM(start as usize)), Some(LPARAM(len)));
+        }
         if animate {
             // Invisible but there: it takes the keyboard at once, and what
             // is typed meanwhile shows in the next frame's picture.

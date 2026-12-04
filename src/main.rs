@@ -8,6 +8,7 @@ mod bench;
 mod bookmark_bar;
 mod bookmarks;
 mod context_menu;
+mod corners;
 mod cover;
 mod crx;
 mod curtain;
