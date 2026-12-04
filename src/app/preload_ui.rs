@@ -5,7 +5,7 @@
 //! from the start when it is opened. This costs no more memory than before
 //! the restart: the memory policy keeps the same tabs awake.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::{
     Foundation::HWND,
@@ -29,12 +29,23 @@ pub(super) struct Preload {
     recent: Vec<u64>,
     /// What is left to load, in order.
     queue: Vec<u64>,
+    /// The tab that loads now, and since when.
+    current: Option<(u64, Instant)>,
 }
 
 impl Preload {
     pub(super) fn new(recent: Vec<u64>) -> Self {
-        Self { recent, queue: Vec::new() }
+        Self { recent, queue: Vec::new(), current: None }
     }
+}
+
+/// Whether the next tab waits for the one that loads now. Pages that load
+/// together share the network and the processor, and hidden ones go slowly:
+/// with a new one each 1.5 s, heavy sites were still loading after
+/// `memory::LOAD_BEFORE_SLEEP`. `started`: its view exists (it may not have
+/// asked for its page yet); `loading`: its navigation did not end.
+pub(super) fn waits_for(started: bool, loading: bool, for_time: Duration) -> bool {
+    for_time < crate::memory::LOAD_BEFORE_SLEEP && (!started || loading)
 }
 
 /// What loads, in order: the sites that may notify (or are kept awake),
@@ -98,14 +109,23 @@ impl App {
             self.preload.queue.clear();
             return;
         }
+        if let Some((id, since)) = self.preload.current
+            && let Some(tab) = self.tabs.get(id)
+            && waits_for(matches!(tab.live, Live::Ready(_)), tab.loading, since.elapsed())
+        {
+            self.preload_after(EVERY);
+            return;
+        }
+        self.preload.current = None;
         while !self.preload.queue.is_empty() {
             let id = self.preload.queue.remove(0);
             if self.tabs.get(id).is_some_and(|t| matches!(t.live, Live::Asleep)) {
                 self.wake(id);
+                self.preload.current = Some((id, Instant::now()));
                 break;
             }
         }
-        if !self.preload.queue.is_empty() {
+        if !self.preload.queue.is_empty() || self.preload.current.is_some() {
             self.preload_after(EVERY);
         }
     }

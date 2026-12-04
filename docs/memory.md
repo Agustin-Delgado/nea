@@ -303,7 +303,7 @@ Thus a change of a value changes this page in the same commit.
 |---|---|---|
 | `LOWER_AFTER` | 20 s | Time out of sight before a tab is lowered (a "suspend" setting below it takes its place) |
 | `MINIMIZED_HIDE_AFTER` | 3 s | Time minimized before the views are hidden |
-| `LOAD_BEFORE_SLEEP` | 30 s | A page that loads sleeps after its load, or after this time |
+| `LOAD_BEFORE_SLEEP` | 30 s | A page that loads sleeps after its load, or after this time; then its load stops first (as Esc), so that it does not sleep in the middle of it |
 | `PRESSURE_RECHECK` | 30 s | Wait after a low memory signal of Windows before Nea waits for the next one |
 | `IDLE_TRIM_AFTER` | 120 s | Time with no use before the app and the engine give back memory |
 | `REST_TRIM_EVERY` | 60 s | The engine trim at rest comes again after this time |

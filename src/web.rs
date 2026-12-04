@@ -1190,6 +1190,13 @@ impl WebTab {
         unsafe { self.webview.Reload().is_ok() }
     }
 
+    /// Stops the load: the page keeps what arrived, as with Esc in Chrome.
+    pub fn stop_loading(&self) {
+        unsafe {
+            let _ = self.webview.Stop();
+        }
+    }
+
     /// Hard reload bypassing cache. The view stays on screen: hiding it for
     /// a moment shows the window behind it. Returns false when the
     /// underlying view does not answer.

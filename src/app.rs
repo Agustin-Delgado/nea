@@ -2054,9 +2054,18 @@ impl App {
                 continue;
             }
             // A page suspended while it loads does not finish its load: it
-            // comes back white.
-            if !urgent && crate::memory::loads_on(tab.loading, now.duration_since(tab.loading_since)) {
-                continue;
+            // comes back white, and its tab shows a load that never ends.
+            // Past the time limit the load stops first: the page keeps what
+            // arrived, and it sleeps on the next tick.
+            if tab.loading {
+                if !urgent && crate::memory::loads_on(true, now.duration_since(tab.loading_since)) {
+                    continue;
+                }
+                web.stop_loading();
+                tab.loading = false;
+                if !urgent {
+                    continue;
+                }
             }
             let idle = now.duration_since(tab.last_active);
             // Keep notification sites alive, but let the engine shed caches
