@@ -1024,6 +1024,16 @@ impl App {
         }
     }
 
+    /// "Import passwords" in a page's context menu: the import menu opens
+    /// at the pointer, as from the passwords panel.
+    pub(super) fn import_from_page(&mut self) {
+        if vault_import::running() || self.locked() {
+            return;
+        }
+        self.vault.import_at = None;
+        post_deferred(self.hwnd, DEFERRED_IMPORT);
+    }
+
     /// Supr: a password is deleted on the second press; a "never" site goes
     /// back to being offered.
     pub(super) fn password_delete(&mut self, item: Item, row: usize) {

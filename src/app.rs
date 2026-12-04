@@ -2378,6 +2378,7 @@ impl App {
             }
             Event::Extension(event) => self.on_extension_event(event),
             Event::Notify(id, message) => self.on_notify(id, message),
+            Event::ImportPasswords => self.import_from_page(),
         }
     }
 
@@ -2422,6 +2423,8 @@ impl App {
                 }
                 // A private tab keeps no passwords: no capture, no account menu.
                 web.passwords = !tab.private;
+                // The engine's "Import passwords" opens a page the engine does not have.
+                let _ = crate::context_menu::watch(&web.webview, !tab.private);
                 // A private download is not listed in the panel: downloads.json outlives it.
                 if !tab.private {
                     let _ = crate::download_watch::watch(&web.webview, id);

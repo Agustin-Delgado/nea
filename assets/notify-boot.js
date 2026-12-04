@@ -26,4 +26,25 @@
     } catch (_) {}
     return Promise.resolve();
   };
+  // A site such as Telegram reads `'showNotification' in
+  // ServiceWorkerRegistration.prototype` and then sends its notification to
+  // the service worker as a message: that one goes to the engine's popup.
+  // The test says "no", so the site sends a page notification. The real
+  // prototype stays on the registrations, and `instanceof` still works.
+  const Real = ServiceWorkerRegistration;
+  const hidden = new Proxy(proto, {
+    has: (target, key) => key !== 'showNotification' && key in target,
+  });
+  function Registration() {
+    throw new TypeError('Illegal constructor');
+  }
+  Registration.prototype = hidden;
+  Object.defineProperty(Registration, Symbol.hasInstance, { value: (value) => value instanceof Real });
+  Object.defineProperty(Registration, 'name', { value: 'ServiceWorkerRegistration' });
+  Object.defineProperty(window, 'ServiceWorkerRegistration', {
+    value: Registration,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
 })();

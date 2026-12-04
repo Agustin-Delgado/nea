@@ -137,11 +137,12 @@ table marks the items that this method cannot test.
 | Hide element for each site | Verified. You select the element with a click. Nea hides it before the page appears. A person checks the list of hidden elements (Ctrl+Shift+U), because it is a menu. |
 | Floating video | Uses the Picture-in-Picture of the engine. Not verified in this pass, because it needs a page with video. |
 | Ad and tracker blocking | Verified, with an exception for each site in the tab menu. It uses EasyList and EasyPrivacy. A small built-in list applies while they download. Read [privacy.md](privacy.md). |
+| Links in a new tab | Verified with a probe of the engine (`tests/probes`): the page tells Nea of a middle click or a Ctrl+click on a link before the engine asks for the new window. Such a link opens in a tab behind the current one, as in Chrome; the next links from the same tab go after it, in the order of the clicks. Ctrl+Shift+click opens it in front. A person checks it in Nea. |
 | Pop-ups | Verified with local pages. Nea blocks pop-ups that nobody asked for and ad pop-ups. You can allow pop-ups for one site from the tab menu. A pop-up opens as a tab that keeps its `window.opener`, and it can close itself. |
 | Sign in to Google one time | Verified without an account: the session cookies stay after a restart, a discard and an engine restart. "Sign in with Google" pop-ups, the Google button and One Tap work with strict tracking prevention. No Chrome Sync. Read [sign-in.md](sign-in.md). |
 | Trackers and cookie banners | Verified. Nea uses the balanced tracking prevention of the engine and blocks trackers with EasyPrivacy (strict hid the pictures of meta.com). It hides banners before the first frame (EasyList Cookie List). The sites that EasyList marks with `$generichide` (Gmail, Drive, Docs, Calendar and others) get only the rules written for them: the generic rules matched their short class names and hid their icons. |
 | Passwords in Credential Manager | Verified. Nea offers to save a password after a sign-in. It never fills in a password without your action. Ctrl+Alt+L opens the panel. |
-| Password import from other browsers | Done for Chrome, Edge, Brave, Vivaldi, Opera, Arc and CSV, all on the local computer. Not verified in this pass, because the tests do not read real profiles. |
+| Password import from other browsers | Done for Chrome, Edge, Brave, Vivaldi, Opera, Arc and CSV, all on the local computer. Not verified in this pass, because the tests do not read real profiles. The engine's right-click menu of a text field has **Import passwords**; it opened an engine page that a WebView2 view does not have ("can't reach this page"). That item now starts Nea's import at the pointer. A private tab does not show it. `tests/probes/context_menu_probe.rs` lists the items of that menu. |
 | Passkeys | The engine sends WebAuthn to the Windows Hello dialog (`tests/probes/webauthn_probe.rs`, in the private test repository). Not verified in this pass. |
 | Light, dark or system theme | Light and dark verified. "System" follows the Windows theme when it changes. |
 | Bookmarks, history and downloads | Verified. |
@@ -389,6 +390,11 @@ A site such as Slack can show notifications in Windows, as in Chrome.
   pop-up), so a page in Nea has no push messages: a subscription made
   before ends at the next visit, and the site sends its notifications from
   the open tab.
+- A page that asks whether its service worker can show notifications
+  (`'showNotification' in ServiceWorkerRegistration.prototype`) gets "no".
+  Telegram Web asks this and, with "yes", sent some of its notifications to
+  its service worker as a message: those came in the engine's pop-up and
+  not in the notification center.
 - A tab of a site that may show notifications does not sleep: a sleeping
   page sends nothing.
 - Settings → Privacy shows how many sites you allowed or blocked.

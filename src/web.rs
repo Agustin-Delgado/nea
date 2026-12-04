@@ -78,6 +78,8 @@ pub enum Event {
     Scrolled(u64, String, i64, i64),
     /// A page asked to notify, sent a notification or closed one (see `notify_watch`).
     Notify(u64, crate::notify_watch::Message),
+    /// Nea's "Import passwords" item of a page's context menu (`context_menu`).
+    ImportPasswords,
 }
 
 impl Event {
@@ -108,6 +110,7 @@ impl Event {
             Event::Extension(_) => &"event:Extension",
             Event::Scrolled(..) => &"event:Scrolled",
             Event::Notify(..) => &"event:Notify",
+            Event::ImportPasswords => &"event:ImportPasswords",
         }
     }
 
@@ -157,6 +160,9 @@ pub struct NewWindowRequest {
     /// The page asked for a window of a given size: a sign-in pop-up, as
     /// "Sign in with Google" and the other identity providers open it.
     pub popup: bool,
+    /// A middle click or a Ctrl+click on a link asked for it: the tab opens
+    /// behind the current one (`link_click`).
+    pub behind: bool,
 }
 
 type HeldNewWindow = (ICoreWebView2NewWindowRequestedEventArgs, ICoreWebView2Deferral);
@@ -269,6 +275,8 @@ pub struct WebTab {
     pub drawn: bool,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
+    /// When a middle click or a Ctrl+click on a link started (`link_click`).
+    pub link_press: Rc<Cell<Option<std::time::Instant>>>,
 }
 
 /// Empties the working set of each renderer process that serves only
@@ -471,7 +479,7 @@ pub fn watch_browser(env: &ICoreWebView2Environment, generation: u64) {
 /// it. Without the deferral, the page got no window back: `window.open`
 /// returned `null`, the new page had no `window.opener`, and a sign-in
 /// pop-up could not give its result to the page that opened it.
-fn hold_new_window(args: &ICoreWebView2NewWindowRequestedEventArgs) -> NewWindowRequest {
+fn hold_new_window(args: &ICoreWebView2NewWindowRequestedEventArgs, behind: bool) -> NewWindowRequest {
     let id = NEXT_NEW_WINDOW.with(|n| {
         let id = n.get();
         n.set(id + 1);
@@ -486,7 +494,7 @@ fn hold_new_window(args: &ICoreWebView2NewWindowRequestedEventArgs) -> NewWindow
             NEW_WINDOWS.with(|w| w.borrow_mut().insert(id, (args.clone(), deferral)));
         }
     }
-    NewWindowRequest { id, popup: popup.as_bool() }
+    NewWindowRequest { id, popup: popup.as_bool(), behind: behind && !popup.as_bool() }
 }
 
 /// Answers a held new-window request. With `view`, the page that asked
@@ -569,12 +577,15 @@ impl WebTab {
                 // A view made visible at zero size (the spare) drew nothing.
                 drawn: false,
                 typing: Rc::new(Cell::new(false)),
+                link_press: Rc::new(Cell::new(None)),
             };
             tab.apply_theme(theme);
             // Without it the word moves stay with the page and Ctrl+Left
             // does not switch spaces from it: nothing breaks.
             let _ = crate::text_focus::watch(&tab.webview, tab.typing.clone());
             let typing = tab.typing.clone();
+            let _ = crate::link_click::watch(&tab.webview, tab.link_press.clone());
+            let link_press = tab.link_press.clone();
 
             let settings = tab.webview.Settings()?;
             settings.SetIsStatusBarEnabled(true)?;
@@ -650,7 +661,8 @@ impl WebTab {
                         let mut user = BOOL(0);
                         let _ = args.IsUserInitiated(&mut user);
                         args.SetHandled(true)?;
-                        let request = hold_new_window(&args);
+                        let behind = crate::link_click::take(&link_press, std::time::Instant::now());
+                        let request = hold_new_window(&args, behind);
                         push(Event::NewWindow(id, take_pwstr(uri), user.as_bool(), request));
                     }
                     Ok(())

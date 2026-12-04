@@ -31,6 +31,9 @@ pub(super) struct Popups {
     /// The last decisions ("Open https://…"), for the same pipe.
     pub(super) recent: std::collections::VecDeque<String>,
     pub(super) openings: Openings,
+    /// The last tab opened behind, and the tab it was opened from: the next
+    /// one from that tab goes after it.
+    pub(super) behind: Option<(u64, u64)>,
 }
 
 /// The tabs that pages opened as their new windows, while they last.
@@ -121,8 +124,12 @@ impl App {
             self.note_blocked(from);
             return;
         }
-        let at = self.tabs.index_of(from).map(|i| i + 1);
         let test = !self.tabs.records(from) && !private;
+        if request.behind {
+            self.open_behind(from, &url, private, test, request);
+            return;
+        }
+        let at = self.tabs.index_of(from).map(|i| i + 1);
         if private {
             self.open_private_tab(&url, at);
         } else {
@@ -141,6 +148,27 @@ impl App {
                 web::answer_new_window(request.id, None);
             }
         }
+    }
+
+    /// A middle click or a Ctrl+click on a link: the new tab opens behind
+    /// the current one, as in Chrome. Links opened one after the other from
+    /// the same tab stay in the order of the clicks. The view is made now,
+    /// so the page loads and gets its `window.opener`.
+    fn open_behind(&mut self, from: u64, url: &str, private: bool, test: bool, request: web::NewWindowRequest) {
+        let after = match self.popups.behind {
+            Some((opener, last)) if opener == from && self.tabs.get(last).is_some() => last,
+            _ => from,
+        };
+        let at = self.tabs.index_of(after).map(|i| i + 1);
+        let id = if private { self.tabs.insert_private(url, at) } else { self.tabs.insert(url, "", false, at) };
+        if test {
+            self.tabs.mark_test(id);
+        }
+        self.popups.behind = Some((from, id));
+        self.popups.openings.wait(id, request.id, from, request.popup);
+        self.wake(id);
+        self.relayout();
+        self.session_dirty = true;
     }
 
     /// The view of a tab that a page opened is ready: it becomes that

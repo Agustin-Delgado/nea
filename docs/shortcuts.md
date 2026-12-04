@@ -16,6 +16,7 @@ You can change all shortcuts in Settings (Ctrl+,).
 | Previous space / next space | Ctrl+Left / Ctrl+Right |
 | Previous space / next space, with the mouse | Shift+wheel over the tabs |
 | Previous space / next space, on a touchpad | Swipe sideways with two fingers over the tabs |
+| Open a link in a new tab behind / in front | Middle click or Ctrl+click / Ctrl+Shift+click on the link |
 | Tab strip on top / on the side | Ctrl+Shift+S |
 | Hide tabs / show tabs | Ctrl+S |
 | Side tabs: icons only / with titles | Ctrl+Alt+S |
