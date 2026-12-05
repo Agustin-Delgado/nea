@@ -1304,6 +1304,8 @@ impl Omnibar {
             MOTION.with(|m| m.borrow_mut().take());
             self.drawn.set(None);
         }
+        // The motion asks whether the field is the toolbar's pill.
+        self.metrics.set(Metrics::for_frame(self.scale, frame));
         if animate {
             // Before placing, so the place itself is drawn by the motion.
             self.start_motion(false);
@@ -1443,7 +1445,14 @@ impl Omnibar {
             height: height as f32,
             radii: layout.radii,
         };
-        Some((clip, shape, BackdropLook::of(&palette)))
+        let mut look = BackdropLook::of(&palette);
+        if self.metrics.get().inline && layout.shown == 0 {
+            // In the toolbar's pill with nothing under it: the pill itself
+            // takes the focus, it does not float over the toolbar.
+            look.ring.1 = 0.0;
+            look.shadow = 0.0;
+        }
+        Some((clip, shape, look))
     }
 
     /// Draws the backdrop for `layout` when its size, corners, colours or
@@ -1580,6 +1589,9 @@ impl Omnibar {
             } else {
                 (1.0, specs::FIELD_FADE_IN, specs::FIELD_GROW)
             };
+            // In the toolbar's pill the field does not come or go: the pill
+            // is already there, and only takes the text cursor.
+            let (presence, size) = if self.metrics.get().inline { (target, target) } else { (presence, size) };
             let presence = Tween::new(presence, target, now, fade);
             let size = Tween::new(size, target, now, grow);
             match m.as_mut() {

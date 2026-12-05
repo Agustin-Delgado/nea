@@ -235,7 +235,14 @@ pub fn place(layout: &mut Layout, count: usize, widths: &[i32], scale: f32) {
     let m = M(scale);
     if layout.vertical {
         // Under a toolbar the column has the toolbar's air.
-        let pad = m.px(if layout.toolbar && !layout.compact { crate::tabbar::TOP_EDGE } else { COLUMN_PAD });
+        // Compact: the tabs' pad, so a tile is as wide as it is high (a tab's square).
+        let pad = m.px(if layout.compact {
+            crate::tabbar::COMPACT_PAD
+        } else if layout.toolbar {
+            crate::tabbar::TOP_EDGE
+        } else {
+            COLUMN_PAD
+        });
         let top = if layout.compact || layout.toolbar {
             layout.frame.caption.bottom + pad
         } else {

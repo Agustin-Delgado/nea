@@ -962,10 +962,11 @@ fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i3
     let nav = nav_row(edge, edge, bar - edge, m);
     let right = frame.left() - m.px(frame::NAV_LEAD);
     let settings = Rect::new(right - m.px(SETTINGS_W), edge, right, bar - edge);
-    let pad = m.px(8);
+    let pad = m.px(COMPACT_PAD);
     let cell = m.px(COMPACT_CELL);
     let side = (2 * pad + cell).min(width / 2);
-    let (row, gap) = (m.px(32), m.px(2));
+    // Every tile a square: a row is as high as the column is wide.
+    let (row, gap) = (cell, m.px(2));
 
     let mut items = Vec::with_capacity(tabs.len());
     let mut y = bar + pad;
@@ -1026,8 +1027,11 @@ fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i3
     }
 }
 
-/// The width of the compact column's tiles: a pinned tab's.
-const COMPACT_CELL: i32 = 40;
+/// The side of the compact column's tiles (tabs, pinned tabs and
+/// bookmarks are all squares): a bookmark tile's height.
+const COMPACT_CELL: i32 = 36;
+/// The compact column's air at the sides of its tiles.
+pub const COMPACT_PAD: i32 = 8;
 
 impl Layout {
     /// The site icon at the left end of the toolbar's address pill (a top
