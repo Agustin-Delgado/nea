@@ -84,17 +84,6 @@ pub fn display_host(url: &str) -> &str {
     authority.strip_prefix("www.").unwrap_or(authority)
 }
 
-/// A URL as the address pill and the field show it: without "https://"
-/// when typing the rest gives the same URL back, as it is otherwise. The
-/// pill and the field write the same text from the same point, so a click
-/// that opens the field moves nothing.
-pub fn shown_address(url: &str) -> &str {
-    match url.strip_prefix("https://") {
-        Some(rest) if resolve(rest, "").as_deref() == Some(url) => rest,
-        _ => url,
-    }
-}
-
 /// A URL as it is compared against typed text: no scheme, no "www.".
 pub fn strip_for_match(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);

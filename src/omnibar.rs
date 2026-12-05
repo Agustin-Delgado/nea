@@ -130,6 +130,9 @@ thread_local! {
     /// The edit's ground brush (WM_CTLCOLOREDIT), its colour and the ink.
     static BRUSHES: Cell<(isize, u32, u32)> = const { Cell::new((0, 0, 0)) };
     static LOOK: Cell<Option<(Palette, f32)>> = const { Cell::new(None) };
+    /// The palette as the window set it; `LOOK` is it as the field draws
+    /// now (in the toolbar's pill, on the pill's ground).
+    static BASE: Cell<Option<Palette>> = const { Cell::new(None) };
     /// One surface for the panel's ground and one for the list's rows.
     static SURFACES: RefCell<(Surface, Surface)> = RefCell::new(Default::default());
     /// The row under the pointer, drawn with a quieter ground than the picked one.
@@ -1232,6 +1235,12 @@ impl Omnibar {
     }
 
     pub fn set_palette(&self, palette: &Palette) {
+        BASE.with(|b| b.set(Some(*palette)));
+        self.use_palette(&ground_for(palette, self.metrics.get().inline));
+    }
+
+    /// Draws with `palette` from now: the edit's brush, the look, the windows.
+    fn use_palette(&self, palette: &Palette) {
         BRUSHES.with(|b| {
             let (old, _, _) = b.get();
             unsafe {
@@ -1309,6 +1318,13 @@ impl Omnibar {
         }
         // The motion asks whether the field is the toolbar's pill.
         self.metrics.set(Metrics::for_frame(self.scale, frame));
+        // In the pill it keeps the pill's ground under the pointer.
+        if let Some(base) = BASE.with(|b| b.get()) {
+            let ground = ground_for(&base, inline);
+            if LOOK.with(|l| l.get()).is_none_or(|(now, _)| now.field != ground.field) {
+                self.use_palette(&ground);
+            }
+        }
         if animate {
             // Before placing, so the place itself is drawn by the motion.
             self.start_motion(false);
@@ -2044,6 +2060,29 @@ unsafe extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 /// in from the edges as far as the rows are.
 fn paint_panel(g: &Painter, rect: RECT, layout: &Layout, m: Metrics, pal: &Palette, scale: f32) {
     g.fill(rect.into(), pal.field);
+    if m.inline {
+        // The pill's own icon, where the pill draws it: opening the field
+        // changes nothing at its left end.
+        let half = m.field as f32 / 2.0;
+        let (cx, cy) = (half + 4.0 * scale, layout.field_top as f32 + half);
+        crate::tabbar::draw_tune(g, cx, cy, pal.ink_muted.into(), scale);
+    } else {
+        paint_glass(g, layout, m, pal, scale);
+    }
+    if let Some(y) = layout.rule {
+        let y = y as f32;
+        g.fill(RectF::new(m.pad as f32, y, rect.right as f32 - m.pad as f32, y + 1.0), pal.line);
+    }
+}
+
+/// The palette the field draws with: in the toolbar's pill (`inline`) its
+/// ground is the pill's under the pointer, so opening it changes no colour.
+fn ground_for(palette: &Palette, inline: bool) -> Palette {
+    if inline { Palette { field: palette.tab_active, ..*palette } } else { *palette }
+}
+
+/// The search glass in the middle of the pill's left end.
+fn paint_glass(g: &Painter, layout: &Layout, m: Metrics, pal: &Palette, scale: f32) {
     let column = m.glass as f32;
     let (cx, cy) = (column * 0.55 - scale, layout.field_top as f32 + m.field as f32 / 2.0 - scale);
     let r = 5.5 * scale;
@@ -2052,10 +2091,6 @@ fn paint_panel(g: &Painter, rect: RECT, layout: &Layout, m: Metrics, pal: &Palet
     let d = r * std::f32::consts::FRAC_1_SQRT_2;
     let from = (cx + d, cy + d);
     g.line(from, (from.0 + 4.0 * scale, from.1 + 4.0 * scale), 1.6 * scale, ink);
-    if let Some(y) = layout.rule {
-        let y = y as f32;
-        g.fill(RectF::new(m.pad as f32, y, rect.right as f32 - m.pad as f32, y + 1.0), pal.line);
-    }
 }
 
 /// One row: a soft ground when picked (or, quieter, under the pointer), the

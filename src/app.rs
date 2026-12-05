@@ -3271,8 +3271,7 @@ impl App {
         }
         let (cue, text, select_all) = match mode {
             Mode::Address => {
-                let url = self.tabs.active_tab().map(|t| crate::omnibox::shown_address(&t.url).to_string());
-                ("Search or enter address", url.unwrap_or_default(), true)
+                ("Search or enter address", self.tabs.active_tab().map(|t| t.url.clone()).unwrap_or_default(), true)
             }
             Mode::NewTab => ("New tab: search or enter address", String::new(), false),
             Mode::NewPrivateTab => ("New private tab: search or enter address", String::new(), false),
