@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "nea"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ed25519-compact",
  "embed-resource",
