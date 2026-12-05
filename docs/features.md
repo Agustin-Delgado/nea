@@ -27,7 +27,7 @@ animations are off, all items move to their final position immediately.
 Nea has no title bar. The tab strip uses that space. The window buttons are
 small versions of the Windows buttons: minimize, maximize and close. They are
 at the start of the tab strip. Their glyphs are 8 px. They sit on a light
-capsule with three 30 px segments. The Windows 11 buttons are 46 px.
+capsule with three 28 px segments. The Windows 11 buttons are 46 px.
 
 The position of the window buttons depends on the tab strip:
 

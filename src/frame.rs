@@ -23,10 +23,8 @@ impl WindowButton {
 }
 
 /// Width of each segment, which is also what each button answers to:
-/// Windows 11's are 46, these 30. The ground under the pointer is a 28 px
-/// square at the segment's right, so two grounds keep the 2 px that part
-/// back, forward and reload, and close ends at the window's edge less `LEAD`.
-pub const BUTTON_W: i32 = 30;
+/// Windows 11's are 46, these 28.
+pub const BUTTON_W: i32 = 28;
 /// From the window's edges to the capsule on a top strip (and the
 /// collapsed column's row): the air above and under the strip's 28 px
 /// controls, so the capsule has the same margin on its three outer sides.
@@ -34,10 +32,9 @@ pub const LEAD: i32 = 6;
 /// From the last control of a row to the window's buttons: more than
 /// between the controls, so the page's and the window's read as two groups.
 pub const NAV_LEAD: i32 = 12;
-/// The capsule's height (a tab's): a hovered button's ground is a square
-/// of this side, with the corner of back, forward and reload.
+/// The capsule's height (a tab's) and its corner.
 const CAPSULE_H: f32 = 28.0;
-const CAPSULE_RADIUS: f32 = crate::design::size::RADIUS;
+const CAPSULE_RADIUS: f32 = 7.0;
 /// The glyphs' outer box: Windows draws 10 px, these 8.
 const GLYPH: f32 = 8.0;
 /// How far a button's ground goes from the strip towards the ink under the
@@ -186,7 +183,7 @@ pub fn paint(
                 (_, false) => tint(pal, SEGMENT_HOVER),
                 (_, true) => tint(pal, SEGMENT_PRESSED),
             };
-            let ground = RectF::new(area.right - row.height(), row.top, area.right, row.bottom);
+            let ground = RectF::new(area.left + 1.0, row.top, area.right - 1.0, row.bottom);
             g.round(ground, radius, Color::from(fill).with_alpha(over));
         }
         let lit = if button == WindowButton::Close { CLOSE_INK } else { pal.ink };
