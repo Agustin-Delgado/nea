@@ -281,6 +281,10 @@ pub struct Layout {
     pub address: Option<Rect>,
     /// A top strip: the bottom of its tabs' row (the toolbar is under it).
     pub tab_row: i32,
+    /// A toolbar crosses the top of the window: back, forward and reload,
+    /// the address pill, the controls and the window's buttons. Under the
+    /// tabs of a top strip, and over the column.
+    pub toolbar: bool,
 }
 
 /// The zoom level and where it shows.
@@ -358,7 +362,8 @@ pub fn layout_with(
 /// `space_mark`: the width of the active space's name, when the column
 /// shows the space mark (two spaces or more). `profile`: the strip shows
 /// the profile's button (two profiles or more). `compact`: a column shows
-/// only the icons (refer to `layout_compact`).
+/// only the icons (refer to `layout_compact`). A top strip has its
+/// toolbar, a column has none (all of it is in the column).
 #[cfg(all(test, nea_tests))]
 #[allow(clippy::too_many_arguments)]
 pub fn layout_chrome(
@@ -378,7 +383,7 @@ pub fn layout_chrome(
 ) -> Layout {
     layout_chrome_with(
         tabs, groups, width, height, vertical, collapsed, compact, m, extensions, zoom, update, space_mark, profile,
-        true,
+        !vertical,
     )
 }
 
@@ -429,9 +434,9 @@ pub fn layout_chrome_with(
     // The profile's button takes its room on the controls' row as a chip does.
     let chips = chips_room(zoom.is_some(), update, m) + if profile { m.px(SETTINGS_W + 2) } else { 0 };
     let mut layout = if vertical && compact {
-        layout_compact(tabs, groups, width, height, m)
+        Layout { toolbar, ..layout_compact(tabs, groups, width, height, m) }
     } else if vertical {
-        layout_vertical(tabs, groups, width, height, m)
+        layout_vertical(tabs, groups, width, height, m, toolbar)
     } else if toolbar {
         layout_horizontal(tabs, groups, width, height, m)
     } else {
@@ -449,19 +454,25 @@ pub fn layout_chrome_with(
     if profile {
         place_profile(&mut layout, m);
     }
-    if !vertical && toolbar {
+    if layout.toolbar {
         place_address_bar(&mut layout, m);
     }
     if let Some(name_w) = space_mark.filter(|_| vertical && !compact) {
         // On the gear's row, from the column's pad (or the profile's
         // button) to the first control: the name gives way first, and a
-        // mark with no room for its dot does not show.
-        let gear = layout.settings;
-        let end = layout.update.or(layout.zoom.map(|z| z.rect)).unwrap_or_else(|| leftmost_control(&layout)).left;
-        let left = layout.profile.map_or(m.px(8), |p| p.right + m.px(2));
+        // mark with no room for its dot does not show. Under the toolbar the
+        // gear is on it, and the mark has the column's foot to itself.
+        let (left, end, top, bottom) = if layout.toolbar {
+            let (pad, s) = (m.px(TOP_EDGE), layout.strip);
+            (pad, s.right - pad + m.px(2), s.bottom - pad - m.px(TOP_TAB_H), s.bottom - pad)
+        } else {
+            let gear = layout.settings;
+            let end = layout.update.or(layout.zoom.map(|z| z.rect)).unwrap_or_else(|| leftmost_control(&layout)).left;
+            (layout.profile.map_or(m.px(8), |p| p.right + m.px(2)), end, gear.top, gear.bottom)
+        };
         let right = (left + crate::spaces::mark_width(name_w, m.scale)).min(end - m.px(2));
         if right - left >= m.px(crate::spaces::MARK_MIN_W) {
-            layout.space_mark = Some(Rect::new(left, gear.top, right, gear.bottom));
+            layout.space_mark = Some(Rect::new(left, top, right, bottom));
         }
     }
     layout
@@ -497,7 +508,10 @@ pub const CARD_RADIUS: f32 = size::RADIUS_PANEL;
 /// under it.
 fn make_card(layout: &mut Layout, m: &Metrics) {
     let c = layout.content;
-    let (air, top) = if layout.vertical {
+    let (air, top) = if layout.vertical && layout.toolbar && !layout.compact {
+        // The toolbar's own air is over it: the toolbar's air at its sides.
+        (m.px(TOP_EDGE), c.top)
+    } else if layout.vertical {
         let air = m.px(CARD_AIR);
         (air, if layout.compact { c.top } else { c.top + air })
     } else {
@@ -562,7 +576,7 @@ fn place_update(layout: &mut Layout, update: bool, m: &Metrics) {
 fn place_profile(layout: &mut Layout, m: &Metrics) {
     let gear = layout.settings;
     let first = layout.update.or(layout.zoom.map(|z| z.rect)).unwrap_or_else(|| leftmost_control(layout));
-    let (left, right) = if layout.vertical && !layout.compact {
+    let (left, right) = if layout.gear_at_foot() {
         (m.px(8), m.px(8) + m.px(SETTINGS_W))
     } else {
         (first.left - m.px(2) - m.px(SETTINGS_W), first.left - m.px(2))
@@ -610,7 +624,7 @@ fn place_extensions(layout: &mut Layout, pinned: usize, reserve: i32, m: &Metric
     let gear = layout.settings;
     let right = gear.left - gap;
     layout.extensions = Rect::new(right - gear.width(), gear.top, right, gear.bottom);
-    let room = if layout.vertical && !layout.compact {
+    let room = if layout.gear_at_foot() {
         layout.extensions.left - m.px(8) - reserve
     } else {
         layout.strip.width().max(layout.frame.caption.width()) / 4
@@ -662,6 +676,7 @@ fn layout_horizontal(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height:
         frame,
         nav,
         settings,
+        toolbar: true,
         ..Default::default()
     }
 }
@@ -770,29 +785,55 @@ fn lay_top_tabs(
     (items, labels, new_tab)
 }
 
-fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i32, m: &Metrics) -> Layout {
+/// The column. `toolbar`: a toolbar crosses the top of the window, as on a
+/// top strip (the window's buttons at its right), and the column under it
+/// holds only the tabs, with a top strip's sizes. Without it the column
+/// holds everything: its caption row, the address field and the gear.
+fn layout_vertical(
+    tabs: &[TabInfo],
+    groups: &[GroupInfo],
+    width: i32,
+    height: i32,
+    m: &Metrics,
+    toolbar: bool,
+) -> Layout {
     let side = m.px(COLUMN_W).min(width / 2);
-    let pad = m.px(COLUMN_PAD);
-    let row = m.px(COLUMN_ROW);
+    let (pad, row, cell, air) = if toolbar {
+        let edge = m.px(TOP_EDGE);
+        (edge, m.px(TOP_TAB_H), m.px(TOP_TAB_H), edge)
+    } else {
+        (m.px(COLUMN_PAD), m.px(COLUMN_ROW), m.px(PINNED_TILE_H), m.px(10))
+    };
     let gap = m.px(2);
-    let cell = m.px(PINNED_TILE_H);
 
     let mut items = Vec::with_capacity(tabs.len());
-    // The top row is the caption: the window's buttons at its left, back,
-    // forward and reload at its right (Arc's column), the rest of it moves
-    // the window.
-    // The column's pad is its margin on every side of that row: left of the
-    // capsule, right of reload, above the row and under it (the first row
-    // starts at the caption's bottom).
-    let caption = Rect::new(0, 0, side, 2 * pad + m.px(CONTROL_H));
-    let frame = Frame::new(caption, pad, m.scale);
-    let nav = nav_row(pad, pad, caption.bottom - pad, m);
-    // The live page's address, as a field under the caption row.
-    let address = Rect::new(pad, caption.bottom, side - pad, caption.bottom + m.px(ADDRESS_H));
+    let (frame, nav, address, start, top, gear_row) = if toolbar {
+        // The toolbar: the same row as under the tabs of a top strip.
+        let bar = 2 * pad + m.px(CONTROL_H);
+        let frame = Frame::new(Rect::new(0, 0, width, bar), m.px(frame::LEAD), m.scale);
+        let nav = nav_row(pad, pad, bar - pad, m);
+        let right = frame.left() - m.px(frame::NAV_LEAD);
+        let gear = Rect::new(right - m.px(SETTINGS_W), pad, right, bar - pad);
+        (frame, nav, None, bar + pad, bar, gear)
+    } else {
+        // The top row is the caption: the window's buttons at its left,
+        // back, forward and reload at its right (Arc's column), the rest of
+        // it moves the window.
+        // The column's pad is its margin on every side of that row: left
+        // of the capsule, right of reload, above the row and under it (the
+        // first row starts at the caption's bottom).
+        let caption = Rect::new(0, 0, side, 2 * pad + m.px(CONTROL_H));
+        let frame = Frame::new(caption, pad, m.scale);
+        let nav = nav_row(pad, pad, caption.bottom - pad, m);
+        // The live page's address, as a field under the caption row.
+        let address = Rect::new(pad, caption.bottom, side - pad, caption.bottom + m.px(ADDRESS_H));
+        let foot = height - pad - row;
+        let gear = Rect::new(side - pad - m.px(SETTINGS_W), foot, side - pad, foot + row);
+        (frame, nav, Some(address), address.bottom + m.px(10), 0, gear)
+    };
     // Pinned tabs: a grid of three tiles a row, as wide as the column.
     let per_row = PINNED_PER_ROW;
     let tile = (side - 2 * pad - (per_row - 1) * m.px(PINNED_GAP)) / per_row;
-    let start = address.bottom + m.px(10);
     let mut y = start;
     let mut col = 0;
     for tab in tabs.iter().filter(|t| t.pinned) {
@@ -815,7 +856,7 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
         y += cell + m.px(PINNED_GAP);
     }
     if y > start {
-        y += m.px(10) - m.px(PINNED_GAP);
+        y += air - m.px(PINNED_GAP);
     }
     // Rows; a group is a header with its tabs under it, set in a little
     // (Edge's vertical tabs), with some air around it.
@@ -858,19 +899,18 @@ fn layout_vertical(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i
         y += m.px(GROUP_AIR);
     }
     let new_tab = Rect::new(pad, y, side - pad, y + row);
-    let foot = height - pad - row;
-    let settings = Rect::new(side - pad - m.px(SETTINGS_W), foot, side - pad, foot + row);
     Layout {
-        settings,
-        strip: Rect::new(0, 0, side, height),
-        content: Rect::new(side, 0, width.max(side), height),
+        settings: gear_row,
+        strip: Rect::new(0, top, side, height.max(top)),
+        content: Rect::new(side, top, width.max(side), height.max(top)),
         items,
         labels,
         new_tab,
         vertical: true,
         frame,
         nav,
-        address: Some(address),
+        address,
+        toolbar,
         ..Default::default()
     }
 }
@@ -894,7 +934,7 @@ const TOP_TAB_MAX_W: i32 = 220;
 /// A top strip's air: above the tabs, between the tabs and the toolbar,
 /// and under the toolbar. The same each time, so no row looks pressed
 /// against its neighbour.
-const TOP_EDGE: i32 = 6;
+pub const TOP_EDGE: i32 = 6;
 /// The address pill of the toolbar: as high as the controls beside it.
 const ADDRESS_BAR_H: i32 = CONTROL_H;
 
@@ -993,8 +1033,14 @@ impl Layout {
     /// The site icon at the left end of the toolbar's address pill (a top
     /// strip): a square of the pill's height, and a little more.
     pub fn site_info(&self) -> Option<Rect> {
-        let a = self.address.filter(|_| !self.vertical)?;
+        let a = self.address.filter(|_| self.toolbar)?;
         Some(Rect::new(a.left, a.top, a.left + a.height() + a.height() / 4, a.bottom))
+    }
+
+    /// The gear and its controls are at the foot of the column (a column
+    /// with no toolbar over it, and not the compact one).
+    pub fn gear_at_foot(&self) -> bool {
+        self.vertical && !self.compact && !self.toolbar
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
@@ -1021,8 +1067,9 @@ impl Layout {
         if self.update.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Update);
         }
-        if !self.strip.contains(x, y) {
-            return None;
+        // On the toolbar, also where it is out of the strip (over the column).
+        if self.profile.is_some_and(|r| r.contains(x, y)) {
+            return Some(Hit::Profile);
         }
         if let Some(hit) = self.bookmarks.hit(x, y) {
             return Some(hit);
@@ -1033,11 +1080,11 @@ impl Layout {
         if self.address.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::Address);
         }
+        if !self.strip.contains(x, y) {
+            return None;
+        }
         if self.space_mark.is_some_and(|r| r.contains(x, y)) {
             return Some(Hit::SpaceMark);
-        }
-        if self.profile.is_some_and(|r| r.contains(x, y)) {
-            return Some(Hit::Profile);
         }
         if let Some(label) = self.labels.iter().find(|l| l.rect.contains(x, y)) {
             return Some(Hit::Group(label.id));
@@ -1249,7 +1296,8 @@ fn paint_new_tab(g: &Painter, p: &Paint) {
         let (_, cy) = plus.center();
         draw_plus(g, RectF::new(mark_x, cy - px(8.0), mark_x + px(16.0), cy + px(8.0)), px(4.5), ink, p.scale);
         let text = RectF::new(mark_x + px(24.0), plus.top, plus.right - px(8.0), plus.bottom);
-        g.text("New tab", text, Font::new(px(size::TEXT), size::REGULAR, Align::Leading), ink);
+        let text_size = if p.layout.toolbar { size::TEXT_SMALL } else { size::TEXT };
+        g.text("New tab", text, Font::new(px(text_size), size::REGULAR, Align::Leading), ink);
     } else {
         draw_plus(g, plus, px(5.0), ink, p.scale);
     }
@@ -1410,7 +1458,7 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
             }
             // One weight for every tab: a heavier active title is wider and
             // shifts as the selection moves. The ink alone says which is live.
-            let text_size = if vertical { size::TEXT } else { size::TEXT_SMALL };
+            let text_size = if vertical && !p.layout.toolbar { size::TEXT } else { size::TEXT_SMALL };
             let font = Font::new(px(text_size), size::REGULAR, Align::Leading);
             g.text(tab.label, text, font, ink);
             if let Some(close) = item.close.filter(|_| close_shown) {
@@ -1660,7 +1708,7 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
     let over = p.motion.hover(HoverKey::Address);
     let pressed = p.motion.pressed(HoverKey::Address);
     let ground = pal.tab_tile.mix(pal.tab_hover, over).mix(pal.pin_live, pressed);
-    if !p.layout.vertical {
+    if p.layout.toolbar {
         // A step lighter than the column's field: on the toolbar it stands
         // alone, with nothing around it to frame it.
         let ground = pal.tab_hover.mix(pal.tab_active, over).mix(pal.pin_live, pressed);

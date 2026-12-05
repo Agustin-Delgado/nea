@@ -3240,7 +3240,7 @@ impl App {
     /// typed in it: an address, or a new tab's.
     fn pill_field(&self) -> Option<tabbar::Rect> {
         let typed_there = matches!(self.mode, Some(Mode::Address | Mode::NewTab | Mode::NewPrivateTab));
-        self.layout.address.filter(|_| !self.layout.vertical && typed_there)
+        self.layout.address.filter(|_| self.layout.toolbar && typed_there)
     }
 
     fn place_omnibar(&self) {

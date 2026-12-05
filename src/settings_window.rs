@@ -959,7 +959,7 @@ fn controls() -> Vec<Spec> {
     s.check(ID_SPLIT, ID_SPLIT_LABEL, "Split view", x + 262, 210, 262);
     s.check(ID_PREVIEW, ID_PREVIEW_LABEL, "Page preview on hover", x, 246, 250);
     s.check(ID_BOOKMARKS_BAR, ID_BOOKMARKS_BAR_LABEL, "Show bookmarks bar", x + 262, 246, 262);
-    s.check(ID_ADDRESS_BAR, ID_ADDRESS_BAR_LABEL, "Address bar under tabs on top", x, 282, 250);
+    s.check(ID_ADDRESS_BAR, ID_ADDRESS_BAR_LABEL, "Toolbar with the address at the top", x, 282, 250);
     s.label("Default search engine (address with {q})", (x, 324, w, 22));
     s.edit(ID_SEARCH, (x, 348, w, 32));
     s.note("Open links from other apps in Nea.", (x, 405, w - 188 - 12, 22), -1, 0);

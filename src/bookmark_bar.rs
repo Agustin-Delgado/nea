@@ -234,8 +234,13 @@ pub fn place(layout: &mut Layout, count: usize, widths: &[i32], scale: f32) {
     }
     let m = M(scale);
     if layout.vertical {
-        let pad = m.px(COLUMN_PAD);
-        let top = if layout.compact { layout.frame.caption.bottom + pad } else { layout.frame.caption.bottom };
+        // Under a toolbar the column has the toolbar's air.
+        let pad = m.px(if layout.toolbar && !layout.compact { crate::tabbar::TOP_EDGE } else { COLUMN_PAD });
+        let top = if layout.compact || layout.toolbar {
+            layout.frame.caption.bottom + pad
+        } else {
+            layout.frame.caption.bottom
+        };
         let (items, more, bottom) = if layout.compact {
             let max_rows = compact_max_rows(layout.strip.height(), scale);
             lay_tiles_max(count, pad, top, layout.strip.right - pad, max_rows, scale)

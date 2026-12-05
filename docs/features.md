@@ -118,7 +118,7 @@ table marks the items that this method cannot test.
 
 | Feature | Status |
 |---|---|
-| One field for addresses and searches | Verified. Nea sends nothing until Enter. The live page's address is always on screen: a field under the caption row of the column, or a round pill in the toolbar under the tabs of a top strip. A click on it opens the field. On a top strip, a click, Ctrl+L and Ctrl+T type in the pill itself; the setting "Address bar under tabs on top" (Settings → General) turns the toolbar off, and the field opens over the page. A test clicked both with the real mouse. |
+| One field for addresses and searches | Verified. Nea sends nothing until Enter. The live page's address is always on screen: a round pill in the toolbar, under the tabs of a top strip or over the column. A click on it opens the field. A click, Ctrl+L and Ctrl+T type in the pill itself; the setting "Toolbar with the address at the top" (Settings → General) turns the toolbar off: the field opens over the page, and the column holds its own field under its caption row. A test clicked both with the real mouse. |
 | Site menu | Done, a person checks it. The icon at the left end of the address pill opens it: the host, whether the connection is secure, notifications (allow, block, ask), "Block ads and trackers", "Allow pop-ups", "Keep site awake", "Mute tab" and "Delete cookies and site data" (cookies, storage, cache and service workers of the origin; the page loads again). |
 | Mute a tab | Done, a person checks it. "Mute tab" in the tab menu and in the site menu. The tab stays muted after it sleeps or its page crashes; not after a restart. |
 | Suggestions from the local history | Verified (suggestions and inline completion). |

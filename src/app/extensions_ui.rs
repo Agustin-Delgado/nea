@@ -926,7 +926,7 @@ impl App {
         // Under the button, its right edge on the button's; beside the
         // button and up from it when the tabs are at the side.
         let button = self.layout.extensions;
-        let (mut point, h, v) = if self.layout.vertical {
+        let (mut point, h, v) = if self.layout.gear_at_foot() {
             (POINT { x: button.right, y: button.top }, HAlign::Left, VAlign::Bottom)
         } else {
             (POINT { x: button.right, y: button.bottom }, HAlign::Right, VAlign::Top)
