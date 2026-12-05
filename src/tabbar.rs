@@ -1791,10 +1791,14 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
             let ink = if secure { pal.ink_muted } else { pal.ink };
             draw_tune(g, cx, cy, ink.into(), p.scale);
         }
-        let inner = RectF::new(rect.left + px(36.0), rect.top, rect.right - px(36.0), rect.bottom);
-        let font = Font::new(px(size::TEXT), size::REGULAR, Align::Center);
+        // Where the field's text starts when it opens in the pill (its glass
+        // column: the pill's height and 6 px), in the field's type: the
+        // click that opens it moves nothing.
+        let left = rect.left + rect.height() + px(6.0);
+        let inner = RectF::new(left, rect.top, rect.right - rect.height() / 2.0, rect.bottom);
+        let font = Font::new(px(size::TEXT_FIELD), size::REGULAR, Align::Leading);
         match url {
-            Some(url) => g.text(address_parts(url).0, inner, font, pal.ink),
+            Some(url) => draw_shown_address(g, url, inner, font, pal.ink.into(), pal.ink_muted.into()),
             None => g.text("Search or enter address", inner, font, pal.ink_muted),
         }
         return;
@@ -1838,6 +1842,20 @@ fn draw_lock(g: &Painter, cx: f32, cy: f32, ink: Color, scale: f32) {
     g.line((cx - r, top), (cx - r, cy - s(3.0)), w, ink);
     g.line((cx + r, top), (cx + r, cy - s(3.0)), w, ink);
     g.arc(cx, cy - s(3.0), r, -std::f32::consts::FRAC_PI_2, std::f32::consts::PI, w, ink);
+}
+
+/// An address as the field shows it (`omnibox::shown_address`): up to the
+/// host in `ink`, then the path in `quiet`.
+fn draw_shown_address(g: &Painter, url: &str, rect: RectF, font: Font, ink: Color, quiet: Color) {
+    let shown = crate::omnibox::shown_address(url);
+    let after_scheme = shown.find("://").map_or(0, |i| i + 3);
+    let end = shown[after_scheme..].find(['/', '?', '#']).map_or(shown.len(), |i| after_scheme + i);
+    let (host, rest) = shown.split_at(end);
+    let host_w = (g.measure(host, font) + 1.0).min(rect.width());
+    g.text(host, RectF::new(rect.left, rect.top, rect.left + host_w, rect.bottom), font, ink);
+    if !rest.is_empty() && host_w < rect.width() {
+        g.text(rest, RectF::new(rect.left + host_w, rect.top, rect.right, rect.bottom), font, quiet);
+    }
 }
 
 /// An address on one line: the host in `ink`, then the rest in `quiet`.

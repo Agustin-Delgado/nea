@@ -186,10 +186,12 @@ impl App {
         match how {
             Open::Here => self.navigate_active(&url),
             Open::Background => {
-                // Asleep until it is chosen, as a restored tab: it costs
-                // nothing until then.
+                // It loads now, behind this one, as a link opened with the
+                // middle button: a tab left asleep showed nothing until it
+                // was chosen, and then loaded only then.
                 let at = self.tabs.after_active();
-                self.tabs.insert(&url, &title, false, at);
+                let id = self.tabs.insert(&url, &title, false, at);
+                self.wake(id);
                 self.session_dirty = true;
                 self.relayout_soft();
             }

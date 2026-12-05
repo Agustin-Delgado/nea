@@ -75,6 +75,18 @@ pub const MINIMIZED_HIDE_AFTER: Duration = Duration::from_secs(3);
 /// at most: a page that never ends its load (a stream) sleeps too.
 pub const LOAD_BEFORE_SLEEP: Duration = Duration::from_secs(30);
 
+/// A tab out of sight stays awake this long after its view was made and
+/// after each load ends. Before, a tab opened behind (a middle click) slept
+/// in the moment between its view and its navigation, or as its load ended
+/// while the page's scripts still built it: it came back unloaded.
+pub const SETTLE_AFTER_LOAD: Duration = Duration::from_secs(10);
+
+/// Whether a tab out of sight waits before it sleeps: `settled_for` is the
+/// time since its view was made or its last load ended.
+pub fn settles(settled_for: Option<Duration>) -> bool {
+    settled_for.is_some_and(|time| time < SETTLE_AFTER_LOAD)
+}
+
 /// Whether a page waits for its load to end before it sleeps. `loading`:
 /// its navigation did not end; `for_time`: since the navigation started.
 pub fn loads_on(loading: bool, for_time: Duration) -> bool {

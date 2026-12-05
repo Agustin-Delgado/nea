@@ -23,6 +23,9 @@ pub struct Tab<W> {
     pub loading: bool,
     /// When its last navigation started.
     pub loading_since: Instant,
+    /// When its view was made or its last load ended: it does not sleep
+    /// until `memory::SETTLE_AFTER_LOAD` after that.
+    pub settle_from: Option<Instant>,
     pub live: Live<W>,
     pub last_active: Instant,
     /// Opened by a script: never recorded in history, session or
@@ -171,6 +174,7 @@ impl<W> TabList<W> {
                 private: false,
                 loading: false,
                 loading_since: Instant::now(),
+                settle_from: None,
                 live: Live::Asleep,
                 last_active: Instant::now(),
                 test: false,

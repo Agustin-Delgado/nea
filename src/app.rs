@@ -2079,6 +2079,9 @@ impl App {
                     continue;
                 }
             }
+            if !urgent && crate::memory::settles(tab.settle_from.map(|at| now.duration_since(at))) {
+                continue;
+            }
             let idle = now.duration_since(tab.last_active);
             // Keep notification sites alive, but let the engine shed caches
             // once hidden so they use less background memory and CPU.
@@ -2341,6 +2344,7 @@ impl App {
                 let records = self.tabs.records(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.loading = false;
+                    tab.settle_from = Some(Instant::now());
                     if ok && records {
                         self.history.record_visit(&tab.url, &tab.title, unix_now());
                     }
@@ -2433,6 +2437,8 @@ impl App {
             }
             return;
         };
+        // Its navigation comes after the wiring: it does not sleep before.
+        tab.settle_from = Some(started);
         let mut main_profile = None;
         match WebTab::new(id, controller, self.shortcuts.clone(), self.settings.theme) {
             Ok(mut web) => {
@@ -2945,7 +2951,10 @@ impl App {
             }
             Some(Hit::Close(id)) => self.close_tab(id),
             Some(Hit::Address) => {
-                self.close_omnibar();
+                // Not through `close_omnibar`: that hands the keyboard to the
+                // page, and the page taking it back after the field did kept
+                // the field from typing for a moment.
+                self.end_omnibar_mode();
                 self.open_omnibar(Mode::Address);
             }
             Some(Hit::SiteInfo) => {
@@ -3262,7 +3271,8 @@ impl App {
         }
         let (cue, text, select_all) = match mode {
             Mode::Address => {
-                ("Search or enter address", self.tabs.active_tab().map(|t| t.url.clone()).unwrap_or_default(), true)
+                let url = self.tabs.active_tab().map(|t| crate::omnibox::shown_address(&t.url).to_string());
+                ("Search or enter address", url.unwrap_or_default(), true)
             }
             Mode::NewTab => ("New tab: search or enter address", String::new(), false),
             Mode::NewPrivateTab => ("New private tab: search or enter address", String::new(), false),
@@ -3319,13 +3329,18 @@ impl App {
     }
 
     fn close_omnibar(&mut self) {
+        self.end_omnibar_mode();
+        self.omnibar.close();
+        self.focus_page();
+    }
+
+    /// Ends the open mode, leaving the field and the keyboard where they are.
+    fn end_omnibar_mode(&mut self) {
         self.forget_group_target();
         if self.mode.take() == Some(Mode::Find) {
             self.with_active_web(|w| w.find_stop());
         }
         self.panels.release();
-        self.omnibar.close();
-        self.focus_page();
     }
 
     fn on_omnibar(&mut self, signal: Signal) {

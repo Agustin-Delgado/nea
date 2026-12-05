@@ -1298,9 +1298,12 @@ impl Omnibar {
         // put; coming back while it leaves, it turns around from where it is.
         let shown = unsafe { IsWindowVisible(self.popup).as_bool() };
         let leaving = MOTION.with(|m| m.borrow().as_ref().is_some_and(|m| m.closing));
-        let animate = !anim::reduced() && (!shown || leaving);
+        // In the toolbar's pill nothing moves: the field is there at once,
+        // not as a still picture standing in for it while a motion runs.
+        let inline = frame.field.is_some();
+        let animate = !anim::reduced() && !inline && (!shown || leaving);
         if leaving && !animate {
-            // Animations turned off mid-exit: back at once.
+            // Animations turned off mid-exit, or the pill: back at once.
             MOTION.with(|m| m.borrow_mut().take());
             self.drawn.set(None);
         }
