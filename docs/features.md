@@ -26,14 +26,15 @@ animations are off, all items move to their final position immediately.
 
 Nea has no title bar. The tab strip uses that space. The window buttons are
 small versions of the Windows buttons: minimize, maximize and close. They are
-at the start of the tab strip. Their glyphs are 8 px. They sit on a light
+at the right end of the caption row. Their glyphs are 8 px. They sit on a light
 capsule with three 28 px segments. The Windows 11 buttons are 46 px.
 
 The position of the window buttons depends on the tab strip:
 
-- Tab strip on top: before the tabs.
-- Tab strip on the side: at the top left of the column.
-- Tabs hidden: at the left of the window row.
+- Tab strip on top: after the tabs, at the right end of their row.
+- Tab strip on the side: at the right end of the toolbar, or of the column's
+  top row without the toolbar.
+- Tabs hidden: at the right of the window row.
 
 The segment under the pointer becomes darker. The close segment becomes red.
 When the window is inactive, the glyphs become dim. When the pointer is on
