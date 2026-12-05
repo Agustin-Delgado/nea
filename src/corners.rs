@@ -89,48 +89,41 @@ pub fn pixels(corner: Corner, radius: i32, color: Rgb, ring: Rgb) -> Vec<u32> {
     data
 }
 
+/// What a corner window shows: its radius, the ground and the ring.
+type Drawn = (i32, Rgb, Rgb);
+
 /// The corner windows of one top-level window.
 #[derive(Default)]
 pub struct Corners {
-    windows: Vec<(HWND, Corner)>,
-    /// What the windows show now: radius, ground and ring.
-    drawn: Option<(i32, Rgb, Rgb)>,
+    /// Each window, its corner, and what it shows now: radius, ground and ring.
+    windows: Vec<(HWND, Corner, Option<Drawn>)>,
 }
 
 impl Corners {
     /// Puts four corners on each of `pages` (client coordinates of
-    /// `parent`), over the views; hides the rest. With no page, or a
-    /// radius of 0, none shows.
-    pub fn place(&mut self, parent: HWND, pages: &[RECT], radius: i32, color: Rgb, ring: Rgb) {
-        let wanted = if radius > 0 { pages.len() * 4 } else { 0 };
+    /// `parent`), over the views, each with its own radius (in
+    /// `Corner::ALL`'s order); hides the rest. A radius of 0 shows none.
+    pub fn place(&mut self, parent: HWND, pages: &[(RECT, [i32; 4])], color: Rgb, ring: Rgb) {
+        let wanted = pages.len() * 4;
         while self.windows.len() < wanted {
             let corner = Corner::ALL[self.windows.len() % 4];
             let Some(hwnd) = make(parent) else { return };
-            self.windows.push((hwnd, corner));
-            self.drawn = None;
+            self.windows.push((hwnd, corner, None));
         }
-        if self.drawn != Some((radius, color, ring)) && wanted > 0 {
-            for &(hwnd, corner) in &self.windows {
-                draw(hwnd, corner, radius, color, ring);
-            }
-            self.drawn = Some((radius, color, ring));
-        }
-        for (i, &(hwnd, corner)) in self.windows.iter().enumerate() {
+        for (i, (hwnd, corner, drawn)) in self.windows.iter_mut().enumerate() {
+            let radius = if i < wanted { pages[i / 4].1[i % 4] } else { 0 };
             unsafe {
-                if i < wanted {
-                    let r = corner.square(pages[i / 4], radius);
-                    let _ = SetWindowPos(
-                        hwnd,
-                        Some(HWND_TOP),
-                        r.left,
-                        r.top,
-                        radius,
-                        radius,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                } else {
-                    let _ = ShowWindow(hwnd, SW_HIDE);
+                if radius <= 0 {
+                    let _ = ShowWindow(*hwnd, SW_HIDE);
+                    continue;
                 }
+                if *drawn != Some((radius, color, ring)) {
+                    draw(*hwnd, *corner, radius, color, ring);
+                    *drawn = Some((radius, color, ring));
+                }
+                let r = corner.square(pages[i / 4].0, radius);
+                let _ =
+                    SetWindowPos(*hwnd, Some(HWND_TOP), r.left, r.top, radius, radius, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
         }
     }

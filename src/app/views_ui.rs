@@ -99,8 +99,17 @@ impl App {
             } else {
                 Vec::new()
             };
-        let radius = (crate::tabbar::CARD_RADIUS * self.scale).round() as i32;
-        self.corners.place(self.hwnd, &pages, radius, self.palette.chrome, self.palette.line);
+        let (width, height) = self.client_size();
+        let maximized = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd) }.as_bool();
+        let pages: Vec<_> = pages
+            .into_iter()
+            .map(|r| {
+                let page = crate::tabbar::Rect::new(r.left, r.top, r.right, r.bottom);
+                let radii = crate::tabbar::card_radii(page, width, height, self.scale, maximized);
+                (r, radii.map(|v| v.round() as i32))
+            })
+            .collect();
+        self.corners.place(self.hwnd, &pages, self.palette.chrome, self.palette.line);
     }
 }
 

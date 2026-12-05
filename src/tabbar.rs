@@ -501,6 +501,50 @@ fn place_address_bar(layout: &mut Layout, m: &Metrics) {
 pub const CARD_AIR: i32 = 8;
 /// The page card's corner.
 pub const CARD_RADIUS: f32 = size::RADIUS_PANEL;
+/// The corner Windows 11 gives a window that is not maximized.
+pub const WINDOW_RADIUS: f32 = 8.0;
+
+/// The radius of each corner of a page card `page` (top left, top right,
+/// bottom left, bottom right: `corners::Corner::ALL`'s order), device px,
+/// in a client area `width` x `height`. `CARD_RADIUS`, but a corner near a
+/// corner of the window is concentric with it: the window's radius less
+/// the air between them, at least 2 px. So the band of shell around it is
+/// as wide on the curve as along the sides. A maximized window has square
+/// corners: nothing to follow.
+pub fn card_radii(page: Rect, width: i32, height: i32, scale: f32, maximized: bool) -> [f32; 4] {
+    let card = CARD_RADIUS * scale;
+    if maximized {
+        return [card; 4];
+    }
+    let reach = (CARD_AIR + 4) as f32 * scale;
+    let points = [(page.left, page.top, 0, 0), (page.right, page.top, width, 0)];
+    let points = [points[0], points[1], (page.left, page.bottom, 0, height), (page.right, page.bottom, width, height)];
+    points.map(|(x, y, wx, wy)| {
+        let air = (x - wx).abs().max((y - wy).abs()) as f32;
+        if air <= reach { (WINDOW_RADIUS * scale - air).max(2.0 * scale) } else { card }
+    })
+}
+
+/// The outline of `rect` with a radius of its own at each corner (in
+/// `card_radii`'s order), clockwise from the top left curve.
+fn rounded_points(rect: RectF, radii: [f32; 4]) -> Vec<(f32, f32)> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let [tl, tr, bl, br] = radii;
+    let arcs = [
+        (rect.left + tl, rect.top + tl, tl, PI),
+        (rect.right - tr, rect.top + tr, tr, 1.5 * PI),
+        (rect.right - br, rect.bottom - br, br, 0.0),
+        (rect.left + bl, rect.bottom - bl, bl, FRAC_PI_2),
+    ];
+    let mut points = Vec::with_capacity(4 * 13);
+    for (cx, cy, r, from) in arcs {
+        for k in 0..=12 {
+            let a = from + k as f32 * FRAC_PI_2 / 12.0;
+            points.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    }
+    points
+}
 
 /// Sets the page in from the window's edges: the page is a card on the
 /// shell. Beside the column its top is level with the column's first row
@@ -1177,9 +1221,11 @@ pub fn paint(g: &Painter, width: i32, height: i32, p: &Paint) {
     if p.layout.card {
         // A hairline ring just outside the card; the corner windows draw
         // its curve over the page.
-        let ring = RectF::from(p.layout.content).inset(-1.0, -1.0);
-        g.outline(ring, px(CARD_RADIUS) + 1.0, 1.0, pal.line);
-        g.round(p.layout.content.into(), px(CARD_RADIUS), pal.field);
+        let radii = card_radii(p.layout.content, width, height, p.scale, p.maximized);
+        let mut ring = rounded_points(RectF::from(p.layout.content).inset(-0.5, -0.5), radii.map(|r| r + 0.5));
+        ring.push(ring[0]);
+        g.polyline(&ring, 1.0, pal.line);
+        g.polygon(&rounded_points(p.layout.content.into(), radii), pal.field);
     } else {
         g.fill(p.layout.content.into(), pal.field);
     }
