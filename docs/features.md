@@ -27,7 +27,7 @@ animations are off, all items move to their final position immediately.
 Nea has no title bar. The tab strip uses that space. The window buttons are
 small versions of the Windows buttons: minimize, maximize and close. They are
 at the start of the tab strip. Their glyphs are 8 px. They sit on a light
-capsule with three 28 px segments. The Windows 11 buttons are 46 px.
+capsule with three 30 px segments. The Windows 11 buttons are 46 px.
 
 The position of the window buttons depends on the tab strip:
 
@@ -123,7 +123,7 @@ table marks the items that this method cannot test.
 | Mute a tab | Done, a person checks it. "Mute tab" in the tab menu and in the site menu. The tab stays muted after it sleeps or its page crashes; not after a restart. |
 | Suggestions from the local history | Verified (suggestions and inline completion). |
 | Tab strip on top or on the side, collapsible column | Verified. Select it in Settings → Tabs → Position, in the right-click menu of the tab strip or the window, or with Ctrl+Shift+S. |
-| Column with icons only | Verified: the layout (unit tests) and the switch with the shortcut (Ctrl+Alt+S). The column is 52 px wide and shows one icon for each tab: pinned tabs, tabs and bookmarks are all 36 px squares. The window's buttons, back, forward, reload and the gear go to a slim row over the column and the page. A group shows as a short bar of its color. A tab has no cross: close it with a middle click or Ctrl+W. The bookmarks bar does not show. |
+| Column with icons only | Verified: the layout (unit tests) and the switch with the shortcut (Ctrl+Alt+S). The column is 52 px wide and shows one icon for each tab: pinned tabs, tabs and bookmarks are all 36 px squares. The + is a 28 px square (the size of Back), centred in the column, 8 px under the last tab. The window's buttons, back, forward, reload and the gear go to a slim row over the column and the page. A group shows as a short bar of its color. A tab has no cross: close it with a middle click or Ctrl+W. The bookmarks bar does not show. |
 | Pinned tabs | Verified. They stay across sessions. |
 | Deferred restore | Verified. At startup, Nea creates only the view of the active tab and of its split pair. |
 | Switch to tab by name | Verified (fuzzy search by title and address). |

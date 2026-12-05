@@ -1062,13 +1062,23 @@ fn layout_compact(tabs: &[TabInfo], groups: &[GroupInfo], width: i32, height: i3
         content: Rect::new(side, bar, width.max(side), height.max(bar)),
         items,
         labels,
-        new_tab: Rect::new(pad, y, pad + cell, y + row),
+        new_tab: compact_plus(side, y - gap, m),
         vertical: true,
         compact: true,
         frame,
         nav,
         ..Default::default()
     }
+}
+
+/// The compact column's +: a button of the top row's size (a 28 px square,
+/// the corner of back and forward), centred in the column with the
+/// column's pad of air above it, so it reads as a button and not a tab.
+fn compact_plus(side: i32, last: i32, m: &Metrics) -> Rect {
+    let size = m.px(CONTROL_H);
+    let left = (side - size) / 2;
+    let top = last + m.px(COMPACT_PAD);
+    Rect::new(left, top, left + size, top + size)
 }
 
 /// The side of the compact column's tiles (tabs, pinned tabs and
