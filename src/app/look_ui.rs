@@ -29,6 +29,10 @@ const TIMER_LOOK_SAVE: usize = 0x57;
 /// A page that came on screen gets its picture this much later.
 const SAVE_AFTER_MS: u32 = 1500;
 const SAVE_AGAIN_MS: u32 = 4000;
+const TIMER_LOOK_HELD: usize = 0x58;
+/// The longest a left view stays under the new page for its picture. The
+/// engine takes it in a frame or two.
+const HELD_MS: u32 = 300;
 
 thread_local! {
     /// The second picture of this time on screen is asked for.
@@ -83,6 +87,13 @@ unsafe extern "system" fn on_save_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
             SetTimer(Some(hwnd), TIMER_LOOK_SAVE, SAVE_AGAIN_MS, Some(on_save_timer));
         }
     }
+}
+
+unsafe extern "system" fn on_held_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+    super::with_app(|app| app.release_views(None));
 }
 
 fn window(owner: HWND) -> Option<HWND> {
@@ -194,6 +205,50 @@ impl App {
         match self.tabs.get(id).map(|t| &t.live) {
             Some(Live::Ready(web)) => web.after_frame(id),
             _ => hide(),
+        }
+    }
+
+    /// The tab `id` is left: its picture is taken now, as the person last
+    /// saw it. A picture from the first seconds on screen is wrong after a
+    /// scroll, and the page then moves when it replaces the picture. The
+    /// view stays visible under the new page until the engine has the
+    /// picture (`Event::Captured`): a hidden view gives an empty one.
+    pub(super) fn leave_view(&mut self, id: u64) {
+        let drawn = matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(web)) if web.drawn);
+        // A view that did not draw yet would put an empty page over the picture.
+        if !drawn || !self.capture_thumb(id, true) {
+            return;
+        }
+        if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
+            web.held = true;
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, HELD_MS, Some(on_held_timer));
+        }
+    }
+
+    /// `Event::Captured`: a view held for its picture can go.
+    pub(super) fn view_captured(&mut self, id: u64) {
+        self.release_views(Some(id));
+    }
+
+    /// Lets the held views go (all of them for `None`), and hides the ones
+    /// out of sight.
+    fn release_views(&mut self, id: Option<u64>) {
+        let mut released = false;
+        for tab in self.tabs.all_mut() {
+            if id.is_some_and(|id| id != tab.id) {
+                continue;
+            }
+            if let Live::Ready(web) = &mut tab.live
+                && web.held
+            {
+                web.held = false;
+                released = true;
+            }
+        }
+        if released {
+            self.show_active();
         }
     }
 

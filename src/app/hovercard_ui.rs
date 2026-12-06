@@ -164,29 +164,31 @@ impl App {
 
     /// Takes the picture of a tab's page as it is now, for its card.
     /// The same picture, at full size, is the tab's last look on disk
-    /// (`look.rs`): one capture for both, when `look`. Not for a tab being
-    /// left: the engine finishes that capture after the view is hidden or
-    /// parked, and it came back empty (1 KB) over the good picture.
-    pub(super) fn capture_thumb(&self, id: u64, look: bool) {
+    /// (`look.rs`): one capture for both, when `look`. A tab being left
+    /// goes through `leave_view`: the engine finishes the capture after a
+    /// hidden view is gone, and it came back empty (1 KB). Returns whether
+    /// the capture started; `Event::Captured` tells when it ends.
+    pub(super) fn capture_thumb(&self, id: u64, look: bool) -> bool {
         let thumb = self.settings.hover_preview;
         if !thumb {
             THUMBS.with(|t| t.borrow_mut().clear());
         }
-        let Some(tab) = self.tabs.get(id) else { return };
-        let Live::Ready(web) = &tab.live else { return };
+        let Some(tab) = self.tabs.get(id) else { return false };
+        let Live::Ready(web) = &tab.live else { return false };
         if web.suspended {
-            return;
+            return false;
         }
         let look = (look && !tab.private && crate::look::wanted(&tab.url))
             .then(|| crate::look::path(&crate::storage::data_dir().join(crate::look::DIR), &tab.url));
         if !thumb && look.is_none() {
-            return;
+            return false;
         }
-        let Ok(stream) = (unsafe { CreateStreamOnHGlobal(Default::default(), true) }) else { return };
+        let Ok(stream) = (unsafe { CreateStreamOnHGlobal(Default::default(), true) }) else { return false };
         let width = (hovercard::THUMB_WIDTH as f32 * self.scale).round() as u32;
         let kept = stream.clone();
         let window = self.hwnd.0 as isize;
         let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            crate::web::push(crate::web::Event::Captured(id));
             let Some(full) = result.ok().and_then(|_| image::stream_bytes(&kept)) else { return Ok(()) };
             // Decoding the whole page and encoding it again takes tens of
             // milliseconds: never on the UI thread, which may be drawing.
@@ -212,9 +214,7 @@ impl App {
             });
             Ok(())
         }));
-        unsafe {
-            let _ = web.webview.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler);
-        }
+        unsafe { web.webview.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler) }.is_ok()
     }
 
     /// Keeps the pictures a worker shrunk (`WM_APP_THUMB`), for tabs still open.

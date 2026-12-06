@@ -1777,7 +1777,7 @@ impl App {
             return;
         }
         if let Some(leaving) = self.tabs.active {
-            self.capture_thumb(leaving, false);
+            self.leave_view(leaving);
             if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
                 web.read_scroll(leaving);
             }
@@ -1798,7 +1798,7 @@ impl App {
             self.invalidate();
             // Moving the keyboard into the page waits on the engine's process
             // (90-170 ms measured for a page that just woke): it follows once
-            // the live card has slid over.
+            // the strip is at rest.
             self.focus_when_settled(id);
             // Sleep at once: the tab just left goes to sleep now, not at the
             // next tick (up to 15 s later).
@@ -2370,6 +2370,7 @@ impl App {
             }
             Event::NavHistory(id, back, json) => self.on_nav_history(id, back, &json),
             Event::Drawn(id) => self.look_drawn(id),
+            Event::Captured(id) => self.view_captured(id),
             Event::FindChanged(id) => {
                 if self.mode == Some(Mode::Find) && self.tabs.active == Some(id) {
                     self.show_find_status();

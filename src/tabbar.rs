@@ -1369,10 +1369,8 @@ fn paint_tabs(g: &Painter, p: &Paint, shown_partner: Option<u64>) {
     let radius = TILE_RADIUS * p.scale;
     paint_group_lines(g, p);
 
-    // The live tab's card first, on its own: it slides from the tab that
-    // was live to the one that is now, under the titles. When a group
-    // folds over the live tab it fades in on the next one instead of
-    // sliding across the label.
+    // The live tab's card first, on its own, under the titles. When a
+    // group folds over the live tab it fades in on the next one.
     let tabs = order_like(p.layout, p.tabs);
     if let Some((item, tab)) = p.layout.items.iter().zip(&tabs).find(|(i, _)| p.active == Some(i.id)) {
         let ground = if tab.private { pal.private_tab } else { pal.tab_active };
@@ -2285,18 +2283,17 @@ impl Motion {
         self.content = layout.content;
         self.drawn = placed(layout).map(|(id, rect, _)| (id, self.rect_at(id, rect))).collect();
 
-        // The live card slides when another tab becomes live in the same
-        // strip, unless a group folded the one it was on: then it would
-        // cross the label, so it fades in where it lands.
+        // The live card is on the new tab at once, in the frame the page
+        // changes: a card that slid over the tabs between them was one more
+        // thing that moved after the switch. A group that folded the tab it
+        // was on still fades it in where it lands.
         let now_live = active.and_then(|id| layout.items.iter().find(|i| i.id == id));
         match (now_live, self.live_drawn) {
             (Some(item), Some(_)) if self.live_id != Some(item.id) && same_strip && folding => {
                 self.live = None;
                 self.live_fade = Some(Tween::new(0.0, 1.0, now, specs::MORPH));
             }
-            (Some(item), Some(from)) if self.live_id != Some(item.id) && same_strip => {
-                self.live = Some((from, Tween::new(0.0, 1.0, now, specs::LIVE_CARD)));
-            }
+            (Some(item), Some(_)) if self.live_id != Some(item.id) => self.live = None,
             (None, _) => self.live = None,
             _ => {}
         }

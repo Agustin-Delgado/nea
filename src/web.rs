@@ -41,6 +41,8 @@ pub enum Event {
     NavigationCompleted(u64, bool, i32),
     /// The page of this tab drew a frame on screen after `after_frame`.
     Drawn(u64),
+    /// The picture of this tab's page was taken (`App::capture_thumb`).
+    Captured(u64),
     /// A page asked for a new window: tab, address, whether a click or a
     /// key was behind it, and the request that the engine holds until the
     /// app answers it (`answer_new_window`). The engine's window is never
@@ -101,6 +103,7 @@ impl Event {
             Event::HistoryChanged(_) => &"event:HistoryChanged",
             Event::NavHistory(..) => &"event:NavHistory",
             Event::Drawn(_) => &"event:Drawn",
+            Event::Captured(_) => &"event:Captured",
             Event::WebMessage(..) => &"event:WebMessage",
             Event::Command(_) => &"event:Command",
             Event::FullScreen(_) => &"event:FullScreen",
@@ -273,6 +276,9 @@ pub struct WebTab {
     /// The view drew at its full size and keeps what it drew: false for a
     /// view made out of sight and for a parked one (`park`).
     pub drawn: bool,
+    /// Left by the person, the view stays visible under the new page until
+    /// its picture is taken (`App::leave_view`): a hidden view gives none.
+    pub held: bool,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
     /// When a middle click or a Ctrl+click on a link started (`link_click`).
@@ -576,6 +582,7 @@ impl WebTab {
                 parked: None,
                 // A view made visible at zero size (the spare) drew nothing.
                 drawn: false,
+                held: false,
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
             };

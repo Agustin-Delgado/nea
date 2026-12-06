@@ -72,7 +72,10 @@ impl App {
                     }
                 }
                 Change::Hide(id) => {
-                    if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
+                    // A view left a moment ago goes when its picture is taken.
+                    if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
+                        && !web.held
+                    {
                         let _doing = crate::diag::doing(&"view:hide", id);
                         web.hide();
                     }

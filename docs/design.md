@@ -56,7 +56,7 @@ Two items from Search agree with this language and did not change:
 | Tooltip | 600 ms delay, 100 ms to open, 80 ms to close. It closes after 100 ms. If a different tooltip closed less than 300 ms before, it opens with no delay. |
 | Toast and password bar | 396 ms to open with a `linear()` spring (it goes to 1.038 and settles). It moves up 6 px. 400 ms to close. |
 | Split view focus line | 200 ms, `ease-out` |
-| Active tab background on a tab switch | 140 ms, `--ease-out-strong`. At 200 ms, a move across the full tab strip felt slow. |
+| Active tab background on a tab switch | No motion: it is on the new tab in the frame the page changes. A slide over the tabs between them was one more thing that moved after the switch. When a group folds over the live tab, it fades in on the next one. |
 | Neighbor tabs that make space (move, open, close) | 160 ms and 200 ms, `--ease-out-strong` (0.23, 1, 0.32, 1) |
 | Tab strip column that comes back | 250 ms, `--ease-move` (0.77, 0, 0.175, 1) |
 | Group collapse or expand | 220 ms, `--ease-out-strong`. The tabs fold into the label (or come out of it) and fade. The arrow turns and the group line fades. The adjacent items move with the same curve. If the active tab is in the group, its background does not move. It fades in on the tab that replaces it. |
