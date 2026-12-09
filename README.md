@@ -53,7 +53,7 @@ that the system really gives up.
 | Commit of the process tree (private bytes) | 2462–2563 MB | 3134–3143 MB | not measured | not measured |
 | Memory taken from the system | 653–757 MB | 2717–3315 MB | not measured | not measured |
 | **Size** | | | | |
-| Installed size | 3.4 MB ¹ | 1177 MB | 527 MB | 1104 MB |
+| Installed size | 3.6 MB ¹ | 1177 MB | 527 MB | 1104 MB |
 | **Features** | | | | |
 | Engine | WebView2 (Chromium) | Chromium | Chromium | Chromium |
 | Blocks ads by default | Yes | No ² | No | Yes |
@@ -66,7 +66,8 @@ that the system really gives up.
 Each browser opened the same pages with a new profile, with nothing forced,
 on the full process tree. "Heavy sites" are 10 real sites, each two times:
 Wikipedia, GitHub, MDN, YouTube, Reddit, Infobae, La Nación, Amazon, Stack
-Overflow and NYTimes. All the figures were measured on one day, 2026-12-08.
+Overflow and NYTimes. All the figures were measured on one day, 2026-12-08,
+except the installed size of Nea (see the bullet "Installed size").
 
 - **Private working set** (first group): the pages of the process tree that
   are in RAM and private to a process. The trims of Nea act on this counter
@@ -106,25 +107,36 @@ Overflow and NYTimes. All the figures were measured on one day, 2026-12-08.
   rounded to the nearest MB.
 - **Machine and versions.** Windows 11 Pro (10.0.26200) with 32 GB of RAM
   and a Ryzen 5 2600. Edge 158.0.4370.61, Chrome 158.0.8127.108, Brave
-  158.1.100.62 and the WebView2 runtime 158.0.4370.61. Nea is the
-  development build of 2026-12-08 after release 0.1.45 (`nea.exe` of
-  3,781,120 bytes); it is not a release. The real sites change from day to
-  day, so compare only figures of one day. No machine with less RAM was
-  measured: see [Machines with little RAM](docs/memory.md#machines-with-little-ram).
+  158.1.100.62 and the WebView2 runtime 158.0.4370.61. The Nea of the table
+  is the development build of 2026-12-08 after release 0.1.45 (`nea.exe` of
+  3,781,120 bytes). Release 0.1.46 is that code plus two later changes of
+  the memory policy at Low pressure (the park before the suspend also runs
+  at Low). The scenarios of the table do not reach them: they have no
+  memory pressure. A check of 0.1.46 on 2026-12-09, Nea alone, built from
+  the release tag, gave 118.9 MB for one blank tab, 133.1 MB open and
+  32.5 MB at rest for 20 heavy sites, and 59.7 MB open and 14.4 MB at rest
+  for 20 light pages. Each figure is inside the spread of 2026-12-08 where
+  that spread exists (the light pages had one run): see
+  [the check of 0.1.46](docs/memory.md#2026-12-09-release-0146-nea-alone).
+  The real sites change from day to day, so compare only figures of one
+  day. No machine with less RAM was measured: see
+  [Machines with little RAM](docs/memory.md#machines-with-little-ram).
 - **Blocker.** Nea blocks ads by default, and Edge and Chrome do not. This
   lowers the "open" figures of Nea: with the blocker off, an earlier version
   had 735 MB open, against 416 MB with it on (2026-11-27).
-- **Installed size.** Measured on 2026-12-08: the sum of the sizes of all
-  program files of the current version, with no user data, in MB of 1,048,576
-  bytes. The versions are Edge 158.0.4370.61, Chrome 158.0.8127.108, Brave
-  158.1.100.62 and Nea 0.1.45. An older Edge version folder that Edge keeps
-  for a time is not counted.
+- **Installed size.** The sum of the sizes of all program files of the
+  current version, with no user data, in MB of 1,048,576 bytes. Edge, Chrome
+  and Brave were measured on 2026-12-08: Edge 158.0.4370.61, Chrome
+  158.0.8127.108 and Brave 158.1.100.62. Nea is `nea.exe` of release 0.1.46
+  as published (3,783,168 bytes, read on 2026-12-09 from the release, not
+  downloaded). An older Edge version folder that Edge keeps for a time is not
+  counted.
 - **Coming back.** A tab that comes back from sleep answers a script in the
   page after a median of 132 ms (10 tabs, maximum 198 ms, 2026-12-07), with
   no load. The trimmed pages were still in RAM: a return from the page file
   on a slow disk was not measured.
 
-1. `nea.exe` only (3,524,608 bytes, release 0.1.45 as installed). Nea needs
+1. `nea.exe` only (3,783,168 bytes, release 0.1.46 as published). Nea needs
    the WebView2 Runtime (1152 MB on disk), and Windows 11 includes it. On a
    PC with Edge, the files of the runtime and of Edge of the same version are
    hard links to the same data. So the runtime adds almost no disk space of

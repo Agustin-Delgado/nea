@@ -558,12 +558,16 @@ real sites change from day to day, so compare only the columns of one day.
 | 2026-12-01 (later) | 0.1.32 | 396 | 44 | 202 | 18 |
 | 2026-12-01 (later) | 0.1.33 | 218 | 31 | 53 | 20 |
 | 2026-12-08 | development build after 0.1.45 | 107 | 23 | 60 | 16 |
+| 2026-12-09 | 0.1.46 (built from the tag) | 133 | 32.5 | 59.7 | 14.4 |
 
 The 218 MB of 0.1.33 (heavy, open) was not reproduced on 2026-12-08 and
 its cause is not known: that day the build after 0.1.45 gave 102.9 to
 181.9 MB in three runs with the same protocol (median 107). There is no
-binary of 0.1.33 to test again. The row of 2026-12-08 is a development
-build, not a release, and the light-page figures of that row are one run.
+binary of 0.1.33 to test again. The row of 2026-12-08 is the development
+build after 0.1.45: release 0.1.46 is that code plus two later changes of
+the memory policy at Low pressure. The light-page figures of both rows are
+one run. The row of 2026-12-09 is Nea alone (the
+[section of that day](#2026-12-09-release-0146-nea-alone) has the runs).
 
 When a version changes the memory, add its rows here. The README has only one
 table, from one day: it takes its figures from the last day on which all
@@ -823,8 +827,8 @@ this pass also measures the commit of the tree and what the system gives up.
 
 Windows 11 Pro build 26200, 31.95 GB of RAM, page file of 16 to 64 GB on
 C:. Edge and WebView2 runtime 158.0.4370.61. Nea is the working tree after
-release 0.1.45, with fixes that are not in a release (`nea.exe` of
-3,582,464 bytes). The scenario is "20 heavy sites" of the README (the 10
+release 0.1.45, with fixes that were not in a release on that day (`nea.exe`
+of 3,582,464 bytes; release 0.1.46 has them). The scenario is "20 heavy sites" of the README (the 10
 sites, each two times), a new temporary profile for each browser, no
 input, and the window of the browser not in front. `tools/system-memory.ps1`
 made the samples: for Nea, 10 s after the last of the 20 tabs loaded, then
@@ -970,7 +974,8 @@ for the commit and the system counters).
   temporary profile (the one of the tool).
 - Nea: `target\release\nea.exe` of 3,781,120 bytes (time stamp 2026-12-08
   17:01:22, SHA-256 `F681BE8D...3FCE2`): the development build after release
-  0.1.45, with the work tree of that day. It is not a release. The build was
+  0.1.45, with the work tree of that day (release 0.1.46 is that code plus
+  the two later changes at Low pressure). The build was
   not made again during the pass. The change of the park at Low pressure,
   later on the same day, concerns only Low pressure, and these runs had none
   (available RAM 14.2 to 15.0 GB of 32 GB).
@@ -1245,7 +1250,8 @@ started, the 20 heavy sites opened one after the other, then 90 s with no
 input; the commit of the tree (private bytes of all the processes) is the
 median of the second half of the 90 s, and the figures of the GPU process
 and of the 24 renderers are the sum at the end of it. The builds are
-release 0.1.45 with fixes that are not in a release (a later change, the
+release 0.1.45 with fixes that were not in a release on that day (release
+0.1.46 has them; a later change, the
 function `memory::parks_before_suspend`, also parks at Low the views that
 keep their GPU surfaces with a "suspend" setting above 0; it is unit tested
 and was not measured, and with the default setting the behavior is the one
@@ -1296,3 +1302,51 @@ pressure was forced with `memory_pressure_percent` 40 (the load was 45 to
 - Not measured: Low or High on a computer with less RAM, the Windows
   low-memory signal (it did not fire), and High (the commit of the system
   did not reach 97 %: no tab was discarded in any run).
+
+### 2026-12-09: release 0.1.46, Nea alone
+
+A check of release 0.1.46 on the computer of the pass of 2026-12-08, Nea only
+(no Edge, Chrome or Brave), with `tools/measure.ps1` unchanged and the same
+command lines: one blank tab (`-Only about-blank`, 3 samples), 20 light pages
+and 20 heavy sites (`-Only 20-tabs-open,20-tabs-idle -Samples 31`; the heavy
+sites are the same 10 addresses in the same order, passed to `-ManyUrls`).
+The table of the README is not changed: it keeps its figures of 2026-12-08.
+
+- Nea: `nea.exe` built on the test machine from the commit of the tag
+  `v0.1.46` (work tree clean): 3,781,632 bytes, time stamp 2026-12-09
+  09:27:25, SHA-256 `00DA3CB7...EAB65`. This is not the published file. The
+  published `nea.exe` has 3,783,168 bytes (read from the release, not
+  downloaded), so it is not the same file, and it was not run.
+- Machine: Windows 11 Pro 10.0.26200, 32,719 MB of RAM, WebView2 runtime
+  158.0.4370.61. Available RAM was 13.7 to 16.7 GB of 32 GB: no memory
+  pressure, so the changes of the memory policy at Low pressure are not in
+  these figures. One `node` process that the test did not start used 11.5 to
+  12.8 % of the processor in all the runs, as on 2026-12-08.
+- Some runs were discarded because the owner minimized the test window: a
+  minimized window puts its pages to sleep and wakes no new tab, so the
+  figure is 4 to 11 MB and tabs do not finish loading. A light run and two
+  heavy runs with no record of the state of the window were not counted
+  either. A watcher that only reads the state of the window was on for the
+  runs of the medians of the light pages and the heavy sites, and it saw no
+  minimized window.
+
+Runs that count, MB (the median is in bold):
+
+| Scenario | Runs | Median | 2026-12-08: runs and median | Median inside that spread? |
+|---|---|---:|---|---|
+| One blank tab | 118.0, 120.7, 118.9 | **118.9** | 118.6, 118.9, 118.7; 118.7 | yes, at its upper end (single runs 118.0 and 120.7 are outside, by 0.6 and 1.8 MB) |
+| 20 light pages, open | 59.7 | **59.7** | 59.8 | not testable: one run on each day |
+| 20 light pages, 5 min | 14.4 | **14.4** | 15.7 | not testable: one run on each day |
+| 20 heavy sites, open | 116.1, 139.3, 133.1 | **133.1** | 181.9, 102.9, 107.4; 107.4 | yes (102.9 to 181.9) |
+| 20 heavy sites, 5 min | 32.8, 21.3, 32.5 | **32.5** | 21.2, 39.7, 23.3; 23.3 | yes (21.2 to 39.7) |
+
+- The medians of the heavy sites are higher than those of 2026-12-08 (24 %
+  open, 39 % at rest). Each of the 3 runs is inside the spread of that day,
+  which was wide (77 % open), and 3 runs on each day cannot say if the
+  difference is real. The real sites change from day to day.
+- Two more valid blank-tab runs exist (119.4 with `NEA_TRACE=1`, and 120.5):
+  they are not in the median. The first two runs of the median have no record
+  of the state of the window, but their largest process is 55 MB, and a
+  minimized window had 4 MB.
+- Not measured: the other browsers on this day, a published `nea.exe`, any
+  pressure (Low or High), and a second run of the light pages.
