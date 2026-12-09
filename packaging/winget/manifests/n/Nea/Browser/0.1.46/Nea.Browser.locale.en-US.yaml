@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: Nea.Browser
-PackageVersion: 0.1.0
+PackageVersion: 0.1.46
 PackageLocale: en-US
 Publisher: Nea
 PublisherUrl: https://github.com/Agustin-Delgado/nea
@@ -19,6 +19,6 @@ Tags:
 - webview2
 - privacy
 - adblock
-ReleaseNotesUrl: https://github.com/Agustin-Delgado/nea/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/Agustin-Delgado/nea/releases/tag/v0.1.46
 ManifestType: defaultLocale
 ManifestVersion: 1.28.0
