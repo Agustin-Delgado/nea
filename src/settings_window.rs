@@ -970,7 +970,7 @@ fn controls() -> Vec<Spec> {
     s.title("Memory");
     s.number_row("Put tabs to sleep after (seconds)", ID_SUSPEND, 72);
     s.number_row("Discard them after (minutes, 0 = never)", ID_DISCARD, 112);
-    s.number_row("Save memory at memory use (%)", ID_PRESSURE, 152);
+    s.number_row("Sleep all tabs at memory use (%)", ID_PRESSURE, 152);
     s.check(ID_LOAD_ALL, ID_LOAD_ALL_LABEL, "Load every tab at start (they sleep once loaded)", x, 192, w);
     s.label("Sites that never sleep (they use more memory)", (x, 236, w, 22));
     s.list(ID_AWAKE_LIST, (x, 264, w, 120));
@@ -1045,7 +1045,7 @@ fn controls() -> Vec<Spec> {
     s.title("About");
     s.text("", (x, 64, w - 128, 22), ID_VERSION, SS_ENDELLIPSIS, Look::Body);
     s.button(check_button_text(updater::ready_version().is_some()), ID_CHECK_NOW, (x + w - 120, 59, 120, 30));
-    s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version once a day", x, 100, w);
+    s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version every 4 hours", x, 100, w);
     s.heading("Testing", 156);
     s.check(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", x, 190, w);
     s.check(ID_USAGE_LOG, ID_USAGE_LOG_LABEL, "Keep a usage log on this computer", x, 226, w);
@@ -1258,6 +1258,9 @@ impl Build {
             .unwrap_or_default();
             if spec.kind == Kind::Select {
                 select::attach(child);
+            }
+            if spec.kind == Kind::Edit {
+                crate::edit_keys::attach(child);
             }
             if spec.look == Look::Note {
                 NOTES.with(|n| n.borrow_mut().push(child.0 as isize));
@@ -1729,7 +1732,7 @@ fn toggle_updates(st: &mut State, flip: bool) -> Outcome {
     status(
         st,
         if st.settings.check_updates {
-            "Nea checks for a new version once a day."
+            "Nea checks for a new version every 4 hours."
         } else {
             "Nea does not check for new versions."
         },
@@ -2439,6 +2442,8 @@ fn draw_button(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     match msg {
+        // A lone Alt or F10: there is no menu bar, so no menu mode.
+        WM_SYSCOMMAND if crate::frame::is_lone_menu_key(wparam.0, lparam.0) => LRESULT(0),
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16 as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;

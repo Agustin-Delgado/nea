@@ -6,8 +6,13 @@
 //!
 //! Measured before: a page loaded out of sight came on screen 350 ms after
 //! the click, with an empty ground until then.
+//!
+//! A window that a torn tab opened (`tear_ui`) shows the picture the old
+//! window made of the page, from a file with a one-time name in the same
+//! folder, until the page paints. The window deletes the file when the
+//! picture goes, and at exit.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, path::PathBuf};
 
 use windows::{
     Win32::{
@@ -33,6 +38,9 @@ const TIMER_LOOK_HELD: usize = 0x58;
 /// The longest a left view stays under the new page for its picture. The
 /// engine takes it in a frame or two.
 const HELD_MS: u32 = 300;
+/// The longest the picture of a torn tab stays when the page does not say
+/// that it drew: a slow page. The page is left empty after it, as any other.
+const LAUNCH_HOLD_MS: u32 = 6000;
 
 thread_local! {
     /// The second picture of this time on screen is asked for.
@@ -41,6 +49,8 @@ thread_local! {
     static PICTURE: RefCell<Option<image::Pixels>> = const { RefCell::new(None) };
     /// The tab whose picture is up.
     static TAB: RefCell<Option<u64>> = const { RefCell::new(None) };
+    /// The file of the picture of a torn tab, while that picture is up.
+    static LAUNCH_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
 }
 
 unsafe extern "system" fn look_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -134,11 +144,35 @@ fn window(owner: HWND) -> Option<HWND> {
 fn hide() {
     TAB.with(|t| *t.borrow_mut() = None);
     PICTURE.with(|p| *p.borrow_mut() = None);
+    delete_launch_file();
     if let Some(hwnd) = WINDOW.with(|w| *w.borrow()) {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
+}
+
+/// The torn tab's picture file goes: the picture is down, or the window ends.
+fn delete_launch_file() {
+    if let Some(file) = LAUNCH_FILE.with(|f| f.borrow_mut().take()) {
+        let _ = std::fs::remove_file(file);
+    }
+}
+
+/// The bytes of a picture file that another process wrote: nothing is read
+/// from a file larger than `look::MAX_NAMED_BYTES`, or from one that is not
+/// there.
+fn read_capped(file: &std::path::Path) -> Option<Vec<u8>> {
+    let len = std::fs::metadata(file).ok()?.len();
+    if !look::within_cap(len) {
+        crate::diag::trace(|| format!("look: a picture file of {len} bytes is over the cap and was not read"));
+        return None;
+    }
+    std::fs::read(file).ok()
+}
+
+fn launch_up() -> bool {
+    LAUNCH_FILE.with(|f| f.borrow().is_some())
 }
 
 /// Whether the picture of `id` is up (for scripts).
@@ -152,12 +186,16 @@ impl App {
     pub(super) fn show_look(&mut self, id: u64) {
         hide();
         let Some(tab) = self.tabs.get(id) else { return };
+        // A private tab has no picture, and nothing of it is traced.
+        if tab.private {
+            return;
+        }
         let cold = match &tab.live {
             Live::Ready(web) => !web.drawn,
             _ => false,
         };
         crate::diag::trace(|| format!("look tab={id} cold={cold} url={}", tab.url));
-        if !cold || tab.private || !look::wanted(&tab.url) {
+        if !cold || !look::wanted(&tab.url) {
             return;
         }
         let panes = self.shown_panes();
@@ -261,9 +299,136 @@ impl App {
         }
     }
 
+    /// The picture of the page that a torn tab had, over the page that loads.
+    /// The file (`--look`) is in the profile's `looks` folder; it is deleted
+    /// when the picture goes. Called once the window is laid out, before it
+    /// shows; it tells `arrival_look_done` in every case.
+    pub(super) fn show_launch_look(&mut self) {
+        let Some(name) = self.torn.look.clone() else {
+            self.arrival_look_done();
+            return;
+        };
+        self.use_look_file(&name);
+        self.arrival_look_done();
+    }
+
+    /// A tab docked in this window (`dock_ui`): its picture, from the file the
+    /// other window wrote, stands over its page until the page paints, as for
+    /// a window that a tear opened. The file is this window's from now on: it
+    /// is deleted on every path (a private tab has no picture: the file goes
+    /// at once).
+    pub(super) fn show_dock_look(&mut self, name: &str, private: bool) {
+        if private {
+            let _ = std::fs::remove_file(crate::storage::data_dir().join(look::DIR).join(name));
+            return;
+        }
+        self.use_look_file(name);
+    }
+
+    /// Puts the picture in `name` (a file of the looks folder, already
+    /// checked) over the active tab's page, and keeps the file until the
+    /// picture goes. Without a place for it the file goes now.
+    fn use_look_file(&mut self, name: &str) {
+        let file = crate::storage::data_dir().join(look::DIR).join(name);
+        // A picture that is still up goes first, with its file.
+        hide();
+        if self.place_launch_look(&file) {
+            LAUNCH_FILE.with(|f| *f.borrow_mut() = Some(file));
+            crate::diag::trace(|| "look: the picture of the torn tab is up".to_string());
+        } else {
+            let _ = std::fs::remove_file(&file);
+            crate::diag::trace(|| "look: the picture of the torn tab was not used".to_string());
+        }
+    }
+
+    /// Shows the picture in `file` over the page area. The area is the
+    /// active tab's pane; a window that waits for its tab (a tear) has none
+    /// yet, and the picture stands over the whole page area, with no tab
+    /// (`adopt_launch_look` gives it one).
+    fn place_launch_look(&self, file: &std::path::Path) -> bool {
+        let (id, pane) = match self.tabs.active {
+            Some(id) => {
+                let panes = self.shown_panes();
+                let [(pane_id, pane)] = panes.as_slice() else { return false };
+                if *pane_id != id {
+                    return false;
+                }
+                (Some(id), *pane)
+            }
+            None if self.torn.expects_tab() => (None, self.layout.content.win()),
+            None => return false,
+        };
+        // A window that a tab docks in can have a page of another size than
+        // the one the picture was made at: the picture fills the pane's width.
+        let width = (pane.right - pane.left).max(0) as u32;
+        let Some(px) = read_capped(file).and_then(|bytes| image::decode_to_width(&bytes, width)) else {
+            return false;
+        };
+        let Some(hwnd) = window(self.hwnd) else { return false };
+        let height = (px.height as i32).min(pane.bottom - pane.top);
+        PICTURE.with(|p| *p.borrow_mut() = Some(px));
+        TAB.with(|t| *t.borrow_mut() = id);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                pane.left,
+                pane.top,
+                width as i32,
+                height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = UpdateWindow(hwnd);
+            SetTimer(Some(self.hwnd), TIMER_LOOK, LAUNCH_HOLD_MS, Some(on_timer));
+        }
+        true
+    }
+
+    /// The tab of a torn window came: the picture that stood over the empty
+    /// page area is now its tab's, and goes after the page's first frame.
+    pub(super) fn adopt_launch_look(&self, id: u64) {
+        if launch_up() && shown_for().is_none() {
+            TAB.with(|t| *t.borrow_mut() = Some(id));
+        }
+    }
+
+    /// A page loaded: when it is the torn tab's, the picture goes after the
+    /// page's first frame.
+    pub(super) fn launch_look_navigated(&self, id: u64) {
+        if !launch_up() || shown_for() != Some(id) {
+            return;
+        }
+        if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+            web.after_frame(id);
+        }
+    }
+
+    /// A new view stands over its siblings: the picture goes back on top of
+    /// it (and the round corners over the picture).
+    pub(super) fn launch_look_raise(&mut self) {
+        if !launch_up() {
+            return;
+        }
+        if let Some(hwnd) = WINDOW.with(|w| *w.borrow()) {
+            unsafe {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        self.place_corners();
+    }
+
+    /// The window ends: the file of a picture that is still up goes.
+    pub(super) fn drop_launch_look_file(&self) {
+        delete_launch_file();
+    }
+
     /// The tab was left, closed or moved: its picture goes at once.
     pub(super) fn drop_look(&self) {
-        if shown_for().is_some() {
+        // The picture of a torn tab is for the page that has not drawn yet:
+        // a layout (the window is sized) does not take it down, but it does
+        // when the page it covers is not the one on screen (its tab closed).
+        let strayed = launch_up() && shown_for() != self.tabs.active;
+        if shown_for().is_some() && (!launch_up() || strayed) {
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_LOOK);
             }

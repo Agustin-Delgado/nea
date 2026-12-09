@@ -527,7 +527,7 @@ pub fn card_radii(page: Rect, width: i32, height: i32, scale: f32, maximized: bo
 
 /// The outline of `rect` with a radius of its own at each corner (in
 /// `card_radii`'s order), clockwise from the top left curve.
-fn rounded_points(rect: RectF, radii: [f32; 4]) -> Vec<(f32, f32)> {
+pub(crate) fn rounded_points(rect: RectF, radii: [f32; 4]) -> Vec<(f32, f32)> {
     use std::f32::consts::{FRAC_PI_2, PI};
     let [tl, tr, bl, br] = radii;
     let arcs = [
@@ -983,14 +983,14 @@ pub const TOP_EDGE: i32 = 6;
 const ADDRESS_BAR_H: i32 = CONTROL_H;
 
 /// An address as the strip shows it: the host, then the rest (path and
-/// query), without the scheme and a leading "www.".
+/// query), without the scheme, a leading "www." and the "user:password@" of
+/// an address with a scheme. That part is never shown: in
+/// `https://accounts.google.com@evil.example/` the host is `evil.example`,
+/// and a name in front of the "@" must not pass for it. A backslash ends the
+/// host as a slash does (the engine reads it so).
 pub fn address_parts(url: &str) -> (&str, &str) {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let rest = rest.strip_prefix("www.").unwrap_or(rest);
-    match rest.find(['/', '?', '#']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => (rest, ""),
-    }
+    let (host, rest) = crate::omnibox::split_authority(url);
+    (host.strip_prefix("www.").unwrap_or(host), rest)
 }
 
 /// The column with icons only. The caption is a slim row over the column
@@ -1211,6 +1211,9 @@ pub struct Paint<'a> {
     /// How far the tab list is slid sideways, in px: a swipe between
     /// spaces moves it with the fingers (0 at rest).
     pub tabs_dx: f32,
+    /// The live tab's page is shown as secure (`omnibox::is_secure`): it is
+    /// https and its host had no certificate error.
+    pub address_secure: bool,
 }
 
 impl From<Rect> for RectF {
@@ -1785,7 +1788,7 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
                 let under = pal.tab_active.mix(pal.pin_live, pressed);
                 g.round(spot, d / 2.0, Color::from(under).with_alpha((over + pressed).min(1.0)));
             }
-            let secure = url.is_some_and(|u| u.starts_with("https://") || !u.contains("://"));
+            let secure = p.address_secure || url.is_some_and(|u| !u.contains("://"));
             let ink = if secure { pal.ink_muted } else { pal.ink };
             draw_tune(g, cx, cy, ink.into(), p.scale);
         }
@@ -1801,7 +1804,7 @@ fn paint_address_field(g: &Painter, field: Rect, p: &Paint) {
     let mut text = RectF::new(rect.left + px(12.0), rect.top, rect.right - px(12.0), rect.bottom);
     let font = Font::new(px(size::TEXT), size::REGULAR, Align::Leading);
     let url = p.tabs.iter().find_map(|t| t.address);
-    if url.is_some_and(|u| u.starts_with("https://")) {
+    if url.is_some() && p.address_secure {
         let (_, cy) = rect.center();
         draw_lock(g, text.left + px(6.0), cy, pal.ink_muted.into(), p.scale);
         text.left += px(20.0);
@@ -2178,6 +2181,38 @@ impl Motion {
 
     pub fn lift(&self) -> Option<Lift> {
         self.lift
+    }
+
+    /// A tab that goes by another id from now on (a guest that became the
+    /// tab it stood for): what is drawn of it, its glide and its place as the
+    /// live tab carry over, so the strip does not draw it as a new tab.
+    pub fn rename(&mut self, from: u64, to: u64) {
+        fn carry<V>(map: &mut HashMap<u64, V>, from: u64, to: u64) {
+            if let Some(value) = map.remove(&from) {
+                map.insert(to, value);
+            }
+        }
+        carry(&mut self.moves, from, to);
+        carry(&mut self.appear, from, to);
+        carry(&mut self.targets, from, to);
+        carry(&mut self.drawn, from, to);
+        if self.live_id == Some(from) {
+            self.live_id = Some(to);
+        }
+        if let Some(lift) = self.lift.as_mut().filter(|l| l.id == from) {
+            lift.id = to;
+        }
+    }
+
+    /// A tab that is gone for good (a guest that left): nothing of it glides.
+    pub fn forget(&mut self, id: u64) {
+        self.moves.remove(&id);
+        self.appear.remove(&id);
+        self.targets.remove(&id);
+        self.drawn.remove(&id);
+        if self.lift.is_some_and(|l| l.id == id) {
+            self.lift = None;
+        }
     }
 
     /// Where the split's focus line should be; it slides there.

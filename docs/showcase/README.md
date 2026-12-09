@@ -1,9 +1,10 @@
 # Showcase
 
-This page shows all Nea features in screenshots and in a video. Each
-screenshot shows the full window (1280×800). PrintWindow captured it without
-a move to the front. The screenshots do not show the shadow and the border
-that Windows draws. The history, bookmarks and downloads are synthetic data.
+This page shows the main features of Nea in screenshots and in a video. It
+has no screenshot of some features, for example spaces, profiles, notifications
+and the floating video. Each screenshot shows the full window (1280×800).
+PrintWindow captured it without a move to the front. The screenshots do not
+show the shadow and the border that Windows draws. The history, bookmarks and downloads are synthetic data.
 The passwords panel is empty on purpose.
 
 ![Animations: card on hover, tab switch and tab reorder](animations.gif)

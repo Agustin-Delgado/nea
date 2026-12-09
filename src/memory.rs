@@ -9,19 +9,21 @@
 //!    again (caches, decoded images, garbage). Scripts and timers go on.
 //!    Coming back costs a few milliseconds of decoding.
 //! 2. Suspended, after the "suspend" setting: scripts and timers stop, and
-//!    the engine trims the page's memory. Coming back is a resume. Just
-//!    before, the view is parked (`park_step`), so that the GPU process
-//!    lets go of the surfaces that drew it.
+//!    the engine trims the page's working set. The trim does not free the
+//!    pages: they stay in the compressed store or in the page file. Coming
+//!    back is a resume. Just before, the view is parked (`park_step`), so
+//!    that the GPU process lets go of the surfaces that drew it.
 //! 3. Discarded: the view and its renderer are closed and only the
 //!    address, the title and the scroll position (`ScrollMemo`) stay.
 //!    Coming back loads the page again, and the page loses its history,
 //!    its form fields and the state of its scripts.
 //!
-//! Stage 2 gives back the working set (the memory of the computer that the
-//! page uses) but not the commit (space that the system keeps for it, in
-//! the page file if necessary). Thus a suspended tab is almost free while
-//! the system has commit to give, and stage 3 is not a stage in time by
-//! default. The "discard after" and "live tabs limit" settings bring back
+//! Stage 2 lowers the working set (the memory of the computer that the
+//! page uses) but frees neither the pages nor the commit (space that the
+//! system keeps for it, in the page file if necessary). The trimmed pages
+//! stay in the compressed store (still RAM) or in the page file. Thus a
+//! suspended tab uses almost no working set, but it is not free, and stage 3
+//! is not a stage in time by default. The "discard after" and "live tabs limit" settings bring back
 //! a discard by time and by number. Both are off by default. Tabs that
 //! are never discarded (pinned, private, playing sound, kept awake) are
 //! not counted.
@@ -33,15 +35,16 @@
 //!
 //! When the system is low on memory (`Pressure::Low`: the load setting, or
 //! a commit near its limit), every tab out of sight is suspended at once.
-//! No tab is discarded then: a suspended tab holds commit, not memory in
-//! use, and a commit spike of another program (a build) often goes away
-//! again. The low memory signal of Windows is about memory in use, which a
-//! discard does not give back, so it counts as `Pressure::Low` too. Tabs
-//! are discarded only when the commit stays at its limit
-//! (`Pressure::High`), one at a time, the tab that holds the most commit first,
-//! and only while the pressure stays (`PRESSURE_DISCARD_EVERY`). In both
-//! cases the app gives back its own working set, and
-//! no spare view is made ahead of time.
+//! No tab is discarded then: a suspended tab holds commit and compressed
+//! pages, not a working set, and a commit spike of another program (a
+//! build) often goes away again. The low memory signal of Windows is about
+//! memory in use, which a discard of a suspended tab hardly lowers, so it
+//! counts as `Pressure::Low` too. Tabs are discarded only when the commit
+//! stays at its limit (`Pressure::High`), one at a time, the tab that holds
+//! the most commit first, and only while the pressure stays
+//! (`PRESSURE_DISCARD_EVERY`). In both cases the app trims its own working
+//! set (that frees no pages either), and no spare view is made ahead of
+//! time.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -97,19 +100,20 @@ pub fn loads_on(loading: bool, for_time: Duration) -> bool {
 /// The signal stays on while memory is low, and the sleep timer already
 /// looks at the load every few seconds.
 pub const PRESSURE_RECHECK: Duration = Duration::from_secs(30);
-/// A window on screen that got no input for this long gives back the app's
-/// memory, one time for each such pause. The person is away: the first
-/// paint after it comes back takes the pages back from memory.
+/// A window on screen that got no input for this long has its working set
+/// trimmed, one time for each such pause. The trim frees no pages: they stay
+/// in the compressed store or in the page file. The person is away: the first
+/// paint after it comes back takes the pages back into the working set.
 pub const IDLE_TRIM_AFTER: Duration = Duration::from_secs(120);
 
-/// Whether the app gives back its memory now: nothing came (no input and no
+/// Whether the app trims its working set now: nothing came (no input and no
 /// script request) for `quiet`, at least `IDLE_TRIM_AFTER`, and the last trim
 /// (`since_trim` ago) came before this pause started. One trim for each pause.
 pub fn idle_trim_due(quiet: Duration, since_trim: Option<Duration>) -> bool {
     quiet >= IDLE_TRIM_AFTER && since_trim.is_none_or(|t| t > quiet)
 }
 
-/// While nobody uses the window, the engine gives back its working set
+/// While nobody uses the window, the engine trims its working set
 /// again after this time. Nobody uses the window, so a page fault costs
 /// nobody a frame. At five minutes (0.1.29 to 0.1.31), 20 heavy tabs held
 /// 148 MB after five minutes at rest; at one minute, 19 MB.
@@ -124,7 +128,7 @@ pub fn away_time(idle: Duration, background: Option<Duration>, script: Option<Du
     script.map_or(away, |s| s.min(away))
 }
 
-/// Whether the engine gives back its memory now: nobody used the window for
+/// Whether the engine trims its working set now: nobody used the window for
 /// `away`, at least `IDLE_TRIM_AFTER`, and the last trim (`since_trim` ago)
 /// came before this pause started or `REST_TRIM_EVERY` ago.
 pub fn rest_trim_due(away: Duration, since_trim: Option<Duration>) -> bool {
@@ -317,6 +321,41 @@ pub fn step(facts: &Facts, policy: &Policy, pressure: Pressure) -> Step {
 /// comes 250 ms or more after the last one.
 pub const PARK_FOR: Duration = Duration::from_millis(200);
 
+/// Whether a view is parked before its suspend at this pressure. The park
+/// gives back commit: with no park, 20 heavy tabs held 440 MB more at Low
+/// (GPU process 185 MB, renderers 285 MB, tests of 2026-12-08), more than the
+/// 200 ms of each view that it costs. Only at High, where memory comes first
+/// and a tab is discarded in any case, a view goes to its last stage at once.
+pub fn parks_first(pressure: Pressure) -> bool {
+    pressure != Pressure::High
+}
+
+/// Whether the view of a tab is parked before its suspend (`park_step`).
+///
+/// - A view on screen (`shown`, in a minimized window) and any view at High
+///   pressure are not parked.
+/// - At Low pressure every other view is parked: memory comes first, so no
+///   recent view keeps its GPU surfaces.
+/// - With no pressure, a view is parked when the suspend is at once (the
+///   "suspend" setting is 0), or when it is out of sight for
+///   `LONG_OUT_OF_SIGHT`, or when `KEEP_SURFACE_TABS` views are suspended
+///   already. Otherwise the most recent suspended views keep their GPU
+///   surfaces, so they come back with no new layout.
+///
+/// `out_of_sight` is the time since the view was last on screen.
+pub fn parks_before_suspend(
+    pressure: Pressure,
+    shown: bool,
+    at_once: bool,
+    out_of_sight: Duration,
+    suspended_count: usize,
+) -> bool {
+    if shown || !parks_first(pressure) {
+        return false;
+    }
+    pressure == Pressure::Low || at_once || out_of_sight >= LONG_OUT_OF_SIGHT || suspended_count >= KEEP_SURFACE_TABS
+}
+
 /// The next part of a suspend for one view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Park {
@@ -334,9 +373,9 @@ pub enum Park {
 /// size, and it draws only a visible view. Thus a view that is due for a
 /// suspend is first parked (`WebTab::park`): visible again, but out of the
 /// window and 1 pixel high. After `PARK_FOR`, it is hidden and suspended.
-/// `may_park` is false under memory pressure (each tab goes to its last
-/// stage at once) and for a page on screen in a minimized window (it comes
-/// back first, at its size).
+/// `may_park` is false at High pressure (each tab goes to its last stage at
+/// once: `parks_first`) and for a page on screen in a minimized window (it
+/// comes back first, at its size).
 pub fn park_step(may_park: bool, parked_for: Option<Duration>) -> Park {
     match parked_for {
         _ if !may_park => Park::Done,
@@ -404,7 +443,8 @@ pub const AWAKE_TABS: usize = 3;
 
 /// Recently suspended views kept with their compositor surface intact (not
 /// 1-px parked) while idle for less than `LONG_OUT_OF_SIGHT`, so returning to
-/// them avoids a full layout reflow and GPU surface rebuild.
+/// them avoids a full layout reflow and GPU surface rebuild. Only with no
+/// pressure: at Low every view is parked, at High none (`parks_before_suspend`).
 pub const KEEP_SURFACE_TABS: usize = 4;
 
 /// Of the views out of sight that are awake (when each was last on screen,
@@ -509,27 +549,61 @@ pub fn limit_process(pid: u32, epoch: u64) {
 }
 
 /// Removes every limit of `limit_process`. Called before a page is
-/// resumed or made: it can use a renderer with a limit, and a page that
-/// runs under one is slow.
+/// resumed or made, and when a page starts a navigation: it can use a
+/// renderer with a limit, and a page that runs under one is slow. Cheap
+/// when no renderer has a limit (a lock and a count).
 pub fn unlimit_renderers() {
     let Ok(mut limited) = LIMITED.lock() else { return };
     limited.1 += 1;
     for pid in limited.0.drain(..) {
-        unsafe {
-            let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
-                continue;
-            };
-            let (mut minimum, mut maximum, mut flags) = (0usize, 0usize, 0u32);
-            if GetProcessWorkingSetSizeEx(process, &mut minimum, &mut maximum, &mut flags).as_bool() {
-                let _ = SetProcessWorkingSetSizeEx(
-                    process,
-                    minimum,
-                    maximum,
-                    QUOTA_LIMITS_HARDWS_MAX_DISABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
-                );
-            }
-            let _ = windows::Win32::Foundation::CloseHandle(process);
+        remove_limit(pid);
+    }
+}
+
+/// Whether some renderer has a limit now.
+pub fn has_limits() -> bool {
+    LIMITED.lock().is_ok_and(|l| !l.0.is_empty())
+}
+
+/// Of the renderers with a limit, the ones that must lose it: those that
+/// no longer serve only suspended pages (`frozen`: the ones that do).
+fn limits_to_remove(limited: &[u32], frozen: &[u32]) -> Vec<u32> {
+    limited.iter().copied().filter(|pid| !frozen.contains(pid)).collect()
+}
+
+/// Removes the limit of each renderer that is not in `frozen` and keeps
+/// the others. A renderer can serve a live page after it got its limit
+/// (the engine reuses it for a new frame or a navigation of that site).
+/// Does not change the count of `limit_epoch`: a renderer that still
+/// serves only suspended pages may get its limit again.
+pub fn keep_limits(frozen: &[u32]) {
+    let Ok(mut limited) = LIMITED.lock() else { return };
+    let release = limits_to_remove(&limited.0, frozen);
+    if release.is_empty() {
+        return;
+    }
+    limited.0.retain(|pid| !release.contains(pid));
+    for pid in release {
+        remove_limit(pid);
+    }
+}
+
+/// Takes the hard limit off one process. Keeps its sizes.
+fn remove_limit(pid: u32) {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return;
+        };
+        let (mut minimum, mut maximum, mut flags) = (0usize, 0usize, 0u32);
+        if GetProcessWorkingSetSizeEx(process, &mut minimum, &mut maximum, &mut flags).as_bool() {
+            let _ = SetProcessWorkingSetSizeEx(
+                process,
+                minimum,
+                maximum,
+                QUOTA_LIMITS_HARDWS_MAX_DISABLE | QUOTA_LIMITS_HARDWS_MIN_DISABLE,
+            );
         }
+        let _ = windows::Win32::Foundation::CloseHandle(process);
     }
 }
 
@@ -578,6 +652,15 @@ impl ScrollMemo {
         }
         let saved = self.saved.remove(&id)?;
         (ok && saved.url == url).then_some((saved.x, saved.y))
+    }
+
+    /// Where tab `id` was scrolled when it left the screen, if its page is
+    /// still at `url`: for a tab that has no page now (it sleeps) and goes to
+    /// another window, which loads the page there and scrolls it to the same
+    /// place.
+    pub fn known(&self, id: u64, url: &str) -> Option<(i64, i64)> {
+        let saved = self.saved.get(&id).filter(|saved| saved.url == url)?;
+        Some((saved.x, saved.y))
     }
 
     pub fn forget(&mut self, id: u64) {

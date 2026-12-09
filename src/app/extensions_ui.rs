@@ -110,7 +110,11 @@ impl Extensions {
         let registry = Registry::load();
         extensions::sweep(&registry);
         extensions::apply_shims(&registry);
-        Self { registry, ..Default::default() }
+        // A held list (the file could not be read) is not saved this run.
+        let notice = crate::storage::is_held(&extensions::registry_path()).then(|| {
+            "The list of extensions could not be read. Changes are not saved until the next start.".to_owned()
+        });
+        Self { registry, notice, ..Default::default() }
     }
 }
 

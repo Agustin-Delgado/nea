@@ -623,6 +623,7 @@ impl App {
             window_active: base.window_active,
             nav: base.nav,
             tabs_dx: dx,
+            address_secure: false,
         };
         tabbar::paint_tab_list(g, &paint);
     }

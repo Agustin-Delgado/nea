@@ -71,8 +71,8 @@ fn info(text: impl Into<String>) -> (String, Row) {
 
 /// "Title    address", the way the field's rows read.
 fn page_label(title: &str, url: &str) -> String {
-    let address = omnibox::strip_for_match(url);
-    let title = if title.trim().is_empty() { address } else { title };
+    let address = omnibox::display_address(url);
+    let title = if title.trim().is_empty() { address.as_str() } else { title };
     format!("{title}    {address}")
 }
 
@@ -373,7 +373,9 @@ impl App {
             return;
         }
         let (url, title) = (tab.url.clone(), tab.title.clone());
-        let mut bookmarks = Bookmarks::load();
+        // A file that cannot be read changes nothing: the write would replace
+        // every bookmark.
+        let Ok(mut bookmarks) = Bookmarks::try_load() else { return };
         let marked = bookmarks.toggle(&url, &title, unix_now());
         if bookmarks.save().is_err() {
             return;
@@ -389,3 +391,8 @@ impl App {
         self.refresh_panel(PanelKind::Bookmarks, None);
     }
 }
+
+#[cfg(all(test, nea_tests))]
+#[path = "../../tests/unit/app/panel_ui.rs"]
+#[rustfmt::skip]
+mod tests;

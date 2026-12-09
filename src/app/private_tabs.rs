@@ -8,7 +8,7 @@ use std::{cell::Cell, rc::Rc};
 use webview2_com::{Microsoft::Web::WebView2::Win32::*, *};
 use windows::{
     Win32::Foundation::HWND,
-    core::{HSTRING, Interface, Result},
+    core::{Error, HRESULT, HSTRING, Interface, Result},
 };
 
 use super::App;
@@ -23,10 +23,18 @@ use crate::{
 // The profile folder is in the user data: keep its name.
 const PROFILE_NAME: &str = "Privado";
 
+/// What `create_controller` fails with when the engine's runtime is too old
+/// to make a private view (it has no `ICoreWebView2Environment10`). A code
+/// of Nea's own, so that the caller can tell it from any other failure and
+/// say so to the person.
+pub(super) const RUNTIME_TOO_OLD: HRESULT = HRESULT(0xA000_0001_u32 as i32);
+
 /// Same as `web::create_controller`, with the controller options that make
 /// the view InPrivate.
 pub(super) fn create_controller(env: &ICoreWebView2Environment, parent: HWND, id: u64) -> Result<()> {
-    let env10 = env.cast::<ICoreWebView2Environment10>()?;
+    let env10 = env.cast::<ICoreWebView2Environment10>().map_err(|_| {
+        Error::new(RUNTIME_TOO_OLD, "The WebView2 Runtime is too old for private tabs (no ICoreWebView2Environment10)")
+    })?;
     let handler = web::controller_handler(id);
     unsafe {
         let options = env10.CreateCoreWebView2ControllerOptions()?;

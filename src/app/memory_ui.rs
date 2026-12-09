@@ -202,10 +202,11 @@ impl App {
         self.trim_engine_at_rest();
     }
 
-    /// A window that got no input for `IDLE_TRIM_AFTER` gives back the app's
-    /// memory, one time for each pause. The engine gives back its memory
-    /// also when the window is in the background for that time, and again
-    /// each `REST_TRIM_EVERY`. Called by the sleep timer.
+    /// A window that got no input for `IDLE_TRIM_AFTER` has the working set
+    /// of the app trimmed, one time for each pause. The engine trims its
+    /// working set also when the window is in the background for that time,
+    /// and again each `REST_TRIM_EVERY`. No trim frees pages. Called by the
+    /// sleep timer.
     pub(super) fn idle_trim(&mut self) {
         let now = Instant::now();
         if !super::in_background() {
@@ -225,7 +226,7 @@ impl App {
         }
     }
 
-    /// Nobody uses the window: the engine gives back its working set too.
+    /// Nobody uses the window: the engine trims its working set too.
     /// Not while a page plays sound: a person can watch a video with no
     /// input, and a trim of a process that runs can drop a frame.
     fn trim_engine_at_rest(&mut self) {
@@ -382,17 +383,17 @@ impl App {
     }
 
     /// The low memory signal of Windows: every tab out of sight sleeps now,
-    /// and the app gives back its working set. It is about memory in use,
-    /// and a discard of a suspended tab gives back commit, not memory in
-    /// use: thus no tab is discarded here. Only commit at its limit
-    /// (`Pressure::High`, polled) discards.
+    /// and the app trims its working set (that frees no pages). It is about
+    /// memory in use, and a discard of a suspended tab gives back its commit
+    /// and its compressed pages, not a working set: thus no tab is discarded
+    /// here. Only commit at its limit (`Pressure::High`, polled) discards.
     pub(super) fn low_memory(&mut self) {
         crate::journal::event("low_memory_signal", serde_json::json!({}));
         self.sleep_pass(memory::Pressure::Low);
     }
 
-    /// Under pressure: the app's working set back to the system, at most
-    /// every `TRIM_EVERY`.
+    /// Under pressure: the app's working set is trimmed, at most every
+    /// `TRIM_EVERY`.
     pub(super) fn trim_under_pressure(&mut self) {
         if self.memory.trim_due(Instant::now()) {
             memory::trim_working_set();

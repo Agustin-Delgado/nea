@@ -3,6 +3,8 @@
 //! side and how pairs are written to session.json. Pure, so all of it is
 //! tested without a window.
 
+use std::time::{Duration, Instant};
+
 use serde::{Deserialize, Serialize};
 
 use crate::tabbar::Rect;
@@ -251,12 +253,98 @@ pub fn side_at(content: Rect, x: i32) -> Side {
     if x < content.left + content.width() / 2 { Side::Left } else { Side::Right }
 }
 
-/// That half, as the drop hint shows it.
-pub fn half(content: Rect, side: Side) -> Rect {
-    let middle = content.left + content.width() / 2;
-    match side {
-        Side::Left => Rect::new(content.left, content.top, middle, content.bottom),
-        Side::Right => Rect::new(middle, content.top, content.right, content.bottom),
+/// The share of the page's width, from each side, where a tab that may
+/// leave the window starts a split, and the share it keeps it up to: a
+/// pointer that wobbles on the line does not make the hint flicker.
+const ZONE_ENTER: f32 = 0.25;
+const ZONE_LEAVE: f32 = 1.0 / 3.0;
+
+/// The narrowest a zone is, before the DPI scale: a narrow page still gives
+/// a zone that a hand can aim at.
+pub const MIN_ZONE: i32 = 120;
+
+/// How long the pointer rests in a zone before the hint shows (and a drop
+/// there makes a split), so a sweep over the page toward the edge of the
+/// window shows nothing.
+pub const DWELL_MS: u64 = 80;
+
+/// The side of the page that a tab held at `(x, y)` would make a split on.
+/// `current` is the side the last decision gave: it is kept up to the wider
+/// `ZONE_LEAVE`, and a new one is entered at `ZONE_ENTER` (at least
+/// `min_zone` px, at most half the page). A tab that may leave the window
+/// splits only on the page's outer zones, as the middle opens a window; one
+/// that may not splits on either half (every tab may leave now, so the app
+/// never asks for this one).
+/// Off the page (the strip, the toolbar, outside the window) there is none.
+pub fn zone_at(content: Rect, x: i32, y: i32, leaves: bool, current: Option<Side>, min_zone: i32) -> Option<Side> {
+    if !content.contains(x, y) {
+        return None;
+    }
+    let nearer = side_at(content, x);
+    if !leaves {
+        return Some(nearer);
+    }
+    let width = content.width();
+    let half = width / 2;
+    let enter = ((width as f32 * ZONE_ENTER).round() as i32).max(min_zone).min(half);
+    let leave = ((width as f32 * ZONE_LEAVE).round() as i32).max(enter).min(half);
+    let reach = if current == Some(nearer) { leave } else { enter };
+    let inside = match nearer {
+        Side::Left => x < content.left + reach,
+        Side::Right => x >= content.right - reach,
+    };
+    inside.then_some(nearer)
+}
+
+/// How long the pointer has been in a zone: the hint shows, and a drop
+/// splits, only once `DWELL_MS` went by. Once it showed, the pointer going
+/// to the other zone moves it at once; leaving the zones ends it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dwell {
+    side: Option<Side>,
+    since: Option<Instant>,
+    armed: bool,
+}
+
+impl Dwell {
+    /// The pointer is in `zone` (or none) at `now`.
+    pub fn update(&mut self, zone: Option<Side>, now: Instant) {
+        self.armed = self.armed_at(now);
+        match zone {
+            None => *self = Self::default(),
+            Some(side) if self.side != Some(side) => {
+                self.side = Some(side);
+                self.since = Some(now);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The zone the pointer is in, ready or not.
+    pub fn side(&self) -> Option<Side> {
+        self.side
+    }
+
+    fn armed_at(&self, now: Instant) -> bool {
+        self.side.is_some()
+            && (self.armed
+                || self.since.is_some_and(|s| now.saturating_duration_since(s).as_millis() >= DWELL_MS as u128))
+    }
+
+    /// The zone that shows its hint at `now`: the one that the pointer rested
+    /// in long enough.
+    pub fn armed(&self, now: Instant) -> Option<Side> {
+        self.side.filter(|_| self.armed_at(now))
+    }
+
+    /// How long until the zone is ready, when the pointer is in one that is not.
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        let since = self.since.filter(|_| self.side.is_some() && !self.armed_at(now))?;
+        Some(Duration::from_millis(DWELL_MS).saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 

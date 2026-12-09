@@ -412,7 +412,7 @@ Invoke-NeaScenario '20-tabs' @{} $null {
         if (Wait-Tab $tab) { $late++ }
     }
     $slept = (Invoke-Nea discard).discarded
-    $note = "$slept asleep"
+    $note = "$slept discarded by a forced command (no view)"
     if ($late) { $note += ", $late not done loading" }
     $note
 }
@@ -459,15 +459,15 @@ function Format-Mb([double]$mb) { ('{0:N1}' -f $mb) }
 # The memory budgets, checked against this run.
 function Get-BudgetLines {
     $out = New-Object System.Collections.Generic.List[string]
-    $yes = { param($ok) if ($ok) { 'Yes' } else { '**No**' } }
-    $out.Add('| Budget or criterion | Target | Measured | Met? |')
+    $yes = { param($ok) if ($ok) { 'Met' } else { '**Not met**' } }
+    $out.Add('| Budget or criterion | Target | Measured | Result |')
     $out.Add('|---|---|---|---|')
     $neaRows = @($script:Rows | Where-Object { $_.browser -eq 'Nea' })
     $solo = Get-Row 'app-only'
     if ($neaRows.Count -gt 0) {
         $maxApp = ($neaRows | Measure-Object -Property app_mb -Maximum).Maximum
         $soloText = if ($solo) { "$(Format-Mb $solo.app_mb) MB with no views; " } else { '' }
-        $out.Add("| Own process (UI + logic) | < 20 MB idle (a few dozen at most) | $($soloText)at most $(Format-Mb $maxApp) MB across all scenarios | $(& $yes ($maxApp -lt 20)) |")
+        $out.Add("| Own process (interface and logic) | < 20 MB at rest (a few tens at most) | $($soloText)$(Format-Mb $maxApp) MB maximum in all scenarios | $(& $yes ($maxApp -lt 20)) |")
     }
     $restore = Get-Row 'restore-50'
     $light = Get-Row 'light'
@@ -475,8 +475,8 @@ function Get-BudgetLines {
         $perApp = ($restore.app_mb - $light.app_mb) / 49
         $perTotal = ($restore.total_mb - $light.total_mb) / 49
         # Rows are rounded to 0.1 MB: spread over 49 tabs that is ~0.002 MB.
-        $perText = if ($perApp -le 0.002) { 'Under 0.002 MB (below the resolution)' } else { "$('{0:N3}' -f $perApp) MB" }
-        $out.Add("| Sleeping tab (metadata only) | < 0.5 MB each | $perText of the app per tab (restore-50 against light, 49 asleep); counting the engine, $('{0:N2}' -f $perTotal) MB | $(& $yes ($perApp -lt 0.5)) |")
+        $perText = if ($perApp -le 0.002) { 'Less than 0.002 MB (below the resolution)' } else { "$('{0:N3}' -f $perApp) MB" }
+        $out.Add("| Sleeping tab (metadata only) | < 0.5 MB each | $perText of app memory for each tab (restore-50 against light, 49 asleep); with the engine, $('{0:N2}' -f $perTotal) MB | $(& $yes ($perApp -lt 0.5)) |")
     }
     $heavy = @($script:Shield.Values | Where-Object { $_.heap_bytes }) | Select-Object -First 1
     if ($heavy) {
@@ -484,7 +484,7 @@ function Get-BudgetLines {
         $out.Add("| Filter engine | A few MB | $('{0:N1}' -f $engineMb) MB of compiled rules ($('{0:N0}' -f $heavy.rules) network rules) | $(& $yes ($engineMb -lt 10)) |")
     }
     if ($light) {
-        $out.Add("| Active tab with a light page | 80 to 150 MB across all engine processes | $(Format-Mb $light.engine_mb) MB of engine, $(Format-Mb $light.total_mb) MB in total | $(& $yes ($light.engine_mb -le 150)) |")
+        $out.Add("| Active tab with a light page | 80 to 150 MB for all engine processes | $(Format-Mb $light.engine_mb) MB for the engine, $(Format-Mb $light.total_mb) MB in total | $(& $yes ($light.engine_mb -le 150)) |")
     }
     $twenty = Get-Row '20-tabs'
     if ($twenty) {
@@ -492,10 +492,11 @@ function Get-BudgetLines {
             $other = Get-Row '20-tabs' $browser
             if (-not $other -or $other.total_mb -le 0) { continue }
             $less = 100 * (1 - $twenty.total_mb / $other.total_mb)
-            $out.Add("| 20 tabs with 19 asleep, clearly less than $browser | At least 40 % less | $(Format-Mb $twenty.total_mb) MB against $(Format-Mb $other.total_mb) MB: $('{0:N0}' -f $less) % less | $(& $yes ($less -ge 40)) |")
+            $verdict = if ($less -ge 40) { 'Met, but not like for like' } else { '**Not met**, and not like for like' }
+            $out.Add("| 20 tabs with 19 asleep, much less than $browser | At least 40% less | $(Format-Mb $twenty.total_mb) MB against $(Format-Mb $other.total_mb) MB: $('{0:N0}' -f $less)% less (Nea: 19 tabs discarded, $($browser): 20 live tabs) | $verdict |")
         }
     }
-    $out.Add('| Suspended tab | Much less than an active tab | No scenario: "20-tabs" discards the sleeping tabs (no view), which is the state with the lowest cost | Not measured |')
+    $out.Add('| Suspended tab | A large decrease from the active tab | No separate scenario: "20-tabs" uses sleep with discard (the view is destroyed), which is the cheapest state | Not measured |')
     $out.Add('| History index | A few MB with tens of thousands of entries | The scenarios start with an empty history | Not measured |')
     $out
 }
@@ -537,7 +538,9 @@ if ($Report) {
                 $line += '  |  |'
             }
         }
-        $lines.Add($line + " $($row.note) |")
+        $note = $row.note
+        if ($row.scenario -eq '20-tabs' -and $others.Count -gt 0) { $note += "; $($others -join ' and '): 20 live tabs, not like for like" }
+        $lines.Add($line + " $note |")
     }
     $lines.Add('')
     $lines.Add('## Memory budgets')
@@ -548,7 +551,7 @@ if ($Report) {
     $lines.Add('')
     $lines.Add('- "app" is `nea.exe`. "engine" is the total of all its child processes (browser, GPU, network, storage, renderers and the WebView2 crashpad).')
     $lines.Add('- The variants of the heavy page have different settings.json values only (`' + (($HeavyVariants.Keys | ForEach-Object { "$($_): " + ($HeavyVariants[$_] | ConvertTo-Json -Compress) }) -join '`, `') + '`). The `shield_disabled` key is the value of `shield::site_key` (the host without "www."). The note gives the number of requests that the filter engine saw and blocked, from the page load to the last sample.')
-    $lines.Add('- The script cannot make Edge and Chrome put tabs to sleep. Thus in "20-tabs" all 20 tabs are live in these browsers. These browsers also do not tell when a page load is complete, so the script waits a fixed time before settling. Their figure includes their own interface (the browser process). In Nea, this is "app".')
+    $lines.Add('- Edge and Chrome cannot put tabs to sleep on request. In "20-tabs", all 20 tabs are alive, which is the cost of 20 open tabs there. In Nea, the script discards 19 tabs with a forced command (`discard`: the view and its renderer close). This is not what Nea does alone: with nothing forced, the 19 tabs are suspended and keep their commit (see [memory.md](memory.md#2026-12-07-three-measures-of-memory)). Thus the "Saving" of this row compares a discarded state with a live state. These browsers also do not report the end of a page load, so they get a fixed wait before settling. Their value includes their own interface (the browser process). In Nea, the interface is "app".')
     $lines.Add('- "restore-50" starts with a session of 50 tabs. Only the active tab creates its view.')
     $lines.Add('- Regression gate: `tools/measure.ps1 -Baseline docs/benchmarks-baseline.json` exits with code 1 if a scenario is more than its base figure plus the tolerance in the file. `-UpdateBaseline` writes new figures to the file.')
     foreach ($note in $script:Notes) { $lines.Add(''); $lines.Add("_$($note)_") }

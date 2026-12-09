@@ -57,7 +57,7 @@ service worker and shows the report on the page.
 | `identity.getAuthToken` | Not supported ("not supported on Microsoft Edge") |
 | `identity.launchWebAuthFlow` | The non-interactive call fails ("Authorization page could not be loaded"). The interactive call is not verified. |
 | `nativeMessaging` | Works. Register the host in `HKCU\Software\Microsoft\Edge\NativeMessagingHosts\<name>` or in `HKCU\Software\Google\Chrome\NativeMessagingHosts\<name>`. |
-| `action.setBadgeText`, `action.openPopup` | They exist, but there is no toolbar. The badge is not visible and the popup does not open. |
+| `action.setBadgeText`, `action.openPopup` | They exist, but the buttons of Nea's toolbar do not draw a badge and have no popup bubble. The badge is not visible and the popup does not open. |
 | `contextMenus`, `alarms`, `scripting.executeScript`, `notifications`, `cookies`, `webRequest`, `declarativeNetRequest`, `i18n`, `permissions`, `offscreen` | Work |
 | Go to `chrome-extension://<id>/popup.html` or `options.html` from Nea | Works |
 
@@ -120,7 +120,7 @@ change.
 
 - **The popup and the options open in a tab.** The side panel opens on the
   right of the page.
-  - WebView2 has no toolbar and no popup bubble.
+  - WebView2 has no extension toolbar and no popup bubble.
   - A click on an extension in the puzzle piece menu opens its popup, else
     its side panel, else its options. An extension with a button and no
     popup gets the click (Claude). Under "Manage extensions", each extension

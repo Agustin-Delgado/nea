@@ -12,7 +12,7 @@ maintainer of the project can see it.
 
 If possible, include these items:
 
-- The version of Nea (Settings → Updates) and of Windows.
+- The version of Nea (Settings → About) and of Windows.
 - What happens and what you expected.
 - The steps to reproduce the problem, or a proof of concept.
 - The impact: what an attacker can do with the problem.
@@ -45,5 +45,7 @@ tell us.
 
 ## Supported versions
 
-Only the latest published version gets fixes. The updater installs it
-automatically once a day.
+Only the latest published version gets fixes. The updater checks for a new
+version every 4 hours (a person can turn this off in Settings → About). It
+downloads and verifies the new version, and installs it at the next start of
+Nea, or when the person clicks **Update**.

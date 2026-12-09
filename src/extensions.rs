@@ -83,8 +83,10 @@ pub fn extensions_dir() -> PathBuf {
 }
 
 impl Registry {
+    /// The list is read once and saved whole on every change: a file that
+    /// cannot be read is held, so the empty list does not replace it.
     pub fn load() -> Self {
-        storage::read_json(&registry_path())
+        storage::read_or_hold(&registry_path())
     }
 
     pub fn save(&self) {

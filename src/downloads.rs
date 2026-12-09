@@ -36,12 +36,15 @@ pub struct Download {
 }
 
 impl Download {
-    /// The file name, from the path (or the address while there is none).
+    /// The file name, from the path (or the address while there is none:
+    /// its last segment, or its host when it has no path; never the
+    /// "user:password@" before the host).
     pub fn name(&self) -> &str {
         let from_path = Path::new(&self.path).file_name().and_then(|n| n.to_str());
         from_path.filter(|n| !n.is_empty()).unwrap_or_else(|| {
             let without_query = self.url.split(['?', '#']).next().unwrap_or("");
-            without_query.rsplit('/').find(|s| !s.is_empty()).unwrap_or(&self.url)
+            let (host, path) = crate::omnibox::split_authority(without_query);
+            path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(host)
         })
     }
 
@@ -74,10 +77,6 @@ pub fn load() -> Vec<Download> {
     storage::read_json(&path())
 }
 
-pub fn save(list: &[Download]) {
-    let _ = storage::write_json(&path(), &list);
-}
-
 /// Puts `download` in the list (replacing the one with its id), newest first.
 pub fn upsert(list: &mut Vec<Download>, download: Download) {
     match list.iter_mut().find(|d| d.id == download.id) {
@@ -102,10 +101,17 @@ pub fn search<'a>(list: &'a [Download], query: &str) -> Vec<&'a Download> {
 
 /// Reads the file, applies `change` and writes it back: one short read and
 /// one atomic write per start, end or removal, nothing held in between.
-pub fn update_file(change: impl FnOnce(&mut Vec<Download>)) {
-    let mut list = load();
+/// When the file exists and cannot be read, `change` does not run and
+/// nothing is written: an empty list plus one change would replace the
+/// whole list. Returns whether the file was updated.
+pub fn update_file(change: impl FnOnce(&mut Vec<Download>)) -> bool {
+    update_list(&path(), change)
+}
+
+fn update_list(file: &Path, change: impl FnOnce(&mut Vec<Download>)) -> bool {
+    let Ok(mut list) = storage::try_read_json::<Vec<Download>>(file) else { return false };
     change(&mut list);
-    save(&list);
+    storage::write_json(file, &list).is_ok()
 }
 
 #[cfg(all(test, nea_tests))]

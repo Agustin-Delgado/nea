@@ -13,11 +13,12 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, POINT, RECT, WPARAM},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         UI::WindowsAndMessaging::{
-            AllowSetForegroundWindow, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW, GetPropW,
-            GetWindowThreadProcessId, IsIconic, PostMessageW, RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow,
-            SetPropW, ShowWindow, WindowFromPoint,
+            AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetPropW, GetWindow,
+            GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, PostMessageW,
+            RegisterWindowMessageW, SW_RESTORE, SetForegroundWindow, SetPropW, ShowWindow, WS_EX_TRANSPARENT,
         },
     },
     core::{BOOL, HSTRING},
@@ -38,6 +39,14 @@ pub fn current() -> u32 {
 /// Reads the registry from the default roaming folder.
 pub fn load() -> Registry {
     storage::read_json(&profiles::registry_path(&storage::default_roaming_root()))
+}
+
+/// The registry for a change that is saved back. An error when the file
+/// exists and cannot be read: the empty registry plus one change would
+/// replace every profile.
+fn load_for_change() -> Result<Registry, String> {
+    storage::try_read_json(&profiles::registry_path(&storage::default_roaming_root()))
+        .map_err(|e| format!("Cannot read the list of profiles: {e}"))
 }
 
 pub fn save(registry: &Registry) -> std::io::Result<()> {
@@ -88,7 +97,8 @@ pub fn tag_window(hwnd: HWND) {
     unsafe {
         let _ = SetPropW(hwnd, property(), Some(HANDLE(profiles::property_value(current()) as _)));
     }
-    let mut registry = load();
+    // Unreadable: the mark of the last profile waits for the next start.
+    let Ok(mut registry) = load_for_change() else { return };
     // With profile 0 alone there is no registry: none is made just for this.
     let file = profiles::registry_path(&storage::default_roaming_root());
     if registry.last != current() && (file.exists() || current() != profiles::DEFAULT_ID) {
@@ -172,6 +182,12 @@ fn is_secondary(hwnd: HWND) -> bool {
     unsafe { !GetPropW(hwnd, secondary_property()).is_invalid() }
 }
 
+/// Whether `hwnd` is a live window of a Nea that runs profile `id` (a handle
+/// that came from a command line or a message is checked with this).
+pub fn is_window_of_profile(hwnd: HWND, id: u32) -> bool {
+    unsafe { IsWindow(Some(hwnd)).as_bool() && is_profile_window(hwnd, id) }
+}
+
 fn is_profile_window(hwnd: HWND, id: u32) -> bool {
     let mut class = [0u16; 32];
     let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
@@ -231,20 +247,110 @@ pub fn find_primary_window(id: u32) -> Option<HWND> {
     search.found
 }
 
-/// Another open Nea window of profile `id` directly under `screen_pt`,
-/// excluding `exclude` (used to drop a dragged tab onto another window).
-pub fn find_window_at(screen_pt: POINT, id: u32, exclude: HWND) -> Option<HWND> {
+/// Whether `hwnd` is on another virtual desktop (or otherwise hidden by the
+/// shell): it is "visible" to `IsWindowVisible`, but nobody sees it, and a tab
+/// must not go to it.
+pub fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
     unsafe {
-        let hit = WindowFromPoint(screen_pt);
-        if hit.is_invalid() {
-            return None;
-        }
-        let root = GetAncestor(hit, GA_ROOT);
-        if root.is_invalid() || root == exclude {
-            return None;
-        }
-        is_profile_window(root, id).then_some(root)
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloaked != 0
     }
+}
+
+/// The top-level window that is on top at `screen_pt`. Windows are walked from
+/// the top: a window that is not shown (hidden, minimized, on another virtual
+/// desktop), is click-through (the proxy, the hint, a card) or is owned by
+/// `helpers_of` (the caller's own popups) is not there for the pointer, and
+/// neither is `skip` (the caller's own window, which a drag moves under the
+/// pointer). A window of another program that covers the point is the answer.
+pub fn top_window_at(screen_pt: POINT, helpers_of: HWND, skip: Option<HWND>) -> Option<HWND> {
+    struct Search {
+        at: POINT,
+        helpers_of: HWND,
+        skip: Option<HWND>,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        unsafe {
+            if search.skip == Some(hwnd) || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TRANSPARENT.0 != 0
+                || GetWindow(hwnd, GW_OWNER).is_ok_and(|owner| owner == search.helpers_of)
+                || is_cloaked(hwnd)
+            {
+                return BOOL(1);
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return BOOL(1);
+            }
+            let inside = search.at.x >= rect.left
+                && search.at.x < rect.right
+                && search.at.y >= rect.top
+                && search.at.y < rect.bottom;
+            if inside {
+                search.found = Some(hwnd);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut search = Search { at: screen_pt, helpers_of, skip, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
+}
+
+/// The window of profile `id` that is on top at `screen_pt`, other than `own`
+/// (the caller's window). `through`: `own` is a window that a drag moves under
+/// the pointer, so it is not there for the pointer (`WindowFromPoint` would
+/// answer with it); else `own` is a window like any other, and where it lies
+/// over a window of the profile, that window is not on top. A window of another
+/// program that covers the point ends the search with none (`top_window_at`).
+pub fn find_window_below(screen_pt: POINT, id: u32, own: HWND, through: bool) -> Option<HWND> {
+    top_window_at(screen_pt, own, through.then_some(own)).filter(|hwnd| *hwnd != own && is_profile_window(*hwnd, id))
+}
+
+/// The process that made `hwnd`, or 0.
+pub fn window_process(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+/// The window of profile `id` that process `pid` made, if it made one yet.
+pub fn window_of_process(pid: u32, id: u32) -> Option<HWND> {
+    struct Search {
+        pid: u32,
+        id: u32,
+        found: Option<HWND>,
+    }
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let search = unsafe { &mut *(lparam.0 as *mut Search) };
+        if window_process(hwnd) == search.pid && is_profile_window(hwnd, search.id) {
+            search.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut search = Search { pid, id, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize));
+    }
+    search.found
 }
 
 /// The window asked by `activate_message` comes back and to the front. The
@@ -289,7 +395,7 @@ pub fn open(id: u32) -> Result<(), String> {
 /// when asked, and opens its window. Returns its id, and what went wrong
 /// with the shortcut if something did (the profile is made anyway).
 pub fn create(name: &str, shortcut: bool) -> Result<(u32, Option<String>), String> {
-    let mut registry = load();
+    let mut registry = load_for_change()?;
     let id = registry.add(name);
     save(&registry).map_err(|e| format!("Cannot save the profile: {e}"))?;
     let shortcut_error = if shortcut { desktop_shortcut(id, name).err() } else { None };
@@ -305,7 +411,7 @@ fn desktop_shortcut(id: u32, name: &str) -> Result<PathBuf, String> {
 
 /// Renames a profile in the registry.
 pub fn rename(id: u32, name: &str) -> Result<(), String> {
-    let mut registry = load();
+    let mut registry = load_for_change()?;
     if !registry.rename(id, name) {
         return Err("That profile is not in the list.".to_string());
     }
@@ -314,7 +420,7 @@ pub fn rename(id: u32, name: &str) -> Result<(), String> {
 
 /// Sets a profile's lock options in the registry.
 pub fn set_lock(id: u32, options: crate::profile_lock::LockOptions) -> Result<(), String> {
-    let mut registry = load();
+    let mut registry = load_for_change()?;
     if !registry.set_lock(id, options) {
         return Err("That profile is not in the list.".to_string());
     }

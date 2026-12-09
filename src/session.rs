@@ -4,6 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::spaces::SavedSpace;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedTab {
@@ -49,6 +51,64 @@ pub struct Session {
     /// the latest first: they load in the background at start.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recent: Vec<usize>,
+}
+
+/// The session of a main window that starts with no tab and takes `adopted`,
+/// a saved window (`window_launch::adoption`), as its own. The adopted
+/// window's file decides everything that is about its tabs and about how it
+/// looked, and the main window's spaces that it made are kept:
+///
+/// - `tabs`, `active`, `splits`, `groups` and `recent` point at each other by
+///   position in the tabs, so they travel together: the adopted ones. The
+///   main window has no tab, so none of its groups, split pairs or recent
+///   tabs can be there (a group is written only with a tab in it).
+/// - `window`, `maximized`, `vertical_tabs`, `sidebar_collapsed` and
+///   `sidebar_compact` are how the window that held the tabs looked when it
+///   closed, and the person sees that window again: the adopted ones.
+/// - `spaces` belong to the window that made them, and a space has no tab to
+///   anchor it: one that the main window made (an empty one with a name)
+///   stays. The adopted spaces keep their places (the tabs, `active_space` and
+///   each space's live tab point at positions), and those of the main window
+///   that the adopted file does not have are added after them. A space is the
+///   same when it has the same name and colour; the main window's first space
+///   in its default state holds nothing the person made and is not carried.
+///   At `MAX_SPACES` the later ones of the main window are left out.
+///
+/// The list of tabs closed last (`TabList::pop_closed`) lives in memory only,
+/// never in this file, so there is nothing of it to keep.
+pub fn adopt(main: &Session, adopted: Session) -> Session {
+    use crate::{
+        spaces::{FIRST_NAME, MAX_SPACES},
+        tab_groups::GroupColor,
+    };
+    let mut session = adopted;
+    let key = |s: &SavedSpace, index: usize| (s.restored_name(index), s.restored_color());
+    let default = (FIRST_NAME.to_string(), GroupColor::ALL[0]);
+    // The tabs of a file with no spaces are all in one: the default.
+    let mut known: Vec<_> = if session.spaces.is_empty() {
+        vec![default.clone()]
+    } else {
+        session.spaces.iter().enumerate().map(|(i, s)| key(s, i)).collect()
+    };
+    let mut carried = Vec::new();
+    for (i, space) in main.spaces.iter().enumerate() {
+        let id = key(space, i);
+        if (i == 0 && id == default) || known.contains(&id) || known.len() >= MAX_SPACES {
+            continue;
+        }
+        // Named as it would be at its old place, and with no live tab: that
+        // pointed into tabs of the main window, and it has none.
+        carried.push(SavedSpace { name: id.0.clone(), color: id.1.name().to_string(), active: None });
+        known.push(id);
+    }
+    if carried.is_empty() {
+        return session;
+    }
+    if session.spaces.is_empty() {
+        session.spaces.push(SavedSpace { name: default.0, color: default.1.name().to_string(), active: None });
+    }
+    session.spaces.extend(carried);
+    session
 }
 
 #[cfg(all(test, nea_tests))]

@@ -1857,6 +1857,10 @@ unsafe extern "system" fn edit_proc(
     _: usize,
     _: usize,
 ) -> LRESULT {
+    // Ctrl+Backspace and Ctrl+Delete: a word (the edit has neither).
+    if let Some(done) = unsafe { crate::edit_keys::handle(hwnd, msg, wparam, true) } {
+        return done;
+    }
     match msg {
         WM_KEYDOWN => {
             let key = wparam.0 as u16;

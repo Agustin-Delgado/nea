@@ -2,15 +2,21 @@
 //! the EasyList Cookie List (cookie banners: element hiding and the
 //! consent managers' scripts it names site by site),
 //! cached under the data folder and refreshed at most once a day, with small
-//! built-in lists so blocking works offline from the very first start. Everything here runs
-//! on one background thread; the UI thread only ever receives a finished
-//! engine.
+//! built-in lists so blocking works offline from the very first start.
+//!
+//! The thread wakes every hour and reads one stamp file: the time of the
+//! last complete refresh, as text. A request for a list that is on disk
+//! carries the `ETag` that the server gave for that copy, so a list that did
+//! not change costs a 304 and no body. A refresh that failed waits 4 hours
+//! before the next try, and twice as long after each further failure (up to
+//! one day). Everything here runs on one background thread; the UI thread
+//! only ever receives a finished engine.
 
 use std::{
     fs,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use windows::{
@@ -34,12 +40,21 @@ const COOKIE_LIST: (&str, &str, &str) = ("cookies.txt", "secure.fanboy.co.nz", "
 const BUILT_IN: &str = include_str!("minimal.txt");
 const BUILT_IN_COOKIES: &str = include_str!("cookies-minimal.txt");
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
-/// How often the sleeping thread wakes to see whether a day has passed
-/// (or to retry a download that failed).
+/// How often the sleeping thread wakes to see whether a refresh is due.
 const RECHECK: Duration = Duration::from_secs(60 * 60);
-/// Written after a successful refresh; its age is the age of the lists.
+/// Written after a complete refresh: the seconds since 1970 of that moment,
+/// as text. The file's own modification time is not used: Windows does not
+/// change it when zero bytes are written over an empty file.
 const STAMP: &str = "updated";
+/// Written after a failed refresh: the time of the failure and the number
+/// of failures in a row. Removed by the next complete refresh.
+const FAILED: &str = "failed";
+/// The wait after the first failure; each further one doubles it.
+const RETRY_BASE: Duration = Duration::from_secs(4 * 60 * 60);
 const MAX_LIST_BYTES: usize = 32 * 1024 * 1024;
+/// A list that is not longer than this is not a list (`looks_like_a_list`),
+/// and a copy that short is never asked for again with its `ETag`.
+const MIN_LIST_BYTES: usize = 10_000;
 
 pub fn spawn(dir: PathBuf) {
     // Parsing is flat (no recursion): a small stack is plenty.
@@ -103,43 +118,134 @@ fn compile(dir: &Path) -> Filters {
     filters
 }
 
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
 fn is_due(dir: &Path) -> bool {
-    let modified = fs::metadata(dir.join(STAMP)).and_then(|m| m.modified());
-    match modified {
-        Ok(at) => SystemTime::now().duration_since(at).map_or(true, |age| age >= MAX_AGE),
-        Err(_) => true,
+    let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
+    is_due_at(unix_now(), read(STAMP).as_deref(), read(FAILED).as_deref())
+}
+
+/// Whether a refresh is due at `now` (seconds since 1970), given the text
+/// of the stamp file and of the failure file. The stamp says "due" when it
+/// is missing, empty (what older versions wrote), not a number, in the
+/// future (the clock was set back) or a day old. A failure that is still
+/// inside its wait says "not due", whatever the stamp says.
+fn is_due_at(now: u64, stamp: Option<&str>, failed: Option<&str>) -> bool {
+    let old = match stamp.and_then(parse_stamp) {
+        Some(at) if at <= now => now - at >= MAX_AGE.as_secs(),
+        _ => true,
+    };
+    old && !is_backing_off(now, failed)
+}
+
+fn parse_stamp(text: &str) -> Option<u64> {
+    text.trim().parse().ok()
+}
+
+/// "<time> <failures in a row>".
+fn parse_failure(text: &str) -> Option<(u64, u32)> {
+    let mut parts = text.split_whitespace();
+    let at = parts.next()?.parse().ok()?;
+    let failures = parts.next()?.parse().ok()?;
+    Some((at, failures))
+}
+
+/// How long to wait after the `failures`-th failure in a row: 4, 8, 16
+/// hours, then a day at most.
+fn retry_wait(failures: u32) -> Duration {
+    let secs = RETRY_BASE.as_secs() << failures.saturating_sub(1).min(3);
+    Duration::from_secs(secs.min(MAX_AGE.as_secs()))
+}
+
+/// Whether the last failure is too recent to try again. A failure file that
+/// does not parse, or says a time in the future, counts for nothing.
+fn is_backing_off(now: u64, failed: Option<&str>) -> bool {
+    match failed.and_then(parse_failure) {
+        Some((at, failures)) if at <= now => now - at < retry_wait(failures).as_secs(),
+        _ => false,
     }
 }
 
-/// Downloads every list; whether the network lists and the cookie list
-/// changed on disk. The stamp is only written on success, so a failed
-/// attempt is retried next hour.
+/// The text of the failure file after a failure at `now`, given the text of
+/// the one before (if any).
+fn failure_text(now: u64, before: Option<&str>) -> String {
+    let failures = before.and_then(parse_failure).map_or(0, |(_, n)| n).saturating_add(1);
+    format!("{now} {failures}\n")
+}
+
+/// Written to a file next to the target and then moved over it, so a reader
+/// (or a crash) never sees half of it.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    let tmp = path.with_file_name(name);
+    fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp);
+    })
+}
+
+fn etag_file(dir: &Path, list: &str) -> PathBuf {
+    dir.join(format!("{list}.etag"))
+}
+
+/// The `ETag` that the server gave for the copy of `list` on disk, if the
+/// copy is there and long enough to be a list.
+fn known_etag(dir: &Path, list: &str) -> Option<String> {
+    let long_enough = fs::metadata(dir.join(list)).is_ok_and(|m| m.len() > MIN_LIST_BYTES as u64);
+    if !long_enough {
+        return None;
+    }
+    let text = fs::read_to_string(etag_file(dir, list)).ok()?;
+    let text = text.trim();
+    crate::http::valid_etag(text).then(|| text.to_string())
+}
+
+/// Asks for every list; whether the network lists and the cookie list
+/// changed on disk. The stamp is written only when every list is current,
+/// and a failure leaves its mark (`FAILED`) so that the next try waits.
 fn refresh(dir: &Path) -> (bool, bool) {
     let (mut network, mut cookies) = (false, false);
     let mut all_ok = true;
     for (file, host, path) in LISTS.into_iter().chain([COOKIE_LIST]) {
-        let Some(body) = download(host, path).filter(|b| looks_like_a_list(b)) else {
-            all_ok = false;
-            continue;
-        };
         let target = dir.join(file);
-        if fs::read(&target).is_ok_and(|old| old == body) {
-            continue;
-        }
-        let tmp = target.with_extension("tmp");
-        if fs::write(&tmp, &body).and_then(|_| fs::rename(&tmp, &target)).is_ok() {
+        let etag = known_etag(dir, file);
+        let (body, new_etag) = match download(host, path, etag.as_deref()) {
+            Download::NotModified => continue,
+            Download::Body { body, etag } if looks_like_a_list(&body) => (body, etag),
+            Download::Body { .. } | Download::Failed => {
+                all_ok = false;
+                continue;
+            }
+        };
+        if !fs::read(&target).is_ok_and(|old| old == body) {
+            if write_atomic(&target, &body).is_err() {
+                all_ok = false;
+                continue;
+            }
             if file == COOKIE_LIST.0 { cookies = true } else { network = true }
         }
+        // After the list: an `ETag` is never newer than the copy it names.
+        let saved = new_etag.is_some_and(|tag| write_atomic(&etag_file(dir, file), tag.as_bytes()).is_ok());
+        if !saved {
+            let _ = fs::remove_file(etag_file(dir, file));
+        }
     }
+    let now = unix_now();
     if all_ok {
-        let _ = fs::write(dir.join(STAMP), b"");
+        let _ = write_atomic(&dir.join(STAMP), format!("{now}\n").as_bytes());
+        let _ = fs::remove_file(dir.join(FAILED));
+    } else {
+        let before = fs::read_to_string(dir.join(FAILED)).ok();
+        let _ = write_atomic(&dir.join(FAILED), failure_text(now, before.as_deref()).as_bytes());
     }
     (network, cookies)
 }
 
 /// A captive portal or an error page must never replace a good list.
 fn looks_like_a_list(body: &[u8]) -> bool {
-    body.len() > 10_000 && (body.starts_with(b"[Adblock") || body.starts_with(b"! Title"))
+    body.len() > MIN_LIST_BYTES && (body.starts_with(b"[Adblock") || body.starts_with(b"! Title"))
 }
 
 /// A WinHTTP handle closed on drop.
@@ -157,8 +263,28 @@ impl Drop for Handle {
 
 const DECOMPRESSION_FLAG_ALL: u32 = 3;
 
-/// GET https://host/path with the system proxy settings; the body on a 200.
-fn download(host: &str, path: &str) -> Option<Vec<u8>> {
+/// What a request for a list came back with.
+enum Download {
+    /// Status 200: the body, and the server's `ETag` for it (valid to send
+    /// back).
+    Body {
+        body: Vec<u8>,
+        etag: Option<String>,
+    },
+    /// Status 304: the copy that the request's `ETag` names is current.
+    NotModified,
+    Failed,
+}
+
+/// GET https://host/path with the system proxy settings, with
+/// `If-None-Match: <etag>` when `etag` is given. Unlike `http::fetch`, the
+/// session asks for a compressed body (the largest list is 2.1 MB plain and
+/// 0.76 MB gzipped).
+fn download(host: &str, path: &str, etag: Option<&str>) -> Download {
+    send(host, path, etag).unwrap_or(Download::Failed)
+}
+
+fn send(host: &str, path: &str, etag: Option<&str>) -> Option<Download> {
     unsafe {
         let session =
             Handle(WinHttpOpen(w!("Nea"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
@@ -187,7 +313,10 @@ fn download(host: &str, path: &str) -> Option<Vec<u8>> {
         if request.0.is_null() {
             return None;
         }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).ok()?;
+        let header: Option<Vec<u16>> = etag
+            .filter(|tag| crate::http::valid_etag(tag))
+            .map(|tag| format!("If-None-Match: {tag}").encode_utf16().collect());
+        WinHttpSendRequest(request.0, header.as_deref(), None, 0, 0, 0).ok()?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).ok()?;
         let mut status = 0u32;
         let mut size = std::mem::size_of::<u32>() as u32;
@@ -200,9 +329,13 @@ fn download(host: &str, path: &str) -> Option<Vec<u8>> {
             std::ptr::null_mut(),
         )
         .ok()?;
+        if status == 304 && header.is_some() {
+            return Some(Download::NotModified);
+        }
         if status != 200 {
             return None;
         }
+        let etag = response_etag(request.0);
         let mut body = Vec::new();
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
@@ -216,8 +349,30 @@ fn download(host: &str, path: &str) -> Option<Vec<u8>> {
                 return None;
             }
         }
-        Some(body)
+        Some(Download::Body { body, etag })
     }
+}
+
+/// The `ETag` header of the response, if it has one that can be sent back.
+///
+/// # Safety
+/// `request` is an open WinHTTP request that has its response.
+unsafe fn response_etag(request: *mut core::ffi::c_void) -> Option<String> {
+    let mut buffer = [0u16; 256];
+    let mut size = std::mem::size_of_val(&buffer) as u32;
+    unsafe {
+        WinHttpQueryHeaders(
+            request,
+            WINHTTP_QUERY_ETAG,
+            PCWSTR::null(),
+            Some(buffer.as_mut_ptr() as *mut _),
+            &mut size,
+            std::ptr::null_mut(),
+        )
+        .ok()?;
+    }
+    let len = (size as usize / 2).min(buffer.len());
+    String::from_utf16(&buffer[..len]).ok().filter(|tag| crate::http::valid_etag(tag))
 }
 
 #[cfg(all(test, nea_tests))]

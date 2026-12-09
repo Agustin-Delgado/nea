@@ -53,6 +53,14 @@ thread_local! {
     static SIZE_MOVE_MODAL: RefCell<Option<crate::diag::Modal>> = const { RefCell::new(None) };
 }
 
+/// Whether Windows runs its move/size loop for this window now: the person
+/// holds the title bar or a border. Timers still run inside that loop, and
+/// each call that a timer makes into the engine holds the window's thread,
+/// so the window stops following the pointer for that time.
+pub(super) fn in_size_move() -> bool {
+    SIZE_MOVE_MODAL.with(|slot| slot.try_borrow().is_ok_and(|modal| modal.is_some()))
+}
+
 #[derive(Default)]
 pub(super) struct FrameUi {
     /// A window button held down (by the mouse, until it is released).
@@ -210,6 +218,11 @@ pub(super) fn window_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         }
         WM_SYSCOMMAND => {
             let sys = wparam.0 & 0xFFF0;
+            if frame::is_lone_menu_key(wparam.0, lparam.0) {
+                // Nea has no menu bar: the mode would eat the next key and
+                // hold the engine's callbacks until a key or click ended it.
+                return Some(LRESULT(0));
+            }
             let command = match sys {
                 SC_NEW_WINDOW => Command::NewWindow,
                 SC_TAB_LAYOUT => Command::ToggleTabLayout,

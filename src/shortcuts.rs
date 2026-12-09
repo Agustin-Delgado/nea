@@ -441,6 +441,30 @@ pub fn is_usable(chord: Chord) -> bool {
     chord.ctrl || chord.alt || (VK_F1..VK_F1 + 12).contains(&chord.vk)
 }
 
+/// Windows reports AltGr as Ctrl and Alt held together, so a chord of Ctrl
+/// and Alt (the defaults Ctrl+Alt+S, Ctrl+Alt+L, Ctrl+Alt+N) is also what a
+/// person with a Polish, Czech, German or Spanish layout presses to type a
+/// letter such as ś or @. It is typing, not a chord, when the key held is
+/// the right Alt (`right_alt_down`) and the layout gives a character for
+/// this key with AltGr (`layout_types_with_altgr`). On a layout with no
+/// AltGr character for the key (US, for one), Ctrl and the right Alt are a
+/// chord as any other. The left Alt is always the Alt key.
+pub fn altgr_is_typing(right_alt_down: bool, layout_types_with_altgr: bool) -> bool {
+    right_alt_down && layout_types_with_altgr
+}
+
+/// Whether what `ToUnicodeEx` gave is a character that is typed: a count
+/// below zero is a dead key (an accent that waits for its letter), zero is
+/// no character, and a control character (what Ctrl gives to a letter) is
+/// not typing. `typed` holds the `count` UTF-16 units it wrote.
+pub fn typed_a_character(count: i32, typed: &[u16]) -> bool {
+    match usize::try_from(count) {
+        Err(_) => true,
+        Ok(0) => false,
+        Ok(n) => typed.iter().take(n).any(|&unit| char::from_u32(unit.into()).is_none_or(|c| !c.is_control())),
+    }
+}
+
 /// "Ctrl+Shift+T": how a chord is shown and stored.
 pub fn format_chord(chord: Chord) -> String {
     let mut out = String::new();

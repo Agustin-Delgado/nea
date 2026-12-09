@@ -41,16 +41,19 @@ pub struct Settings {
     /// The old default (60 s) was changed to 0 once (`migrate`).
     pub sleep_at_once_set: bool,
     /// Minutes a background tab stays out of sight before its view is
-    /// destroyed. 0: never. A suspended tab uses almost no memory of the
-    /// computer and comes back as it was, so the default is 0: a tab is
-    /// discarded only when the system is low on memory.
+    /// destroyed. 0: never. A suspended tab uses almost no working set and
+    /// comes back as it was, but its trimmed pages stay in the compressed
+    /// store or the page file and its commit stays. The default is 0: a tab
+    /// is discarded only when the commit of the system stays at its limit.
     pub discard_after_mins: u64,
     /// Views out of sight that stay live at most (the most recently seen);
     /// the others are discarded at once. 0: no limit. Views out of sight
     /// for `memory::LONG_OUT_OF_SIGHT` keep only half of it.
     pub live_tabs_limit: usize,
-    /// System memory load (percent) from which background tabs are suspended
-    /// at once and only a few stay live (`memory::Pressure::Low`).
+    /// System memory load (percent) from which every background tab is
+    /// suspended at once, with no wait (the view is still parked first), and
+    /// the app trims its working set (`memory::Pressure::Low`). No tab is
+    /// discarded for it.
     pub memory_pressure_percent: u32,
     /// Hosts that never sleep nor get discarded (they cost more memory).
     pub keep_awake: BTreeSet<String>,
@@ -80,7 +83,7 @@ pub struct Settings {
     /// pill that is typed in (Ctrl+L, Ctrl+T). Off: back, forward and
     /// reload go on the tabs' row, and the field opens over the page.
     pub show_address_bar: bool,
-    /// Look for a new version once a day.
+    /// Look for a new version every 4 hours (`updater::CHECK_EVERY`).
     pub check_updates: bool,
     /// Manifest address; empty means the one built in (`updater`).
     pub update_url: String,

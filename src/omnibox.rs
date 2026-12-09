@@ -33,7 +33,11 @@ fn is_local(text: &str) -> bool {
 /// The host of something typed without a scheme ("example.com:8080/a" -> "example.com").
 fn host_part(text: &str) -> &str {
     let end = text.find(['/', '?', '#']).unwrap_or(text.len());
-    let authority = &text[..end];
+    strip_port(&text[..end])
+}
+
+/// An authority without its port ("example.com:8080" -> "example.com").
+fn strip_port(authority: &str) -> &str {
     match authority.rfind(':') {
         Some(colon) if authority[colon + 1..].chars().all(|c| c.is_ascii_digit()) => &authority[..colon],
         _ => authority,
@@ -75,12 +79,21 @@ pub fn encode_query(text: &str) -> String {
     out
 }
 
+/// An address cut where the engine cuts it: its authority (host and
+/// port, without the "user:password@" of an address with a scheme) and what
+/// follows it. A backslash ends the authority as a slash does (the engine
+/// reads it so): in `https://evil.example\@good.com` the host is
+/// `evil.example`. Text with no "://" has no authority to cut.
+pub fn split_authority(url: &str) -> (&str, &str) {
+    let (with_scheme, rest) = url.split_once("://").map_or((false, url), |(_, r)| (true, r));
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let start = if with_scheme { rest[..end].rfind('@').map_or(0, |i| i + 1) } else { 0 };
+    (&rest[start..end], &rest[end..])
+}
+
 /// The host of a full URL, without "www.", used for tab labels and per-site settings.
 pub fn display_host(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..end];
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let (authority, _) = split_authority(url);
     authority.strip_prefix("www.").unwrap_or(authority)
 }
 
@@ -88,6 +101,31 @@ pub fn display_host(url: &str) -> &str {
 pub fn strip_for_match(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.strip_prefix("www.").unwrap_or(rest)
+}
+
+/// A URL as a row shows it: no scheme, no "www." and no userinfo, so a name
+/// before an "@" cannot pass for the host. Only what is drawn: the stored
+/// address, and the one that is opened, stay whole.
+pub fn display_address(url: &str) -> String {
+    let (authority, rest) = split_authority(url);
+    format!("{}{rest}", authority.strip_prefix("www.").unwrap_or(authority))
+}
+
+/// The host of an address as a certificate error is kept by it: lowercase,
+/// with no userinfo, no port and no dot at its end. "www." stays: another
+/// name is another site.
+pub fn site_host(url: &str) -> String {
+    let (authority, _) = split_authority(url);
+    strip_port(authority).trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Whether the pill may show a page as secure: its address is `https://`
+/// and its host had no certificate error in this run (`bad_hosts`, as
+/// `site_host` writes them). The person may have passed such an error; the
+/// connection is then still not one to trust.
+pub fn is_secure(url: &str, bad_hosts: &std::collections::HashSet<String>) -> bool {
+    let https = url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    https && !bad_hosts.contains(&site_host(url))
 }
 
 #[cfg(all(test, nea_tests))]

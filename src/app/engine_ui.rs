@@ -89,6 +89,8 @@ pub(super) unsafe extern "system" fn on_env_watch_timer(hwnd: HWND, _: u32, _: u
 /// 45-90 ms slower, measured), until the page arrives.
 const ENGINE_WORK: u32 = WM_USER + 1;
 const ENGINE_CLASS: &str = "Chrome_MessageWindow";
+/// Told when the runtime cannot make a private view.
+const PRIVATE_UNSUPPORTED: &str = "Private tabs need a newer WebView2 Runtime. Update it and try again.";
 const ENGINE_HOLD_AT_MOST: Duration = Duration::from_millis(250);
 const TIMER_ENGINE_HOLD: usize = 0x45;
 const ENGINE_HOLD_CHECK_MS: u32 = 8;
@@ -242,6 +244,21 @@ pub(super) struct EngineUi {
     env_failures: u32,
     /// No new start of the engine before then.
     env_retry_at: Option<Instant>,
+    /// A private tab failed with no page in view to carry a toast: the hint of
+    /// the empty window says why, until a tab is in view.
+    private_hint: bool,
+}
+
+impl EngineUi {
+    /// The text of the empty window about a failed private tab, while it applies.
+    pub(super) fn private_hint(&self) -> Option<&'static str> {
+        self.private_hint.then_some(PRIVATE_UNSUPPORTED)
+    }
+
+    /// A tab is in view again: the hint of the empty window is no longer true.
+    pub(super) fn clear_private_hint(&mut self) {
+        self.private_hint = false;
+    }
 }
 
 /// What an answer to a view request means for its tab.
@@ -428,6 +445,29 @@ impl App {
         self.hold();
     }
 
+    /// The runtime cannot make a private view (`private_tabs::RUNTIME_TOO_OLD`):
+    /// the tab closes, as a private tab does when its view fails, and the
+    /// person is told, on the page in view or, with none, in the hint of the
+    /// empty window. Each failure tells again: a person who tries twice sees
+    /// why twice, and nothing stays set in `env_error`.
+    pub(super) fn private_tab_unsupported(&mut self, id: u64) {
+        crate::diag::log(
+            crate::diag::Log::Crash,
+            format!("{} engine: no private view for tab {id} (the WebView2 Runtime is too old)", crate::diag::stamp()),
+        );
+        self.close_tab(id);
+        match self.tabs.active_tab().map(|t| &t.live) {
+            Some(Live::Ready(web)) => {
+                crate::inject::execute(&web.webview, &crate::inject::toast_script(PRIVATE_UNSUPPORTED));
+            }
+            Some(_) => {}
+            None => {
+                self.engine.private_hint = true;
+                self.invalidate();
+            }
+        }
+    }
+
     /// Views the engine makes now.
     fn in_flight(&self) -> usize {
         let creating = self.tabs.all().filter(|t| matches!(t.live, Live::Creating)).count();
@@ -559,7 +599,9 @@ impl App {
         let mut next = WARM_CHECK_EVERY;
         // Making a view holds the UI thread for 50 ms or more inside the
         // engine: never while something moves on screen.
-        let moving = self.something_moves(Instant::now());
+        // The spare waits for the end of a move or resize of the window too:
+        // nobody needs it for a time that long.
+        let moving = self.something_moves(Instant::now()) || self.drags_window_or_tab();
         if moving {
             next = Duration::from_millis(SPARE_AFTER_MOTION_MS);
         }
@@ -674,10 +716,9 @@ impl App {
 
     pub(super) fn process_failed(&mut self, id: u64, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
         if let Some(tab) = self.tabs.get(id) {
-            crate::journal::event(
-                "process_failed",
-                serde_json::json!({ "kind": kind.0, "site": crate::journal::site(&tab.url) }),
-            );
+            // A private tab leaves no site in the usage log.
+            let site = (!tab.private).then(|| crate::journal::site(&tab.url));
+            crate::journal::event("process_failed", serde_json::json!({ "kind": kind.0, "site": site }));
         }
         match response(kind) {
             Response::Nothing => {

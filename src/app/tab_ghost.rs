@@ -91,6 +91,15 @@ impl Ghost {
     }
 }
 
+impl Ghost {
+    /// Gone at once, with no fade: the torn window's proxy takes its place.
+    pub fn hide_now(&mut self) {
+        if let Some(hwnd) = self.hwnd.take() {
+            fade::hide_now(hwnd, Some(destroy));
+        }
+    }
+}
+
 fn destroy(hwnd: HWND) {
     unsafe {
         let _ = DestroyWindow(hwnd);

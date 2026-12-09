@@ -162,9 +162,10 @@ impl App {
 
     /// Reads bookmarks.json, changes it, writes it and gives the bar the
     /// result. The file, not the bar's copy, is the base: the panel can have
-    /// written it meanwhile.
+    /// written it meanwhile. A file that cannot be read changes nothing: the
+    /// write would replace every bookmark.
     fn edit_bookmarks(&mut self, change: impl FnOnce(&mut Bookmarks) -> bool) {
-        let mut bookmarks = Bookmarks::load();
+        let Ok(mut bookmarks) = Bookmarks::try_load() else { return };
         if change(&mut bookmarks) && bookmarks.save().is_ok() {
             self.bookmarks_changed(&bookmarks.items);
         }

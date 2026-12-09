@@ -145,6 +145,19 @@ pub fn client_top(window_top: i32, maximized: bool, frame: i32) -> i32 {
     if maximized { window_top + frame } else { window_top }
 }
 
+/// `SC_KEYMENU`: the system command that Alt or F10 starts.
+const SC_KEYMENU: usize = 0xF100;
+
+/// Whether a `WM_SYSCOMMAND` (its `wParam`, of which Windows keeps the low
+/// four bits) is Alt or F10 pressed and released alone: `SC_KEYMENU` with no
+/// character in `lParam`. Alt+Space brings the space
+/// character there, and that one opens the system menu. Nea has no menu
+/// bar, so Windows' menu mode after a lone Alt has nothing to show: it eats
+/// the next key and holds the engine's callbacks until a key or click ends it.
+pub fn is_lone_menu_key(sys_command: usize, lparam: isize) -> bool {
+    sys_command & 0xFFF0 == SC_KEYMENU && lparam == 0
+}
+
 /// Windows' red under the close button, and its ink there.
 const CLOSE_HOVER: Rgb = Rgb(0xC4, 0x2B, 0x1C);
 const CLOSE_PRESSED: Rgb = Rgb(0xC8, 0x40, 0x31);

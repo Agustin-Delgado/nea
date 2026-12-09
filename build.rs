@@ -2,6 +2,11 @@
 // UTF-8) through the linker, and the icon through the Windows SDK's resource
 // compiler (nea.rc, plus a version block written here from Cargo.toml).
 //
+// It also tells the linker to load the DLLs that nea.exe imports from
+// System32 only (`/DEPENDENTLOADFLAG:0x800`). Nea is also one portable file
+// that people run from the Downloads folder: without the flag, Windows looks
+// first in the folder of the exe, and a DLL planted there would load.
+//
 // It also sets the `nea_tests` cfg when the test suite is mounted at `tests/`.
 // The suite is a private repository (a git submodule). Without it, each
 // module drops its test hook and the build has 0 tests.
@@ -19,6 +24,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}", manifest.display());
+        // 0x800 = LOAD_LIBRARY_SEARCH_SYSTEM32. Only the binaries: the
+        // examples and the test harness are tools run from `target`.
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         // Only the binaries carry the icon; tests and examples don't need it.

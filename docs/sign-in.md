@@ -11,7 +11,7 @@ not sign in again after a restart or an update.
 | The Google session stays after a restart, an update, a tab discard, a suspend and an engine restart | Verified with a persistent test cookie on a local page and on `.google.com`. Google keeps its session in persistent cookies. The cookies are in the engine profile, `%LOCALAPPDATA%\Nea\engine`. This folder stays the same in each version. Nea clears no cookies when it closes. |
 | One Google session for all Google services | Each Google service reads the same `accounts.google.com` cookies. |
 | Sign-in pop-ups ("Sign in with Google", Microsoft, Apple, GitHub and others) | Verified with local pages and with the Google button of a public site. The pop-up opens as a tab next to the page. `window.open` returns the window, the pop-up has its `window.opener`, it sends the result with `postMessage` and it closes itself. Then the page that opened it comes back to the front. |
-| The Google button and One Tap (iframes of `accounts.google.com`) on other sites | Verified on a public site with the strict tracking prevention of Nea: the iframe loads, and it can read its cookies and its storage (`document.hasStorageAccess()` is `true`). The ad blocker stops only `accounts.google.com/gsi/log` (EasyPrivacy), which is telemetry. The cookie banner list does not hide One Tap. |
+| The Google button and One Tap (iframes of `accounts.google.com`) on other sites | Verified on a public site with the strict tracking prevention that Nea used until 0.1.24 (Nea now uses the balanced level, which blocks less): the iframe loads, and it can read its cookies and its storage (`document.hasStorageAccess()` is `true`). The ad blocker stops only `accounts.google.com/gsi/log` (EasyPrivacy), which is telemetry. The cookie banner list does not hide One Tap. |
 | The Google sign-in page | Verified: `accounts.google.com/ServiceLogin` shows the normal "Sign in" page. |
 
 ### How the pop-up works
@@ -41,9 +41,10 @@ the new page has the opener and the address loads in it, as in Chrome.
   FedCM off, the site gets `NotSupportedError` immediately and uses its
   pop-up or its iframes. Google's script did not use FedCM in Nea before this
   change (`is_fedcm_supported=false`), so Google sign-in does not change.
-- Nea keeps the strict tracking prevention for all sites. It has no
-  exception for Google, because the measurements show that it is not
-  necessary.
+- Nea uses one tracking prevention level for all sites (the balanced level
+  by default; see [privacy.md](privacy.md#trackers-and-third-party-cookies)).
+  It has no exception for Google, because the measurements show that it is
+  not necessary.
 
 ## What Nea cannot do
 
@@ -72,7 +73,14 @@ the new page has the opener and the address loads in it, as in Chrome.
 
 - **Passwords:** Nea saves them in the Windows Credential Manager. It can
   import them from Chrome, Edge, Brave, Vivaldi, Opera, Arc or a CSV file,
-  on the local computer (Settings → Passwords).
+  on the local computer (Settings → Privacy → Passwords → **Import…**). Nea
+  cannot import the passwords that Chrome keeps with app-bound encryption
+  ("v20"): it tells you, and you export a CSV from Chrome and import the CSV.
+  Nea fills a password only when you click an account in its list after the
+  list has been in sight for half a second, or press an arrow key and then
+  Enter on the keyboard while the list shows and Nea is the front window. The
+  passwords panel asks Windows to confirm your identity before it copies or
+  shows a password.
 - **Passkeys:** the engine sends them to the Windows Hello dialog.
 - **Bookmarks:** Nea keeps them in `%APPDATA%\Nea\bookmarks.json`.
 

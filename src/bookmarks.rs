@@ -31,6 +31,13 @@ impl Bookmarks {
         Self { items: storage::read_json(&path()) }
     }
 
+    /// Like `load`, but an error when the file exists and cannot be read.
+    /// For a caller that changes the list and saves it: an empty list plus
+    /// one change would replace every bookmark.
+    pub fn try_load() -> std::io::Result<Self> {
+        Ok(Self { items: storage::try_read_json(&path())? })
+    }
+
     pub fn save(&self) -> std::io::Result<()> {
         storage::write_json(&path(), &self.items)
     }

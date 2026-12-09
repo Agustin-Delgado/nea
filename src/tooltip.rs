@@ -42,6 +42,9 @@ pub(crate) struct Drawn {
     old: HGDIOBJ,
     pub size: SIZE,
     pub origin: POINT,
+    /// The picture's pixels (premultiplied BGRA, `size.cx` × `size.cy`, top
+    /// row first), for a popup that shapes its corners by hand.
+    pub bits: *mut u8,
 }
 
 struct State {
@@ -215,7 +218,21 @@ pub(crate) fn new_bitmap(hwnd: HWND, size: SIZE, origin: POINT) -> Option<Drawn>
             return None;
         };
         let old = SelectObject(dc, bitmap.into());
-        Some(Drawn { hwnd, dc, bitmap, old, size, origin })
+        Some(Drawn { hwnd, dc, bitmap, old, size, origin, bits: bits as *mut u8 })
+    }
+}
+
+/// Moves a popup to `to` (screen pixels) at `alpha`, its picture as it is: no
+/// pixel is drawn or copied again.
+pub(crate) fn move_to(d: &Drawn, to: POINT, alpha: u8) {
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: alpha,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    unsafe {
+        let _ = UpdateLayeredWindow(d.hwnd, None, Some(&to), None, None, None, COLORREF(0), Some(&blend), ULW_ALPHA);
     }
 }
 

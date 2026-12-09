@@ -89,6 +89,10 @@
 
   let lastKey = '';
   document.addEventListener('submit', (e) => capture(scopeOf(e.target)), true);
+  // The key goes to the app on keydown, the earliest moment, because the app
+  // fills only while Enter is still physically down. `isTrusted` guards this
+  // script only: a page script can post the same message itself, so the app
+  // does not take the message as proof of a key press.
   document.addEventListener('keydown', (e) => {
     lastKey = e.key;
     if (menu && e.isTrusted && e.target === anchor) {

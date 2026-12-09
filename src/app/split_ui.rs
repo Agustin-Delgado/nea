@@ -3,40 +3,36 @@
 //! other side, and focus moving between the two pages. The rules (pairs,
 //! widths, persistence) live in `split`; this is the window side of them.
 
-use std::cell::Cell;
+use std::time::Instant;
 
-use windows::{
-    Win32::{
-        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{
-            BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, FillRect, HDC, PAINTSTRUCT,
-            ScreenToClient,
-        },
-        System::LibraryLoader::GetModuleHandleW,
-        UI::{
-            Input::KeyboardAndMouse::{GetFocus, ReleaseCapture, SetCapture},
-            WindowsAndMessaging::*,
-        },
+use windows::Win32::{
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Gdi::{ClientToScreen, ScreenToClient},
+    UI::{
+        Input::KeyboardAndMouse::{GetCapture, GetFocus, ReleaseCapture, SetCapture},
+        WindowsAndMessaging::*,
     },
-    core::w,
 };
 
-use super::{App, Mode, Row, fuzzy_match, unix_now};
+use super::{App, Mode, Row, fuzzy_match, split_hint::SplitHint, unix_now, with_app};
 use crate::{
     design::Rgb,
     omnibox,
-    split::{self, Pair, SavedPair, Side, Splits},
+    split::{self, Dwell, Pair, SavedPair, Side, Splits},
     tab_groups::Drop,
     tabbar::Rect,
+    tabs::{Live, StripOrder},
 };
+
+/// The mouse capture left this window while the app was busy: once it is free,
+/// a drag that has no capture ends (`capture_check`).
+pub(super) const WM_APP_CAPTURE_CHECK: u32 = WM_APP + 0x55;
 
 /// Divider width, the narrowest a page gets and the focus line above the
 /// page that has the keyboard, in logical pixels.
 const DIVIDER: i32 = 6;
 const MIN_SIDE: i32 = 240;
 const FOCUS_LINE: i32 = 2;
-/// Opacity of the hint over the half a dragged tab would land on.
-const HINT_ALPHA: u8 = 70;
 /// Logical pixels past the column's edge (or below the strip) where a
 /// held tab leaves the list.
 const PULL_OUT: i32 = 12;
@@ -49,16 +45,124 @@ pub(crate) fn outside_window(x: i32, y: i32, width: i32, height: i32, margin: i3
     x < -margin || y < -margin || x >= width + margin || y >= height + margin
 }
 
-/// Whether `x` is in the outer quarter of `left..right` on either side:
-/// a tab dropped there makes a split; in the middle half it leaves.
-pub(crate) fn near_edge(left: i32, right: i32, x: i32) -> bool {
-    let quarter = (right - left) / 4;
-    x < left + quarter || x > right - quarter
+/// Whether a held tab at `(x, y)` is out of the tab list: out of the
+/// `window` (width, height), or past `margin` px beyond the column's edge
+/// (below the strip on top). `was_out` is where the last move left it, and
+/// it comes back only when the pointer is over the strip or the column
+/// again: on the line itself the tab does not flicker between the two.
+pub(crate) fn pulled_out(
+    was_out: bool,
+    (x, y): (i32, i32),
+    window: (i32, i32),
+    strip: Rect,
+    vertical: bool,
+    margin: i32,
+) -> bool {
+    if outside_window(x, y, window.0, window.1, 0) {
+        return true;
+    }
+    let (past, edge) = if vertical { (x, strip.right) } else { (y, strip.bottom) };
+    if was_out { past >= edge } else { past >= edge + margin }
 }
 
-thread_local! {
-    static HINT_COLOR: Cell<u32> = const { Cell::new(0) };
+/// What a held tab is doing, from where the pointer is. The drop does what
+/// the phase shows (`mouse_up`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Over the strip: the tab moves along it.
+    #[default]
+    Strip,
+    /// Out of the strip, and the tab cannot go anywhere (the only tab of a
+    /// window that cannot follow it, as a maximized one): a drop does nothing.
+    Held,
+    /// Out of the strip and torn off: the window's proxy follows the pointer
+    /// and a drop opens the window there.
+    Tear,
+    /// Over a half of the page that is ready to take it (the hint shows).
+    Split(Side),
 }
+
+/// The phase of a held tab. `out`: it is out of the strip (`pulled_out`).
+/// `tearable`: it may leave this window as a window of its own. `zone`: the
+/// side of the page that is ready (the hint shows it), if any. A zone wins
+/// over the tear, as the hint over the proxy: they are never on screen
+/// together.
+pub(crate) fn phase(out: bool, tearable: bool, zone: Option<Side>) -> Phase {
+    if !out {
+        return Phase::Strip;
+    }
+    match zone {
+        Some(side) => Phase::Split(side),
+        None if tearable => Phase::Tear,
+        None => Phase::Held,
+    }
+}
+
+/// Whether another window lies over this one where the pointer is: the
+/// top-level window under the pointer (`top`, a handle) is not `own`. With no
+/// window found (the pointer is on none) nothing covers it.
+pub(crate) fn covered_by(top: Option<isize>, own: isize) -> bool {
+    top.is_some_and(|top| top != own)
+}
+
+/// Whether a held tab is out of its strip: the pointer left it, or another
+/// window covers the window there (the strip under the pointer is not the one
+/// the person sees).
+pub(crate) fn out_of_strip(left_strip: bool, covered: bool) -> bool {
+    left_strip || covered
+}
+
+/// Whether the zones of the page (the split hint) count at the pointer: only
+/// where this window itself is under it, never where another one covers it.
+pub(crate) fn zones_count(out: bool, covered: bool) -> bool {
+    out && !covered
+}
+
+/// Whether the drag of a held tab has lost what keeps it alive: the mouse
+/// capture is not this window's, or the button is up (`left_down` is what the
+/// last pointer message says) and no release reached this window (a menu took
+/// it). Nothing is dropped then.
+pub(crate) fn drag_orphaned(capture_is_ours: bool, left_down: bool) -> bool {
+    !capture_is_ours || !left_down
+}
+
+/// What a tab dropped on a side of the page does. The hint shows only a
+/// drop that does something: it never promises more than the drop does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DropEffect {
+    /// The dragged tab and the page that was on screen make a pair, the
+    /// dragged one on that side.
+    Pair,
+    /// The dragged tab is in a pair already, on the other side: the two swap.
+    Swap,
+    /// The dragged tab is alone and was the page on screen: it takes that
+    /// side, and the field opens to choose the page for the other one.
+    Choose,
+    /// The drop leaves everything as it is: no hint.
+    Nothing,
+}
+
+/// What a drop of `dragged` on `side` of the page does. `origin` is the tab
+/// that was on screen when the drag began (the click on the dragged tab had
+/// not selected it yet).
+pub(crate) fn drop_effect(splits: &Splits, dragged: u64, origin: Option<u64>, side: Side) -> DropEffect {
+    let pair = splits.pair_of(dragged);
+    match origin.filter(|o| *o != dragged) {
+        // Already as the drop would make it: nothing to do.
+        Some(origin) => match pair {
+            Some(p) if p.partner(dragged) == Some(origin) && p.side_of(dragged) == Some(side) => DropEffect::Nothing,
+            _ => DropEffect::Pair,
+        },
+        None => match pair.and_then(|p| p.side_of(dragged)) {
+            Some(current) if current != side => DropEffect::Swap,
+            Some(_) => DropEffect::Nothing,
+            None => DropEffect::Choose,
+        },
+    }
+}
+
+/// The dwell timer: the pointer rested in a zone as long as `split::DWELL_MS`.
+const TIMER_DWELL: usize = 0x59;
 
 enum Holder {
     Page(u64),
@@ -75,27 +179,53 @@ pub(super) struct SplitUi {
     /// The active tab when a tab drag began: the page a tab dropped on the
     /// content area is paired with (the click already selected the dragged one).
     pub(super) drag_origin: Option<u64>,
-    /// The translucent window over the half a dragged tab would land on.
-    hint: Option<(HWND, Side)>,
+    /// The field is open to choose the page for the other half of a tab
+    /// dropped on a side (`DropEffect::Choose`): the tab and the side it
+    /// took. Escape leaves it unused, and the next field in split mode
+    /// replaces it (`split_command`).
+    chooser: Option<(u64, Side)>,
+    /// What shows over the half a dragged tab would land on.
+    hint: Option<SplitHint>,
+    /// While the hint is up: the page that stays (the one on screen when the
+    /// drag began) and the side the dragged tab would take. Its page is on
+    /// the other half, where the drop puts it (`shown_panes`).
+    preview: Option<(u64, Side)>,
+    /// Where the held tab is over the page, and for how long: the hint shows
+    /// it, and a drop does what the hint shows.
+    zone: Dwell,
+    /// The held tab is out of the tab list (`pulled_out`).
+    out: bool,
+    /// The strip when the tab was picked up: Escape puts it back.
+    order: Option<StripOrder>,
     /// The dragged tab is pulled out of the window (to detach or move it).
     detaching: bool,
     /// The card that follows the pointer meanwhile.
-    ghost: super::tab_ghost::Ghost,
+    pub(super) ghost: super::tab_ghost::Ghost,
     /// Where the press on the dragged tab was, and how far from the tab's
     /// leading edge: the tab keeps that grip while it follows the pointer.
     pub(super) press: Option<(i32, i32, f32)>,
     /// The pointer went far enough from the press: the tab is held.
-    held: bool,
+    pub(super) held: bool,
+    /// What the held tab is doing now.
+    pub(super) phase: Phase,
+    /// The tab torn off the window: its proxy, its page and its window.
+    pub(super) tear: super::tear_ui::TearUi,
 }
 
 impl SplitUi {
     pub(super) fn new(splits: Splits) -> Self {
         Self { splits, ..Default::default() }
     }
+
+    /// The held tab is torn off the window (its proxy follows the pointer, or
+    /// it is a guest in another window).
+    pub(super) fn in_tear(&self) -> bool {
+        self.phase == Phase::Tear
+    }
 }
 
 impl App {
-    fn px(&self, v: i32) -> i32 {
+    pub(super) fn px(&self, v: i32) -> i32 {
         (v as f32 * self.scale).round() as i32
     }
 
@@ -116,6 +246,13 @@ impl App {
 
     /// Where each page on screen goes: the active tab alone, or both of its pair.
     pub(super) fn shown_panes(&self) -> Vec<(u64, RECT)> {
+        // The hint of a drop is up: the page that stays is on its half, as the
+        // drop will put it, and the dragged page is in the hint's panel.
+        if let Some((origin, side)) = self.split.preview
+            && let Some(pane) = self.preview_pane(origin, side)
+        {
+            return vec![(origin, pane)];
+        }
         match self.shown_pair() {
             Some(pair) => {
                 let panes = self.panes_of(&pair);
@@ -123,6 +260,19 @@ impl App {
             }
             None => self.tabs.active.map(|id| (id, self.layout.content.win())).into_iter().collect(),
         }
+    }
+
+    /// Where the page that stays goes while the hint shows: the half that the
+    /// dragged tab does not take, with the ratio the drop gives the pair
+    /// (`Splits::join`).
+    fn preview_pane(&self, origin: u64, side: Side) -> Option<RECT> {
+        let dragged = self.drag?;
+        let mut splits = self.split.splits.clone();
+        if !splits.join(dragged, side, origin) {
+            return None;
+        }
+        let pair = *splits.pair_of(origin)?;
+        Some(self.panes_of(&pair).of(side.opposite()).win())
     }
 
     /// The tabs whose pages are on screen: the active one and its partner.
@@ -247,8 +397,20 @@ impl App {
     /// Ctrl+Alt+N: the field opens to choose what goes beside the current page.
     pub(super) fn split_command(&mut self) {
         if self.settings.split_view && self.tabs.active.is_some() {
+            self.split.chooser = None;
             self.open_omnibar(Mode::Split);
         }
+    }
+
+    /// A lone page is dropped on `side`: it stays there, and the field opens
+    /// to choose the page for the other half. Escape in the field leaves the
+    /// tab unsplit, with nothing changed.
+    fn split_choose(&mut self, dragged: u64, side: Side) {
+        if !self.settings.split_view || self.tabs.active != Some(dragged) {
+            return;
+        }
+        self.open_omnibar(Mode::Split);
+        self.split.chooser = Some((dragged, side));
     }
 
     pub(super) fn unsplit(&mut self, id: u64) {
@@ -272,9 +434,16 @@ impl App {
     /// Pairs `other` with the active tab: it takes the side the active tab's
     /// partner had (the active tab stays where it is), or the right.
     pub(super) fn split_with(&mut self, other: u64) {
+        self.split_beside(other, None);
+    }
+
+    /// `split_with`, for a tab that was dropped on a side (`taken`): the
+    /// active tab keeps that side, and `other` takes the opposite one.
+    fn split_beside(&mut self, other: u64, taken: Option<Side>) {
         let Some(anchor) = self.tabs.active else { return };
-        let side =
-            self.split.splits.pair_of(anchor).and_then(|p| p.side_of(anchor)).map_or(Side::Right, Side::opposite);
+        let side = taken.map(Side::opposite).unwrap_or_else(|| {
+            self.split.splits.pair_of(anchor).and_then(|p| p.side_of(anchor)).map_or(Side::Right, Side::opposite)
+        });
         if !self.split.splits.join(other, side, anchor) {
             return;
         }
@@ -285,13 +454,13 @@ impl App {
         self.focus_page();
     }
 
-    fn split_open(&mut self, url: &str) {
+    fn split_open(&mut self, url: &str, taken: Option<Side>) {
         let at = self.tabs.after_active();
         // Beside a private page the new one is private too: what is typed
         // there must not reach the history.
         let private = self.tabs.active_tab().is_some_and(|t| t.private);
         let id = if private { self.tabs.insert_private(url, at) } else { self.tabs.insert(url, "", false, at) };
-        self.split_with(id);
+        self.split_beside(id, taken);
     }
 
     /// The field in split mode: open tabs first, then the history.
@@ -305,8 +474,8 @@ impl App {
             .take(6)
             .map(|t| (format!("Tab: {}    {}", t.label(), omnibox::display_host(&t.url)), Row::Switch(t.id)));
         let history = self.history.suggest(text, 6, unix_now()).into_iter().map(|e| {
-            let address = omnibox::strip_for_match(&e.url);
-            let title = if e.title.is_empty() { address } else { &e.title };
+            let address = omnibox::display_address(&e.url);
+            let title = if e.title.is_empty() { address.as_str() } else { &e.title };
             (format!("{title}    {address}"), Row::Go(e.url.clone()))
         });
         tabs.chain(history).collect()
@@ -317,19 +486,22 @@ impl App {
     pub(super) fn split_submit(&mut self, row: Option<usize>) {
         let chosen = row.and_then(|r| self.rows.get(r)).cloned();
         let text = self.omnibar.text();
+        // The side the dropped tab took, if the field was opened by a drop
+        // and the tab is still the one on screen.
+        let taken = self.split.chooser.take().filter(|(id, _)| self.tabs.active == Some(*id)).map(|(_, side)| side);
         self.close_omnibar();
         match chosen {
-            Some(Row::Switch(id)) => self.split_with(id),
-            Some(Row::Go(url)) => self.split_open(&url),
+            Some(Row::Switch(id)) => self.split_beside(id, taken),
+            Some(Row::Go(url)) => self.split_open(&url, taken),
             Some(Row::Info | Row::Panel(_) | Row::InstallExtension(_)) => {}
             None if text.trim().is_empty() => {
                 if let Some(url) = self.tabs.active_tab().map(|t| t.url.clone()) {
-                    self.split_open(&url);
+                    self.split_open(&url, taken);
                 }
             }
             None => {
                 if let Some(url) = omnibox::resolve(&text, &self.settings.search_url) {
-                    self.split_open(&url);
+                    self.split_open(&url, taken);
                 }
             }
         }
@@ -456,30 +628,42 @@ impl App {
                 return;
             }
             self.split.held = true;
+            crate::web::set_tab_held(true);
+            // Escape puts the strip back as it is now.
+            self.split.order = Some(self.tabs.strip_order());
             self.hide_card();
+            // The only tab of a window moves the window; any other is read
+            // now (its scroll and its picture) in case it is torn off.
+            let solo = self.solo_begin(dragged);
+            self.tear_prepare(dragged, solo);
+            self.dock_begin();
         }
-        let out = self.out_of_list(x, y);
+        if self.solo_active() {
+            // Over the strip of another window it docks there, else it
+            // follows the pointer.
+            self.solo_or_dock(dragged);
+            return;
+        }
+        // Another window over this one: its strip and its page are not this
+        // window's, so the tab is out of it wherever the pointer is.
+        let covered = self.covered_at(self.drag_screen_point(x, y));
+        let out = self.track_out(x, y, covered);
         let leaves = out && self.may_leave(dragged);
         if leaves != self.split.detaching {
             self.split.detaching = leaves;
-            if !leaves {
-                self.split.ghost.hide();
-            }
+            crate::diag::trace(|| {
+                format!("tab drag: {}", if leaves { "pulled out, floating" } else { "back in the list" })
+            });
         }
         self.hold_tab(dragged, x, y);
-        if leaves {
-            self.show_ghost(dragged, x, y);
-        }
+        // Over the page's zones it would make a split; elsewhere it opens a
+        // window of its own (the proxy says so by itself).
+        let side = self.track_zone(dragged, x, y, zones_count(out, covered), leaves);
+        let phase = phase(out, leaves && self.tabs.count() > 1, side);
+        self.show_phase(dragged, x, y, phase, leaves);
         if out {
-            // Over the page's sides it would make a split; elsewhere it
-            // opens on its own (the floating tab says so by itself).
-            match self.split_side(x, y, leaves) {
-                Some(side) => self.show_drop_hint(side),
-                None => self.hide_drop_hint(),
-            }
             return;
         }
-        self.hide_drop_hint();
         let Some(at) = self.layout.drop_at(x, y) else { return };
         if at == Drop::Tab(self.tabs.index_of(dragged).unwrap_or(usize::MAX)) {
             return;
@@ -517,26 +701,141 @@ impl App {
             let _ = ReleaseCapture();
         }
         let held = self.split.held;
+        let screen = self.drag_screen_point(x, y);
+        if self.solo_active() {
+            // The window followed its tab: it stays where it is, or its tab
+            // goes into the window of the profile under it.
+            self.finish_drag();
+            self.split.drag_origin = None;
+            self.solo_end(dragged, screen);
+            return;
+        }
+        // What the drop does is what the phase shows: the same state, taken
+        // up to the release point with the same rules.
+        let phase = if held {
+            let covered = self.covered_at(screen);
+            let out = self.track_out(x, y, covered);
+            let leaves = out && self.may_leave(dragged);
+            let side = self.track_zone(dragged, x, y, zones_count(out, covered), leaves);
+            phase(out, leaves && self.tabs.count() > 1, side)
+        } else {
+            Phase::Strip
+        };
+        self.finish_drag();
+        let origin = self.split.drag_origin.take();
+        // A guest lands only from the torn phase (`tear_release`).
+        if phase != Phase::Tear {
+            self.dock_cancel();
+        }
+        match phase {
+            // Nothing was torn: what was kept of the page goes.
+            Phase::Strip => self.tear_abort(),
+            Phase::Split(side) => {
+                self.tear_abort();
+                self.drop_on_page(dragged, origin, side);
+            }
+            Phase::Tear => self.tear_release(dragged, screen),
+            Phase::Held => self.tear_abort(),
+        }
+    }
+
+    /// The pointer is let go: the tab glides to its place, the floating tab
+    /// and the hint go. The proxy stays until the drop has used it.
+    fn finish_drag(&mut self) {
+        self.dock_stop();
         self.let_go_tab();
         self.split.detaching = false;
+        self.split.out = false;
+        self.split.phase = Phase::Strip;
         self.split.ghost.hide();
-        self.hide_drop_hint();
-        let origin = self.split.drag_origin.take();
-        if !held || !self.out_of_list(x, y) {
-            return;
+        self.end_zone();
+    }
+
+    /// What shows for the phase: the proxy of the window in `Tear`; else the
+    /// floating tab (when the tab leaves the window) and the hint. The proxy
+    /// and the floating tab or the hint are never on screen together: the one
+    /// that goes, goes at once.
+    fn show_phase(&mut self, dragged: u64, x: i32, y: i32, phase: Phase, leaves: bool) {
+        if phase != self.split.phase {
+            crate::diag::trace(|| format!("tab drag: phase {:?} (unix_ms {})", phase, super::tear_ui::unix_ms()));
+            self.split.phase = phase;
         }
-        let leaves = self.may_leave(dragged);
-        if let Some(side) = self.split_side(x, y, leaves) {
-            self.drop_on_page(dragged, origin, side);
-            return;
+        // A guest is a guest of the torn phase only.
+        if phase != Phase::Tear {
+            self.dock_leave("the tab is not torn any more");
         }
-        if leaves {
-            let mut pt = POINT { x, y };
-            unsafe {
-                let _ = ClientToScreen(self.hwnd, &mut pt);
+        match phase {
+            Phase::Tear => self.tear_or_dock(dragged, x, y),
+            Phase::Split(_) => {
+                self.tear_hide();
+                if leaves {
+                    self.show_ghost(dragged, x, y);
+                } else {
+                    self.split.ghost.hide();
+                }
             }
-            self.drop_tab_outside(dragged, pt);
+            // Nothing to carry anywhere: no floating tab that promises it.
+            Phase::Held => {
+                self.tear_hide();
+                self.split.ghost.hide();
+            }
+            Phase::Strip => {
+                self.tear_hide();
+                self.split.ghost.hide();
+            }
         }
+    }
+
+    /// Escape during a held tab: the drag ends with no drop. Returns whether
+    /// a drag was cancelled; with none, the key is not ours.
+    pub(super) fn cancel_tab_drag(&mut self) -> bool {
+        if self.drag.is_none() || !self.split.held {
+            return false;
+        }
+        self.abort_drag("Escape", true)
+    }
+
+    /// The one way a tab drag ends with no drop, for every exit that has no
+    /// release: Escape, the mouse capture lost, the window locked, closed,
+    /// deactivated or on other displays, the tab closed. The strip goes back
+    /// to its order before the press (a move along it is applied as it
+    /// happens), the tab that was live comes back, a guest in another window
+    /// goes, the proxy and the hint go, a window that followed its only tab
+    /// goes back where it was, the mouse is let go and the pages are told that
+    /// no tab is held. `relayout`: lay the window out again (a caller that does
+    /// it next skips it). Returns whether a held tab was dropped from the hand.
+    pub(super) fn abort_drag(&mut self, why: &str, relayout: bool) -> bool {
+        let held = self.drag.is_some() && self.split.held;
+        if self.drag.is_none() && !self.split.held && self.split.press.is_none() && !self.solo_active() {
+            return false;
+        }
+        crate::diag::trace(|| format!("tab drag: cancelled ({why}) (unix_ms {})", super::tear_ui::unix_ms()));
+        self.drag = None;
+        unsafe {
+            // Only a capture that is this window's: a menu's is not ours to take.
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        let order = self.split.order.take();
+        let origin = self.split.drag_origin.take();
+        // A guest goes, and a window that followed its tab goes back where it was.
+        self.dock_cancel();
+        self.solo_cancel();
+        self.tear_abort();
+        self.finish_drag();
+        if let Some(order) = order
+            && self.tabs.restore_order(&order)
+        {
+            self.session_dirty = true;
+        }
+        if let Some(origin) = origin.filter(|id| self.tabs.index_of(*id).is_some()) {
+            self.select(origin);
+        }
+        if held && relayout {
+            self.relayout();
+        }
+        held
     }
 
     /// Someone else took the mouse mid-drag: nothing is dropped.
@@ -545,27 +844,61 @@ impl App {
         self.bookmark_capture_lost();
         self.nav_capture_lost();
         self.split.resizing = false;
-        self.split.detaching = false;
-        self.split.ghost.hide();
-        self.let_go_tab();
-        self.drag = None;
-        self.split.drag_origin = None;
-        self.hide_drop_hint();
+        self.abort_drag("the mouse was taken", true);
+    }
+
+    /// `WM_CAPTURECHANGED` came while the app was busy (a menu's loop lets go
+    /// of the mouse inside a call of the app): once the app is free, a drag
+    /// that is left with no capture ends. A capture that is this window's again
+    /// (a press made it meanwhile) is no loss.
+    pub(super) fn capture_check(&mut self) {
+        if unsafe { GetCapture() } != self.hwnd {
+            self.capture_lost();
+        }
+    }
+
+    /// Whether the held tab's drag lost the mouse (`drag_orphaned`), as far as
+    /// the window can tell: `left_down` is the button as the last pointer
+    /// message says, or true when there is no message to ask.
+    pub(super) fn drag_orphaned(&self, left_down: bool) -> bool {
+        self.drag.is_some() && drag_orphaned(unsafe { GetCapture() } == self.hwnd, left_down)
+    }
+
+    /// Whether another window lies over this one at the screen point `at`
+    /// (`covered_by`). Only asked inside this window: outside it, the tab is
+    /// out of it anyway. The helpers of this window (the proxy, the hint, the
+    /// floating tab, a card) are click-through or owned by it, and never count.
+    pub(super) fn covered_at(&self, at: POINT) -> bool {
+        let mut rect = RECT::default();
+        unsafe {
+            if GetWindowRect(self.hwnd, &mut rect).is_err() {
+                return false;
+            }
+        }
+        if at.x < rect.left || at.x >= rect.right || at.y < rect.top || at.y >= rect.bottom {
+            return false;
+        }
+        let top = crate::profile_launch::top_window_at(at, self.hwnd, None).map(|hwnd| hwnd.0 as isize);
+        covered_by(top, self.hwnd.0 as isize)
     }
 
     /// The dragged tab goes on `side`, beside the page that was on screen
     /// when the drag began. Dragging the page already on screen to the other
-    /// half of its own pair swaps the two.
+    /// half of its own pair swaps the two; a lone page opens the field for
+    /// the page that goes on the other half (`drop_effect`).
     fn drop_on_page(&mut self, dragged: u64, origin: Option<u64>, side: Side) {
-        match origin.filter(|o| *o != dragged) {
-            Some(origin) => {
+        match drop_effect(&self.split.splits, dragged, origin, side) {
+            DropEffect::Pair => {
+                let Some(origin) = origin.filter(|o| *o != dragged) else { return };
                 self.split.splits.join(dragged, side, origin);
                 self.arrange_tabs(Some(origin));
             }
-            None => match self.split.splits.pair_of(dragged).and_then(|p| p.side_of(dragged)) {
-                Some(current) if current != side => self.split.splits.swap_sides(dragged),
-                _ => return,
-            },
+            DropEffect::Swap => self.split.splits.swap_sides(dragged),
+            DropEffect::Choose => {
+                self.split_choose(dragged, side);
+                return;
+            }
+            DropEffect::Nothing => return,
         }
         self.session_dirty = true;
         self.relayout();
@@ -599,46 +932,114 @@ impl App {
     /// The tab is let go: it glides to its place.
     fn let_go_tab(&mut self) {
         self.split.press = None;
+        self.split.order = None;
+        crate::web::set_tab_held(false);
         if std::mem::take(&mut self.split.held) {
             self.motion.set_lift(None);
             self.invalidate_strip();
         }
     }
 
-    /// Whether the pointer at `(x, y)` is out of the tab list: past the
-    /// column's edge (or below the strip on top), or out of the window.
-    fn out_of_list(&self, x: i32, y: i32) -> bool {
-        let (w, h) = self.client_size();
-        if outside_window(x, y, w, h, 0) {
-            return true;
-        }
-        let strip = self.layout.strip;
+    /// Whether the pointer at `(x, y)` is out of the tab list, and keeps
+    /// that (`pulled_out`) for the next move.
+    fn track_out(&mut self, x: i32, y: i32, covered: bool) -> bool {
+        let window = self.client_size();
         let margin = self.px(PULL_OUT);
-        if self.layout.vertical { x >= strip.right + margin } else { y >= strip.bottom + margin }
+        let left = pulled_out(self.split.out, (x, y), window, self.layout.strip, self.layout.vertical, margin);
+        let out = out_of_strip(left, covered);
+        self.split.out = out;
+        out
     }
 
-    /// Whether the tab may leave its window: not the last tab of the main
-    /// window (it would be left empty).
+    /// Whether the tab may leave its window: a tab whose address may cross to
+    /// another Nea window and whose message fits (`window_launch::may_cross`).
+    /// The only tab of a window takes the window with it (`solo_begin`, or the
+    /// dock into another window, which closes this one). A tab that may not
+    /// stays: no proxy and no floating tab promise it a window.
     fn may_leave(&self, dragged: u64) -> bool {
-        self.tabs.get(dragged).is_some() && (self.tabs.count() > 1 || self.secondary)
+        self.tab_transfer(dragged).is_some_and(|tab| crate::window_launch::may_cross(&tab))
     }
 
-    /// The half a tab dropped at `(x, y)` would take beside the page. A tab
-    /// that may leave makes a split on the page's outer quarters only (the
-    /// middle opens it in a new window); one that may not, on either half.
-    fn split_side(&self, x: i32, y: i32, leaves: bool) -> Option<Side> {
-        let c = self.layout.content;
-        if !self.settings.split_view || !c.contains(x, y) || (leaves && !near_edge(c.left, c.right, x)) {
-            return None;
+    /// Where the held tab is over the page, for a drop and for the hint:
+    /// `split::zone_at` with the last decision's hysteresis, then the dwell.
+    /// Returns the side a drop would make a split on at this moment, that is
+    /// the side the hint shows or is about to.
+    fn track_zone(&mut self, dragged: u64, x: i32, y: i32, out: bool, leaves: bool) -> Option<Side> {
+        let now = Instant::now();
+        let zone = if out && self.settings.split_view {
+            let current = self.split.zone.side();
+            split::zone_at(self.layout.content, x, y, leaves, current, self.px(split::MIN_ZONE))
+                // A side where the drop does nothing has no zone, so no hint.
+                .filter(|side| {
+                    drop_effect(&self.split.splits, dragged, self.split.drag_origin, *side) != DropEffect::Nothing
+                })
+        } else {
+            None
+        };
+        self.split.zone.update(zone, now);
+        self.sync_hint(now);
+        self.split.zone.armed(now)
+    }
+
+    /// The hint shows the zone that is ready, and goes when there is none.
+    /// A zone that is not ready yet wakes `dwell_tick` when it will be.
+    fn sync_hint(&mut self, now: Instant) {
+        match self.split.zone.armed(now) {
+            Some(side) => self.show_drop_hint(side),
+            None => self.hide_drop_hint(),
         }
-        Some(split::side_at(c, x))
+        unsafe {
+            match self.split.zone.wait(now) {
+                Some(left) => {
+                    SetTimer(Some(self.hwnd), TIMER_DWELL, (left.as_millis() as u32).max(1), Some(on_dwell));
+                }
+                None => {
+                    let _ = KillTimer(Some(self.hwnd), TIMER_DWELL);
+                }
+            }
+        }
     }
 
-    fn show_ghost(&mut self, dragged: u64, x: i32, y: i32) {
-        let mut pt = POINT { x, y };
+    /// The pointer rested in the zone: its hint shows.
+    fn dwell_tick(&mut self) {
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_DWELL);
+        }
+        if self.drag.is_some() && self.split.held {
+            self.sync_hint(Instant::now());
+        }
+    }
+
+    /// The drag is over: no zone, no hint, no timer.
+    fn end_zone(&mut self) {
+        self.split.zone.clear();
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_DWELL);
+        }
+        // The caller lays the pages out again (a drop does, Escape does):
+        // the page that stays is not put back and forth in between.
+        self.split.preview = None;
+        self.hide_drop_hint();
+    }
+
+    /// Where the pointer is on the screen, for a drag: the cursor itself.
+    /// The client point of a mouse message is two `i16`, and past 32767 px
+    /// (a window far along a wide desktop) it wraps; `ClientToScreen` of it
+    /// is the fallback.
+    pub(super) fn drag_screen_point(&self, x: i32, y: i32) -> POINT {
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                return pt;
+            }
+            pt = POINT { x, y };
             let _ = ClientToScreen(self.hwnd, &mut pt);
         }
+        pt
+    }
+
+    pub(super) fn show_ghost(&mut self, dragged: u64, x: i32, y: i32) {
+        let pt = self.drag_screen_point(x, y);
         let Some(tab) = self.tabs.get(dragged) else { return };
         let look = super::tab_ghost::Look {
             title: tab.label().to_string(),
@@ -657,108 +1058,97 @@ impl App {
     }
 
     fn show_drop_hint(&mut self, side: Side) {
-        if self.split.hint.is_some_and(|(_, s)| s == side) {
+        if self.split.hint.is_none() {
+            self.split.hint = SplitHint::create(self.hwnd).ok();
+        }
+        let Some(hint) = &self.split.hint else { return };
+        let page = self.screen_rect(self.layout.content);
+        let (width, height) = self.client_size();
+        let radii = super::split_hint::scrim_radii(
+            self.layout.content,
+            width,
+            height,
+            self.scale,
+            self.layout.card,
+            self.is_maximized(),
+        );
+        hint.show(side, page, radii, &self.palette, self.scale, self.split.tear.page_picture());
+        self.preview_stay(side);
+    }
+
+    /// The hint goes: the page that stays is back to the place it had, and
+    /// the dragged page is the one on screen again.
+    fn hide_drop_hint(&mut self) {
+        if let Some(hint) = &self.split.hint {
+            hint.hide();
+        }
+        if self.split.preview.take().is_some() {
+            self.show_active();
+        }
+    }
+
+    /// The panel shows the dragged page, so the other half shows the page
+    /// that the drop leaves there: the one that was on screen when the drag
+    /// began. Only once the dragged page is in the panel (its view is hidden
+    /// meanwhile, and a hidden view gives an empty picture), and only for a
+    /// page that is live: a sleeping one is not woken for a preview.
+    fn preview_stay(&mut self, side: Side) {
+        // The release is being decided: what shows stays as it is.
+        let Some(dragged) = self.drag else { return };
+        let origin = self
+            .split
+            .drag_origin
+            .filter(|o| *o != dragged && self.split.tear.page_picture().is_some())
+            .filter(|o| self.tabs.get(*o).is_some_and(|t| matches!(t.live, Live::Ready(_))));
+        let want = origin.map(|o| (o, side));
+        if self.split.preview == want {
             return;
         }
-        let half = split::half(self.layout.content, side);
-        let mut origin = POINT { x: half.left, y: half.top };
-        unsafe {
-            let _ = ClientToScreen(self.hwnd, &mut origin);
-        }
-        let hwnd = match self.split.hint {
-            Some((hwnd, _)) => hwnd,
-            None => {
-                HINT_COLOR.with(|c| c.set(self.palette.accent.colorref().0));
-                match create_hint(self.hwnd) {
-                    Some(hwnd) => hwnd,
-                    None => return,
-                }
-            }
-        };
-        // A new hint fades in as a popover (100 ms); one moving to the
-        // other half just moves.
-        crate::fade::fade_in(hwnd, crate::anim::specs::POPOVER_IN, HINT_ALPHA, 0);
-        unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                origin.x,
-                origin.y,
-                half.width(),
-                half.bottom - half.top,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
-        self.split.hint = Some((hwnd, side));
+        let started = Instant::now();
+        self.split.preview = want;
+        self.show_active();
+        crate::diag::trace(|| {
+            format!("split hint: the page that stays moved in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0)
+        });
     }
 
-    fn hide_drop_hint(&mut self) {
-        if let Some((hwnd, _)) = self.split.hint.take() {
-            crate::fade::fade_out(hwnd, crate::anim::specs::POPOVER_OUT, 0, Some(destroy_hint));
+    /// The dragged page's picture arrived: a hint that is up has it in its
+    /// panel, then the half that stays shows its own page.
+    pub(super) fn hint_picture_arrived(&mut self) {
+        let Some(hint) = &self.split.hint else { return };
+        hint.set_picture(self.split.tear.page_picture());
+        if let Some(side) = self.split.zone.armed(Instant::now()) {
+            self.preview_stay(side);
         }
     }
 }
 
-fn destroy_hint(hwnd: HWND) {
+/// For the script control: where the held tab is, and what the hint shows.
+pub(super) fn hint_state(split: &SplitUi) -> serde_json::Value {
+    let name = |side: Option<Side>| side.map(|s| if s == Side::Left { "left" } else { "right" });
+    let (up, level, side, panel) = super::split_hint::state();
+    serde_json::json!({
+        "up": up,
+        "level": level,
+        "side": name(side),
+        "panel": panel,
+        "zone": name(split.zone.side()),
+        "held": split.held,
+        "out": split.out,
+        "floating": split.detaching,
+        "phase": format!("{:?}", split.phase),
+    })
+}
+
+unsafe extern "system" fn on_dwell(hwnd: HWND, _: u32, id: usize, _: u32) {
     unsafe {
-        let _ = DestroyWindow(hwnd);
+        let _ = KillTimer(Some(hwnd), id);
     }
-}
-
-/// A click-through, never-activated, translucent popup over the page (the
-/// pages are child windows: the main window can't draw over them).
-fn create_hint(owner: HWND) -> Option<HWND> {
-    unsafe {
-        let instance = GetModuleHandleW(None).ok()?.into();
-        let class = WNDCLASSW {
-            lpfnWndProc: Some(hint_proc),
-            hInstance: instance,
-            lpszClassName: w!("NeaSplitHint"),
-            ..Default::default()
-        };
-        RegisterClassW(&class);
-        let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            w!("NeaSplitHint"),
-            w!(""),
-            WS_POPUP,
-            0,
-            0,
-            0,
-            0,
-            Some(owner),
-            None,
-            Some(instance),
-            None,
-        )
-        .ok()?;
-        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), HINT_ALPHA, LWA_ALPHA);
-        Some(hwnd)
-    }
-}
-
-unsafe extern "system" fn hint_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => {
-            let mut rect = RECT::default();
-            unsafe {
-                let _ = GetClientRect(hwnd, &mut rect);
-                let brush = CreateSolidBrush(COLORREF(HINT_COLOR.with(|c| c.get())));
-                FillRect(HDC(wparam.0 as _), &rect, brush);
-                let _ = DeleteObject(brush.into());
-            }
-            LRESULT(1)
+    if with_app(|app| app.dwell_tick()).is_none() {
+        // The app was busy: ask again in a moment.
+        unsafe {
+            SetTimer(Some(hwnd), TIMER_DWELL, 16, Some(on_dwell));
         }
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            unsafe {
-                BeginPaint(hwnd, &mut ps);
-                let _ = EndPaint(hwnd, &ps);
-            }
-            LRESULT(0)
-        }
-        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
-        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
 

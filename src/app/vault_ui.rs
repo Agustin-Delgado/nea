@@ -1,8 +1,14 @@
 //! Saved passwords in the app: what the page script reports turns
 //! into an offer to save after a login that worked, a list of accounts
 //! under a login field that was clicked, and the passwords panel
-//! (Ctrl+Alt+L) in the single field. Nothing is ever filled without the
-//! person choosing it.
+//! (Ctrl+Alt+L) in the single field. A password goes to a page only when the
+//! person clicks a row of the list after it has been in sight for half a
+//! second (`click_counts`; the list is a window of the app that a page cannot
+//! reach), or presses an arrow key and then Enter on the keyboard while the
+//! list shows and Nea is in front (`arrow_counts`, `enter_counts`: a page can
+//! post the key messages, it cannot press the keys). A list opens only under a
+//! field that is in sight (`field_in_sight`). Copying a password from the
+//! panel asks for the Windows identity first (`COPY_GRACE`).
 //!
 //! The UI thread never waits on Credential Manager: a read can take a fifth
 //! of a second (the first one after a while, or after writes) and every
@@ -41,7 +47,13 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Threading::{GetCurrentProcess, OpenProcessToken},
         },
-        UI::WindowsAndMessaging::{KillTimer, MB_ICONWARNING, MB_OK, MessageBoxW, PostMessageW, SetTimer, WM_APP},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VIRTUAL_KEY, VK_DOWN, VK_RETURN, VK_UP},
+            WindowsAndMessaging::{
+                GA_ROOTOWNER, GetAncestor, GetForegroundWindow, KillTimer, MB_ICONWARNING, MB_OK, MessageBoxW,
+                PostMessageW, SetTimer, WM_APP,
+            },
+        },
     },
     core::{BOOL, HSTRING, PCSTR, PCWSTR, PWSTR, w},
 };
@@ -69,6 +81,7 @@ const DEFERRED_IMPORT: usize = 3;
 const DEFERRED_SAVE_FAILED: usize = 4;
 const DEFERRED_IMPORT_DONE: usize = 5;
 const DEFERRED_IMPORT_STEP: usize = 6;
+const DEFERRED_COPY: usize = 7;
 
 const TIMER_OFFER: usize = 31;
 const TIMER_CLIPBOARD: usize = 32;
@@ -78,6 +91,77 @@ const PENDING_FOR: Duration = Duration::from_secs(180);
 const OFFER_MS: u32 = 60_000;
 /// A copied password leaves the clipboard after this (if nothing replaced it).
 const CLIPBOARD_MS: u32 = 30_000;
+/// A successful Windows identity check also covers copying passwords for
+/// this long. It is kept in memory only, and it goes away when the passwords
+/// panel closes. Showing a password (Shift+Enter) never uses it: that asks
+/// every time.
+const COPY_GRACE: Duration = Duration::from_secs(60);
+
+/// Whether an identity check made at `confirmed` still covers a copy at `now`.
+fn grace_holds(confirmed: Option<Instant>, now: Instant) -> bool {
+    confirmed.is_some_and(|at| now.saturating_duration_since(at) < COPY_GRACE)
+}
+
+/// A click on a row of the list that comes sooner than this after the list
+/// was shown, or moved by a field message, is ignored: a list that a page
+/// puts under the pointer must not take a click that the person had started.
+const CLICK_GUARD: Duration = Duration::from_millis(500);
+
+/// Whether a click on a row counts, for a list that has been shown (or moved)
+/// for `shown_for`.
+fn click_counts(shown_for: Duration) -> bool {
+    shown_for >= CLICK_GUARD
+}
+
+/// Whether a key is physically down at this moment. A page can post the
+/// message of a key to the app with a script; it cannot press the key. Only
+/// the high bit counts: the low bit ("pressed since the last call") can be
+/// stale. Both Enter keys give VK_RETURN, so the numeric pad is covered.
+fn key_is_down(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+}
+
+/// Whether Nea's window is the one in front. `GetAsyncKeyState` is global: a
+/// key pressed in another program must not count. While a page has the
+/// focus, the foreground window is the top-level window of Nea (the engine's
+/// view is a child of it); a window that Nea owns counts too.
+fn nea_in_front(hwnd: HWND) -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        !front.is_invalid() && (front == hwnd || GetAncestor(front, GA_ROOTOWNER) == hwnd)
+    }
+}
+
+/// Whether an arrow message from the page moves the pick: that arrow key is
+/// down now and Nea is in front.
+fn arrow_counts(arrow_down: bool, in_front: bool) -> bool {
+    arrow_down && in_front
+}
+
+/// Whether an Enter message from the page chooses the picked row. The key
+/// must be down now with Nea in front, and it must have been up when the row
+/// was picked: a script that waits for any real Enter of the person (in any
+/// field of the page) and then posts "field", "down" and "Enter" within some
+/// milliseconds would otherwise ride that one key press.
+fn enter_counts(enter_down: bool, enter_up_at_pick: bool, in_front: bool) -> bool {
+    enter_down && enter_up_at_pick && in_front
+}
+
+/// Whether the box of a field, as the page reports it (physical pixels from
+/// the page's corner), is one the person can see: a real rectangle, not much
+/// larger than the page, and at least partly inside it. A list under any
+/// other box would open where nobody sees it.
+fn field_in_sight(rect: [i32; 4], width: i32, height: i32) -> bool {
+    let [left, top, right, bottom] = rect;
+    left < right
+        && top < bottom
+        && right.saturating_sub(left) <= width.saturating_mul(2)
+        && bottom.saturating_sub(top) <= height.saturating_mul(2)
+        && left < width
+        && right > 0
+        && top < height
+        && bottom > 0
+}
 
 thread_local! {
     static CLIPBOARD_SEQUENCE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -142,6 +226,11 @@ struct Autofill {
     corner: POINT,
     /// The passwords, once the worker has read them (wiped when dropped).
     secrets: Option<Vec<Option<Secret>>>,
+    /// Enter was up when the row was last picked (see `enter_counts`).
+    enter_up_at_pick: bool,
+    /// When a field message showed the list here (see `click_counts`). An
+    /// arrow key or the wheel redraws it without resetting this.
+    shown_at: Instant,
 }
 
 /// A field clicked before the account names were in memory.
@@ -167,7 +256,8 @@ pub(super) struct Vault {
     bar: Option<VaultBar>,
     autofill: Option<Autofill>,
     /// A chosen account whose password the worker had not read yet: filled
-    /// the moment it arrives.
+    /// the moment it arrives. Only a click or a real Enter (`autofill_choose`)
+    /// can set it.
     choice: Option<(Autofill, usize)>,
     asked: Option<Asked>,
     dropdown: Option<Dropdown>,
@@ -176,6 +266,8 @@ pub(super) struct Vault {
     /// Where the import menu opens: under the field it was chosen in.
     import_at: Option<POINT>,
     reveal: Option<Account>,
+    /// The account whose copy waits for the Windows identity prompt.
+    copy: Option<Account>,
 }
 
 /// The passwords panel while it is open: account names only, plus the one
@@ -188,6 +280,9 @@ pub(super) struct PasswordPanel {
     confirm_delete: Option<Account>,
     shown: Option<(Account, Secret)>,
     notice: Option<String>,
+    /// When Windows last confirmed the person (see `COPY_GRACE`). Gone with
+    /// the panel.
+    confirmed_at: Option<Instant>,
 }
 
 fn post_deferred(hwnd: HWND, what: usize) {
@@ -329,16 +424,17 @@ type UnpackFn = unsafe extern "system" fn(
 /// Asks Windows to confirm that the person at the keyboard is the signed-in
 /// user, with the system's own credential prompt, and checks the answer
 /// against this process's user. credui.dll is loaded only for this.
-fn confirm_windows_user(owner: HWND) -> bool {
+/// `message` tells the person what the check is for.
+fn confirm_windows_user(owner: HWND, message: &str) -> bool {
     unsafe {
         let Ok(module) = LoadLibraryExW(w!("credui.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return false };
-        let result = confirm_with(owner, module);
+        let result = confirm_with(owner, module, message);
         let _ = FreeLibrary(module);
         result
     }
 }
 
-unsafe fn confirm_with(owner: HWND, module: HMODULE) -> bool {
+unsafe fn confirm_with(owner: HWND, module: HMODULE, message: &str) -> bool {
     unsafe {
         let (Some(prompt), Some(unpack)) = (
             GetProcAddress(module, PCSTR(c"CredUIPromptForWindowsCredentialsW".as_ptr() as *const u8)),
@@ -349,7 +445,7 @@ unsafe fn confirm_with(owner: HWND, module: HMODULE) -> bool {
         let prompt: PromptFn = std::mem::transmute(prompt);
         let unpack: UnpackFn = std::mem::transmute(unpack);
         let caption = HSTRING::from("Nea");
-        let message = HSTRING::from("Confirm your identity to show the saved password.");
+        let message = HSTRING::from(message);
         let info = CREDUI_INFOW {
             cbSize: std::mem::size_of::<CREDUI_INFOW>() as u32,
             hwndParent: owner,
@@ -474,8 +570,13 @@ pub(super) fn on_deferred(hwnd: HWND, what: usize) {
         }
         DEFERRED_REVEAL => {
             let Some(account) = with_app(|app| app.vault.reveal.take()).flatten() else { return };
-            let confirmed = confirm_windows_user(hwnd);
+            let confirmed = confirm_windows_user(hwnd, "Confirm your identity to show the saved password.");
             with_app(|app| app.vault_reveal(account, confirmed));
+        }
+        DEFERRED_COPY => {
+            let Some(account) = with_app(|app| app.vault.copy.take()).flatten() else { return };
+            let confirmed = confirm_windows_user(hwnd, "Confirm your identity to copy the saved password.");
+            with_app(|app| app.vault_copy(account, confirmed));
         }
         DEFERRED_IMPORT => {
             let at = with_app(|app| app.vault.import_at.take()).flatten();
@@ -649,6 +750,12 @@ impl App {
                 if self.tabs.active != Some(tab) || self.mode.is_some() {
                     return;
                 }
+                let content = self.layout.content;
+                if !field_in_sight(rect, content.right - content.left, content.bottom - content.top) {
+                    crate::diag::trace(|| "vault: field out of sight".to_string());
+                    self.autofill_close();
+                    return;
+                }
                 let corner = self.page_corner();
                 let field = Rect::new(corner.x + rect[0], corner.y + rect[1], corner.x + rect[2], corner.y + rect[3]);
                 self.vault.seq += 1;
@@ -711,6 +818,8 @@ impl App {
             field: asked.field,
             corner: asked.corner,
             secrets: None,
+            enter_up_at_pick: false,
+            shown_at: Instant::now(),
         });
         if self.vault.dropdown.is_none() {
             self.vault.dropdown = Dropdown::create(self.hwnd, on_dropdown).ok();
@@ -761,7 +870,14 @@ impl App {
 
     fn autofill_input(&mut self, input: Input) {
         match input {
-            Input::Click(row) => self.autofill_choose(row),
+            Input::Click(row) => {
+                let shown_for = self.vault.autofill.as_ref().map(|a| a.shown_at.elapsed());
+                if shown_for.is_some_and(click_counts) {
+                    self.autofill_choose(row);
+                } else if shown_for.is_some() {
+                    crate::diag::trace(|| "vault: click too soon".to_string());
+                }
+            }
             Input::Wheel(lines) => {
                 if let Some(autofill) = &mut self.vault.autofill {
                     autofill.menu.scroll(lines);
@@ -772,15 +888,33 @@ impl App {
     }
 
     fn autofill_key(&mut self, tab: u64, key: MenuKey) {
+        let front = nea_in_front(self.hwnd);
         let Some(autofill) = self.vault.autofill.as_mut().filter(|a| a.tab == tab) else { return };
         match key {
+            // The page posts these messages, so they prove nothing by
+            // themselves: the arrow key has to be down now, with Nea in
+            // front. A forged arrow changes nothing, so a fill by keyboard
+            // needs two real key presses: an arrow, then Enter.
             MenuKey::Down | MenuKey::Up => {
-                autofill.menu.step(key == MenuKey::Down);
-                self.autofill_draw();
+                let arrow = if key == MenuKey::Down { VK_DOWN } else { VK_UP };
+                if arrow_counts(key_is_down(arrow), front) {
+                    autofill.menu.step(key == MenuKey::Down);
+                    autofill.enter_up_at_pick = !key_is_down(VK_RETURN);
+                    self.autofill_draw();
+                } else {
+                    crate::diag::trace(|| "vault: arrow ignored".to_string());
+                }
             }
+            // The same for Enter (see `enter_counts`). A tap that is up
+            // before this runs does nothing; the person presses again. A key
+            // that was down when the row was picked starts the list over:
+            // pressing again would fail the same way.
             MenuKey::Enter => {
-                if let Some(row) = autofill.menu.picked() {
-                    self.autofill_choose(row);
+                let down = key_is_down(VK_RETURN);
+                match autofill.menu.picked() {
+                    Some(row) if enter_counts(down, autofill.enter_up_at_pick, front) => self.autofill_choose(row),
+                    Some(_) if down && front => self.autofill_close(),
+                    _ => crate::diag::trace(|| "vault: enter ignored".to_string()),
                 }
             }
             MenuKey::Escape => self.autofill_close(),
@@ -1001,11 +1135,17 @@ impl App {
                 self.vault.reveal = Some(account);
                 post_deferred(self.hwnd, DEFERRED_REVEAL);
             }
+            // A copy asks for the Windows identity, as a reveal does, unless
+            // a check of the last minute covers it (`COPY_GRACE`).
             Item::Account(account) => {
-                self.vault_job(move |store| {
-                    let secret = store.password(&account);
-                    Done::Copied { account, secret }
-                });
+                let covered =
+                    self.panels.passwords.as_ref().is_some_and(|p| grace_holds(p.confirmed_at, Instant::now()));
+                if covered {
+                    self.vault_copy_read(account);
+                } else {
+                    self.vault.copy = Some(account);
+                    post_deferred(self.hwnd, DEFERRED_COPY);
+                }
             }
             Item::ImportPasswords if vault_import::running() => {
                 vault_import::stop();
@@ -1077,19 +1217,47 @@ impl App {
         }
     }
 
+    /// Reads the password of an account to put it on the clipboard.
+    fn vault_copy_read(&mut self, account: Account) {
+        self.vault_job(move |store| {
+            let secret = store.password(&account);
+            Done::Copied { account, secret }
+        });
+    }
+
+    fn vault_copy(&mut self, account: Account, confirmed: bool) {
+        if self.mode != Some(Mode::Panel(PanelKind::Passwords)) {
+            return;
+        }
+        if confirmed {
+            self.vault_confirmed();
+            self.vault_copy_read(account);
+        } else {
+            self.panel_notice("Windows did not confirm your identity. The password was not copied".to_string());
+            self.refresh_password_panel(Some(0));
+        }
+        self.restore_focus();
+    }
+
+    /// Windows confirmed the person: copies are covered for `COPY_GRACE`.
+    fn vault_confirmed(&mut self) {
+        if let Some(panel) = &mut self.panels.passwords {
+            panel.confirmed_at = Some(Instant::now());
+        }
+    }
+
     fn vault_reveal(&mut self, account: Account, confirmed: bool) {
         if self.mode != Some(Mode::Panel(PanelKind::Passwords)) {
             return;
         }
         if confirmed {
+            self.vault_confirmed();
             self.vault_job(move |store| {
                 let secret = store.password(&account);
                 Done::Revealed { account, secret }
             });
         } else {
-            self.panel_notice(
-                "Windows did not confirm your identity. The password stays hidden (Enter copies it)".to_string(),
-            );
+            self.panel_notice("Windows did not confirm your identity. The password stays hidden".to_string());
             self.refresh_password_panel(Some(0));
         }
         self.restore_focus();

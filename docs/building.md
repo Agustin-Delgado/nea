@@ -21,11 +21,14 @@ Download the files from the
   Apps. Use that entry to uninstall Nea. It also adds Nea to the list of
   browsers in Settings → Apps → Default apps.
 - **Portable:** `Nea-<version>-portable.zip`. Extract it to any folder and
-  open `nea.exe`. It does not change the registry, until you select **Make
-  Nea the default…** in Settings → General.
+  open `nea.exe`. It writes to the registry (current user only) in two
+  cases: when you select **Make Nea the default…** in Settings → General, and
+  when a site shows its first notification (the name and icon of Nea's
+  notifications, in `HKCU\Software\Classes\AppUserModelId\Nea.Browser`).
 
-`nea.exe` also accepts `--install` and `--uninstall`. Add `--quiet` to skip
-all questions. Winget uses this mode.
+`nea.exe` also accepts `--install` and `--uninstall`. They must be the first
+argument, and `--quiet` is the only word that may follow. Add `--quiet` to
+skip all questions. Winget uses this mode.
 
 The releases are not signed with a code signing certificate. When you open
 `nea.exe` or the installer for the first time, SmartScreen can show "Windows
@@ -41,6 +44,14 @@ You need these items:
 - The Visual Studio build tools (MSVC) with the Windows SDK. The SDK supplies
   `rc.exe` for the icon and the manifest.
 
+`build.rs` also gives the linker `/DEPENDENTLOADFLAG:0x800` for the binary
+(MSVC targets). Windows then loads the DLLs that `nea.exe` imports from
+System32 only, and not from the folder of the exe: people run the portable
+`nea.exe` from the Downloads folder, where another program could put a DLL.
+`dumpbin /loadconfig nea.exe` shows "Dependent Load Flag 0800", and
+`dumpbin /dependents nea.exe` lists Windows DLLs only. The examples do not
+get the flag.
+
 ```powershell
 cargo build            # development build: "Nea (development)"
 cargo build --release  # the published version
@@ -49,8 +60,11 @@ cargo build --release  # the published version
 ## Tests
 
 The tests are in a private repository, `Agustin-Delgado/nea-tests`. This
-repository mounts it as the git submodule `tests/`. Pull requests are tested
-by CI. If you have access to the tests, clone with `--recurse-submodules`:
+repository mounts it as the git submodule `tests/`. CI runs the tests for a
+pull request from a branch of this repository. A pull request from a fork has
+no access to them: CI checks only the format, the lints and the build, and
+the maintainer runs the tests before the merge. If you have access to the
+tests, clone with `--recurse-submodules`:
 
 ```powershell
 git clone --recurse-submodules https://github.com/Agustin-Delgado/nea.git
@@ -123,6 +137,8 @@ The script makes these files:
 - `nea.exe`
 - `Nea-<version>-setup.exe`
 - `Nea-<version>-portable.zip`
+- `nea-<version>.pdb` (the symbols of `nea.exe`, see
+  [Read a crash.log](#read-a-crashlog))
 - `latest.json` (only with `-UpdateKey`)
 - `SHA256SUMS.txt`
 
@@ -137,7 +153,8 @@ The program works, but SmartScreen shows a warning when you open it.
 ## Script control
 
 Script control is for tests and measurements. It is off by default. To turn
-it on, use Settings → Testing or start Nea with `NEA_BENCH=1`. It listens
+it on, use Settings → About → **Script control (local pipe)** or start Nea
+with `NEA_BENCH=1`. It listens
 only on a local *named pipe*. Only the current user can connect to it. The
 tabs that it opens are test tabs. Nea does not add them to the history, the
 session or Ctrl+Shift+T.
@@ -153,7 +170,7 @@ cargo run --release --example bench -- wait
 cargo run --release --example bench -- text
 cargo run --release --example bench -- run new_tab   # any command by its name
 cargo run --release --example bench -- type "example.com" --submit
-cargo run --release --example bench -- state         # tabs, field, pairs, private tabs, groups
+cargo run --release --example bench -- state         # tabs (and if each shows as secure), field, pairs, private tabs, groups
 cargo run --release --example bench -- shield        # blocks, rules, pop-ups and cookie list
 cargo run --release --example bench -- menu open --x 60 --y 120   # a right click on the window
 cargo run --release --example bench -- menu key --key down         # up, down, home, end, left, right, enter, escape, a letter
@@ -286,8 +303,10 @@ these steps:
 1. Nea closes the window as a normal close does. It writes the session and
    closes the pages.
 2. The closing process moves the package (`nea-<version>.pkg`) in place of
-   its executable. The running file steps aside as `nea.old`, which the
-   next start deletes.
+   its executable. The running file steps aside as `nea.old`. A file of a
+   version that still runs in another window steps aside as `nea.<n>.old`
+   (8 at most). The next start deletes `nea.old`, and a `nea.<n>.old` goes
+   at the first start after the window of that version closes.
 3. It starts the new version once, with the same command-line arguments.
    The new process gets the ID of the old process in `NEA_RESTART_WAIT`. It
    waits until the old process stops (20 seconds at most), because the old
@@ -303,12 +322,15 @@ started itself to copy a downloaded `.exe` into place. Only code signing
 
 If you do not click the chip, the next start installs the update in the same
 way. Nea keeps the previous executable as `nea.old` and deletes it at the
-next start.
+next start. A file of a version that still runs steps aside as
+`nea.<n>.old` (8 at most) and goes at the first start after that window
+closes.
 
 If the manifest does not respond, Nea tries again at the next check. Nea
 writes the result of the last check to `update.json` in the data folder
-(`last_result`). To turn off the check, use Settings → Updates. That page
-also shows the installed version.
+(`last_result`). To turn off the timed check, clear **Check for a new
+version every 4 hours** in Settings → About. That page also shows the
+installed version, and **Check now** still checks when you click it.
 
 A build that runs from a cargo target folder never downloads a package and
 never replaces its executable. Nea finds such a build from its path: a
@@ -367,11 +389,12 @@ To sign manually, use `cargo run --example sign -- <package> <private key> [--ve
    - It signs the code only if the secrets `CODE_SIGNING_PFX` (base64) and
      `CODE_SIGNING_PASSWORD` exist. Without them, SmartScreen shows a warning.
    - It creates the GitHub release with `nea.exe`, `latest.json`,
-     `Nea-<version>-setup.exe`, `Nea-<version>-portable.zip` and
-     `SHA256SUMS.txt`.
+     `Nea-<version>-setup.exe`, `Nea-<version>-portable.zip`,
+     `nea-<version>.pdb` and `SHA256SUMS.txt`.
 
    `latest.json` gives the absolute URL of `nea.exe` in the tagged release.
-   Installed copies find the new version in at most one day.
+   An installed copy with the timed check on finds the new version at its
+   next check, about 4 hours after the previous one.
 
 To test the workflow without a release, run it manually (*Actions* →
 *Release* → *Run workflow*) with `dry_run` on. The run builds and signs, and

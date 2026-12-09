@@ -68,7 +68,20 @@ impl<W> Tab<W> {
 pub struct Closed {
     pub url: String,
     pub title: String,
+    /// Its place in the strip of its space.
     pub index: usize,
+    pub pinned: bool,
+    /// The space it was closed in (it may be gone when the tab comes back).
+    pub space: u64,
+}
+
+/// The order of the strip and the group of each tab at one moment
+/// (`TabList::strip_order`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripOrder {
+    ids: Vec<u64>,
+    groups: Vec<(u64, Option<u64>)>,
+    defs: Vec<crate::tab_groups::Group>,
 }
 
 pub struct TabList<W> {
@@ -252,7 +265,9 @@ impl<W> TabList<W> {
             let at = self.parked.iter().position(|t| t.id == id)?;
             let tab = self.parked.remove(at);
             if remember {
-                self.remember_closed(&tab, 0);
+                // Its place in its own space: the tabs before it in that space.
+                let index = self.parked[..at].iter().filter(|t| t.space == tab.space).count();
+                self.remember_closed(&tab, index);
             }
             if tab.group.is_some() {
                 self.normalize_groups();
@@ -286,7 +301,13 @@ impl<W> TabList<W> {
     /// For Ctrl+Shift+T. A private or test tab leaves no trace, not even there.
     fn remember_closed(&mut self, tab: &Tab<W>, index: usize) {
         if !tab.url.is_empty() && !tab.private && !tab.test {
-            self.closed.push(Closed { url: tab.url.clone(), title: tab.title.clone(), index });
+            self.closed.push(Closed {
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                index,
+                pinned: tab.pinned,
+                space: tab.space,
+            });
             if self.closed.len() > 25 {
                 self.closed.remove(0);
             }
@@ -344,6 +365,54 @@ impl<W> TabList<W> {
         if grouped {
             self.normalize_groups();
         }
+    }
+
+    /// The strip as it is now, for `restore_order`: a held tab is moved along
+    /// the strip live, and Escape puts everything back.
+    pub fn strip_order(&self) -> StripOrder {
+        StripOrder {
+            ids: self.tabs.iter().map(|t| t.id).collect(),
+            groups: self.tabs.iter().map(|t| (t.id, t.group)).collect(),
+            defs: self.groups.clone(),
+        }
+    }
+
+    /// Puts the strip back as `saved` found it. Only the order and the
+    /// groups that a move along the strip changes come back: a tab that was
+    /// closed since stays closed, a tab that was opened since keeps its
+    /// place, and each tab that is still here goes to the place of the tab
+    /// that stood there. Returns whether anything changed.
+    pub fn restore_order(&mut self, saved: &StripOrder) -> bool {
+        let mut changed = false;
+        // A move can leave a group without tabs, and that deletes it.
+        for def in &saved.defs {
+            if !self.groups.iter().any(|g| g.id == def.id) {
+                self.groups.push(def.clone());
+                changed = true;
+            }
+        }
+        for &(id, group) in &saved.groups {
+            let known = group.is_none_or(|g| self.groups.iter().any(|d| d.id == g));
+            if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id)
+                && tab.group != group
+                && known
+                && !tab.pinned
+            {
+                tab.group = group;
+                changed = true;
+            }
+        }
+        let slots: Vec<usize> =
+            self.tabs.iter().enumerate().filter(|(_, t)| saved.ids.contains(&t.id)).map(|(i, _)| i).collect();
+        let wanted: Vec<u64> = saved.ids.iter().copied().filter(|id| self.tabs.iter().any(|t| t.id == *id)).collect();
+        for (&slot, &id) in slots.iter().zip(&wanted) {
+            let Some(at) = self.tabs.iter().position(|t| t.id == id) else { continue };
+            if at != slot {
+                self.tabs.swap(slot, at);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn move_to(&mut self, id: u64, to: usize) {

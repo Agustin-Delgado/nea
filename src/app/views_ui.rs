@@ -86,6 +86,9 @@ impl App {
         for id in wake {
             self.wake(id);
         }
+        if self.tabs.active_tab().is_some() {
+            self.engine.clear_private_hint();
+        }
         self.keyboard_off_hidden_views();
         self.update_title();
         self.autofill_follow();

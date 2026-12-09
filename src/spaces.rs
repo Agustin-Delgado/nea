@@ -63,6 +63,24 @@ pub struct SavedSpace {
     pub active: Option<usize>,
 }
 
+impl SavedSpace {
+    /// The name the space gets back: trimmed, and for a blank one the name
+    /// its place has by default (`index` is its position in the file).
+    pub fn restored_name(&self, index: usize) -> String {
+        let name = self.name.trim();
+        match (name.is_empty(), index) {
+            (false, _) => name.to_string(),
+            (true, 0) => FIRST_NAME.to_string(),
+            (true, n) => format!("Space {}", n + 1),
+        }
+    }
+
+    /// The colour the space gets back: the first one when the name is unknown.
+    pub fn restored_color(&self) -> GroupColor {
+        GroupColor::from_name(&self.color).unwrap_or(GroupColor::ALL[0])
+    }
+}
+
 impl<W> TabList<W> {
     pub fn space_by_id(&self, id: u64) -> Option<&Space> {
         self.spaces.iter().find(|s| s.id == id)
@@ -320,19 +338,11 @@ impl<W> TabList<W> {
         self.spaces = saved
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                let name = s.name.trim();
-                let name = match (name.is_empty(), i) {
-                    (false, _) => name.to_string(),
-                    (true, 0) => FIRST_NAME.to_string(),
-                    (true, n) => format!("Space {}", n + 1),
-                };
-                Space {
-                    id: self.take_id(),
-                    name,
-                    color: GroupColor::from_name(&s.color).unwrap_or(GroupColor::ALL[0]),
-                    last_active: s.active.and_then(|p| ids.get(p).copied()),
-                }
+            .map(|(i, s)| Space {
+                id: self.take_id(),
+                name: s.restored_name(i),
+                color: s.restored_color(),
+                last_active: s.active.and_then(|p| ids.get(p).copied()),
             })
             .collect();
         self.spaces.truncate(MAX_SPACES);

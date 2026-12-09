@@ -200,6 +200,23 @@ pub fn fade_out(hwnd: HWND, spec: Spec, sink: i32, then: Option<fn(HWND)>) {
     anim::drive(step);
 }
 
+/// Hides `hwnd` at once, with no fade (a fade running on it stops), and runs
+/// `then`. For a popup that must not be on screen beside another one.
+pub fn hide_now(hwnd: HWND, then: Option<fn(HWND)>) {
+    let was = FADING.with(|f| f.borrow_mut().remove(&(hwnd.0 as isize)));
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        if let Some(was) = &was {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, was.ex_before | WS_EX_LAYERED.0 as i32);
+            set_alpha(hwnd, was.max);
+            restore_place(hwnd, was.slide);
+        }
+    }
+    if let Some(then) = then {
+        then(hwnd);
+    }
+}
+
 /// Whether `hwnd` is on its way out (still drawn, no longer there).
 pub fn closing(hwnd: HWND) -> bool {
     FADING.with(|f| f.borrow().get(&(hwnd.0 as isize)).is_some_and(|w| w.closing))

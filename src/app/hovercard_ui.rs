@@ -115,6 +115,13 @@ impl App {
         });
     }
 
+    /// The small picture of tab `id`'s page that the hover card keeps, at
+    /// `width` px, when there is one: what a torn tab's proxy shows until its
+    /// own capture arrives.
+    pub(super) fn small_page(&self, id: u64, width: u32) -> Option<image::Pixels> {
+        THUMBS.with(|t| t.borrow().get(id).and_then(|jpeg| image::decode_fit(jpeg, width)))
+    }
+
     fn show_card(&mut self, id: u64) {
         let (Some(item), Some(tab)) = (self.layout.items.iter().find(|i| i.id == id), self.tabs.get(id)) else {
             self.hide_card();

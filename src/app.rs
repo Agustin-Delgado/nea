@@ -24,7 +24,7 @@ use windows::{
         },
         UI::{
             Controls::WM_MOUSELEAVE,
-            Input::KeyboardAndMouse::{SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_MENU},
+            Input::KeyboardAndMouse::{SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_MENU},
             WindowsAndMessaging::*,
         },
     },
@@ -35,6 +35,7 @@ mod apply_settings;
 mod bench_ui;
 mod bookmarks_ui;
 mod cover_ui;
+mod dock_ui;
 mod engine_ui;
 mod extensions_ui;
 mod frame_ui;
@@ -53,8 +54,11 @@ mod preload_ui;
 mod private_tabs;
 mod profiles_ui;
 mod spaces_ui;
+mod split_hint;
 mod split_ui;
 mod tab_ghost;
+mod tear_proxy;
+mod tear_ui;
 mod tooltip_ui;
 mod update_ui;
 mod vault_ui;
@@ -83,6 +87,8 @@ use crate::{
     web::{self, Event, WebTab},
 };
 
+/// How many hosts with a certificate error `App::cert_hosts` keeps.
+const MAX_CERT_HOSTS: usize = 4096;
 const TIMER_SLEEP: usize = 1;
 const SLEEP_EVERY_MS: u32 = 15_000;
 /// Closing a view waits on the engine (tens of milliseconds, hundreds when it
@@ -217,6 +223,9 @@ struct App {
     panels: panel_ui::Panels,
     curtain: Curtain,
     split: split_ui::SplitUi,
+    /// Tabs of other windows over this strip, and this window's own tab
+    /// over another strip (`dock_ui`).
+    dock: dock_ui::DockUi,
     groups: groups_ui::GroupsUi,
     bench: bench_ui::BenchState,
     vault: vault_ui::Vault,
@@ -240,6 +249,9 @@ struct App {
     corners: crate::corners::Corners,
     /// Where the pages were scrolled when they left the screen (`memory::ScrollMemo`).
     scrolls: crate::memory::ScrollMemo,
+    /// Hosts that had a certificate error in this run (`omnibox::site_host`).
+    /// Only in memory: the engine forgets the person's "go on" at exit too.
+    cert_hosts: std::collections::HashSet<String>,
     power: power_ui::PowerUi,
     fullscreen: fullscreen_ui::FullscreenUi,
     spaces: spaces_ui::SpacesUi,
@@ -256,6 +268,8 @@ struct App {
     /// Secondary window (detached tab or extra window of the same profile):
     /// does not restore or overwrite `session.json`.
     secondary: bool,
+    /// What this window opened by a tear owes the old one (`tear_ui`).
+    torn: tear_ui::Arrival,
     /// A secondary window's file of tabs (`window_launch::slot_path`).
     slot: Option<u64>,
     /// Closing a secondary window while another stays open closes its tabs
@@ -412,15 +426,77 @@ fn wide(text: &str) -> HSTRING {
     HSTRING::from(text)
 }
 
+use storage::read_or_hold;
+
+/// A main window that starts with no tab takes the newest saved secondary
+/// window as its own (`window_launch::adoption` says which, and when).
+///
+/// The order of the two writes matters: `session.json` is on disk before the
+/// slot file goes. A crash between them leaves the same tabs in two windows
+/// at the next start, never a lost tab. When `session.json` cannot be
+/// written the slot stays, and it comes back as a window of its own.
+fn adopt_saved_window(session: Session, data: &std::path::Path) -> Session {
+    if !session.tabs.is_empty() {
+        return session;
+    }
+    let path = data.join("session.json");
+    let profile = crate::profile_launch::current();
+    let open = crate::profile_launch::open_slots(profile);
+    let mut saved = Vec::new();
+    let mut sessions = std::collections::HashMap::new();
+    for slot in crate::window_launch::leftover_slots(&open) {
+        let file = crate::window_launch::slot_path(slot);
+        // A file that cannot be read now is left as it is, as the restore does.
+        let Ok(window) = storage::try_read_json::<Session>(&file) else { continue };
+        let saved_ms = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        saved.push(crate::window_launch::SavedWindow { slot, tabs: window.tabs.len(), saved_ms });
+        sessions.insert(slot, window);
+    }
+    let Some(slot) = crate::window_launch::adoption(session.tabs.len(), storage::is_held(&path), &saved, &open) else {
+        return session;
+    };
+    let Some(adopted) = sessions.remove(&slot) else { return session };
+    // The tabs are the saved window's; what the person made in this window
+    // and that holds no tab (an empty space) stays.
+    let adopted = crate::session::adopt(&session, adopted);
+    if let Err(error) = storage::write_json(&path, &adopted) {
+        crate::diag::trace(|| format!("startup: cannot adopt the saved window {slot}: {error}"));
+        return session;
+    }
+    let _ = std::fs::remove_file(crate::window_launch::slot_path(slot));
+    crate::diag::trace(|| {
+        format!("startup: the main window took the saved window {slot} ({} tabs)", adopted.tabs.len())
+    });
+    adopted
+}
+
 pub fn run() -> windows::core::Result<()> {
     gfx::warm_up();
     storage::watch_session_end();
     let data = storage::data_dir();
-    let mut settings: Settings = storage::read_json(&data.join("settings.json"));
+    // The pictures that torn tabs left behind when their window died first.
+    std::thread::Builder::new()
+        .name("look sweep".into())
+        .spawn({
+            let dir = data.join(crate::look::DIR);
+            move || {
+                crate::look::sweep_tears(&dir, crate::look::TEAR_STALE_AFTER);
+            }
+        })
+        .ok();
+    // A file that exists but cannot be read (after the retries of storage)
+    // starts the app with the default value and is held: this run does not
+    // write it, so the first save cannot replace the real file with an empty
+    // one. The next start reads it again.
+    let mut settings: Settings = read_or_hold(&data.join("settings.json"));
     settings.migrate();
-    let session: Session = storage::read_json(&data.join("session.json"));
+    let session: Session = read_or_hold(&data.join("session.json"));
     let loading = Instant::now();
-    let history = History::from_entries(storage::read_json::<Vec<Entry>>(&data.join("history.json")));
+    let history = History::from_entries(read_or_hold::<Vec<Entry>>(&data.join("history.json")));
     crate::diag::trace(|| {
         format!(
             "startup: history of {} entries read in {:.1} ms",
@@ -434,17 +510,26 @@ pub fn run() -> windows::core::Result<()> {
     crate::diag::trace(|| "startup: settings and session read".to_string());
     let launch = crate::window_launch::take_startup();
     let secondary = launch.new_window;
+    // A tab comes to this window by message, from the window that tore it off
+    // (which the window must be able to name).
+    let tab_comes = launch.tab_comes && launch.torn_from.is_some();
     // A secondary window keeps its tabs in a file of its own (its slot); one
     // brought back reads them there, and its place, like the main one.
     let restoring = secondary && launch.restore.is_some();
     let slot = secondary.then(|| launch.restore.unwrap_or_else(crate::window_launch::new_slot));
     let session: Session = match launch.restore {
-        Some(saved) if secondary => storage::read_json(&crate::window_launch::slot_path(saved)),
-        _ => session,
+        Some(saved) if secondary => read_or_hold(&crate::window_launch::slot_path(saved)),
+        _ if secondary => session,
+        _ => adopt_saved_window(session, &data),
     };
-    let hwnd = create_window(&session, secondary && !restoring, launch.at)?;
+    let hwnd = create_window(&session, secondary && !restoring, launch.at, launch.size)?;
     crate::diag::trace(|| "startup: window created".to_string());
     crate::app_icon::apply(hwnd);
+    if launch.torn_from.is_some() {
+        // The window of a tear is the proxy's place taken: Windows' own fade
+        // and zoom on show would leave a gap between the two.
+        design::dwm::set(hwnd, design::dwm::TRANSITIONS_OFF, 1);
+    }
     // Another Nea finds this profile's window by it.
     crate::profile_launch::tag_window(hwnd);
     if let Some(slot) = slot {
@@ -474,11 +559,23 @@ pub fn run() -> windows::core::Result<()> {
     apply_window_theme(hwnd, &palette);
 
     let mut recent: Vec<u64> = Vec::new();
+    // Where the page of a tab that came from another window was scrolled.
+    let mut scrolls = crate::memory::ScrollMemo::default();
     let (tabs, splits) = if secondary && !restoring {
         let mut tabs = TabList::default();
         if let Some(url) = launch.url.as_deref() {
-            let id =
-                if launch.private { tabs.insert_private(url, None) } else { tabs.insert(url, "", launch.pinned, None) };
+            let title = launch.title.as_deref().unwrap_or("");
+            let id = if launch.private {
+                tabs.insert_private(url, None)
+            } else {
+                tabs.insert(url, title, launch.pinned, None)
+            };
+            if let Some(tab) = tabs.get_mut(id) {
+                tab.muted = launch.muted;
+            }
+            if let Some((x, y)) = launch.scroll {
+                scrolls.left(id, url, x, y);
+            }
             tabs.select(id);
         }
         (tabs, Splits::default())
@@ -520,13 +617,15 @@ pub fn run() -> windows::core::Result<()> {
         hover: None,
         tracking_mouse: false,
         drag: None,
-        // A new secondary window writes its file of tabs at once.
-        session_dirty: secondary,
+        // A new secondary window writes its file of tabs at once; one that
+        // waits for its tab writes it when the tab is in (`arrival_take`).
+        session_dirty: secondary && !tab_comes,
         update: None,
         history_saved: Instant::now(),
         panels: Default::default(),
         curtain: Curtain::load(&data),
         split: split_ui::SplitUi::new(splits),
+        dock: Default::default(),
         groups: Default::default(),
         bench: Default::default(),
         vault: Default::default(),
@@ -542,7 +641,8 @@ pub fn run() -> windows::core::Result<()> {
         memory: Default::default(),
         cover: Default::default(),
         corners: Default::default(),
-        scrolls: Default::default(),
+        scrolls,
+        cert_hosts: Default::default(),
         power: Default::default(),
         fullscreen: Default::default(),
         spaces: Default::default(),
@@ -551,6 +651,7 @@ pub fn run() -> windows::core::Result<()> {
         lock: Default::default(),
         last_reload: None,
         secondary,
+        torn: tear_ui::Arrival::new(launch.torn_from, launch.look.clone(), tab_comes),
         slot,
         drop_slot: false,
         preload: preload_ui::Preload::new(recent),
@@ -562,10 +663,15 @@ pub fn run() -> windows::core::Result<()> {
         let profile = crate::profile_launch::current();
         for saved in crate::window_launch::leftover_slots(&crate::profile_launch::open_slots(profile)) {
             let path = crate::window_launch::slot_path(saved);
-            if storage::read_json::<Session>(&path).tabs.is_empty() {
-                let _ = std::fs::remove_file(&path);
-            } else {
-                let _ = crate::window_launch::restore_window(profile, saved);
+            match storage::try_read_json::<Session>(&path) {
+                Ok(session) if session.tabs.is_empty() => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                // A file that cannot be read now is not deleted. The window
+                // that restores it reads it again, and holds it if it fails.
+                _ => {
+                    let _ = crate::window_launch::restore_window(profile, saved);
+                }
             }
         }
     }
@@ -594,6 +700,16 @@ pub fn run() -> windows::core::Result<()> {
         with_app(|app| app.open_tab(&link, None));
     }
 
+    // A window that a tear opened has the picture of the page up before it
+    // shows.
+    if launch.look.is_some() {
+        with_app(|app| {
+            app.relayout();
+            app.show_launch_look();
+        });
+    } else {
+        with_app(|app| app.arrival_look_done());
+    }
     unsafe {
         // A scripted run must not take the foreground (and the keyboard)
         // from whatever the person is doing. Detached/secondary windows open
@@ -617,7 +733,9 @@ pub fn run() -> windows::core::Result<()> {
         app.relayout();
         // With no tabs the field opens at once: after the first paint,
         // with its windows (refer to `first_painted`).
-        app.field_after_paint = app.tabs.tabs.is_empty();
+        // A window that waits for a tab has none to show, and no field.
+        app.field_after_paint = app.tabs.tabs.is_empty() && !app.torn.expects_tab();
+        app.arrival_wait();
     });
 
     crate::diag::trace(|| "startup: first layout done".to_string());
@@ -670,6 +788,14 @@ fn message_loop() {
                 continue;
             }
             if crate::settings_window::pre_translate(&msg) {
+                continue;
+            }
+            // Escape while a tab is held cancels its drag. The keyboard is in
+            // the page, so the window never sees the key: this is the place.
+            if msg.message == WM_KEYDOWN
+                && msg.wParam.0 as u16 == VK_ESCAPE.0
+                && with_app(|app| app.cancel_tab_drag()) == Some(true)
+            {
                 continue;
             }
             if msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN {
@@ -790,7 +916,39 @@ pub(crate) fn fit_in_work_area(rect: RECT, work: RECT) -> RECT {
     RECT { left, top, right: left + w, bottom: top + h }
 }
 
-fn window_rect_secondary(saved: Option<[i32; 4]>, at: Option<(i32, i32)>) -> (i32, i32, i32, i32) {
+/// The rect of a window that a tear opened: `at` is its top left corner and
+/// `size` its size, in physical pixels, exactly the proxy's rect (the proxy
+/// was fitted to the work area already, so there is nothing to move). `work`
+/// is given only when no screen shows the rect any more (a monitor that went
+/// away since): then the rect is fitted into it.
+pub(crate) fn torn_rect(at: (i32, i32), size: (i32, i32), work: Option<RECT>) -> RECT {
+    let rect = RECT { left: at.0, top: at.1, right: at.0 + size.0, bottom: at.1 + size.1 };
+    work.map_or(rect, |work| fit_in_work_area(rect, work))
+}
+
+/// The work area to fit a rect into when no monitor shows it, else none.
+fn work_if_lost(rect: RECT) -> Option<RECT> {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
+    unsafe {
+        if !MonitorFromRect(&rect, MONITOR_DEFAULTTONULL).is_invalid() {
+            return None;
+        }
+        let monitor = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        (!monitor.is_invalid() && GetMonitorInfoW(monitor, &mut info).as_bool()).then_some(info.rcWork)
+    }
+}
+
+fn window_rect_secondary(
+    saved: Option<[i32; 4]>,
+    at: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> (i32, i32, i32, i32) {
+    if let (Some(at), Some(size)) = (at, size) {
+        let probe = torn_rect(at, size, None);
+        let rect = torn_rect(at, size, work_if_lost(probe));
+        return (rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+    }
     let (base_x, base_y, w, h) = window_rect(saved);
     let (left, top, anchor) = match at {
         Some((ax, ay)) => (ax - w / 4, ay - 24, POINT { x: ax, y: ay }),
@@ -810,7 +968,12 @@ fn window_rect_secondary(saved: Option<[i32; 4]>, at: Option<(i32, i32)>) -> (i3
     (left, top, w, h)
 }
 
-fn create_window(session: &Session, secondary: bool, at: Option<(i32, i32)>) -> windows::core::Result<HWND> {
+fn create_window(
+    session: &Session,
+    secondary: bool,
+    at: Option<(i32, i32)>,
+    size: Option<(i32, i32)>,
+) -> windows::core::Result<HWND> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
@@ -824,7 +987,7 @@ fn create_window(session: &Session, secondary: bool, at: Option<(i32, i32)>) -> 
         };
         RegisterClassW(&class);
         let (x, y, w, h) =
-            if secondary { window_rect_secondary(session.window, at) } else { window_rect(session.window) };
+            if secondary { window_rect_secondary(session.window, at, size) } else { window_rect(session.window) };
         CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             w!("NeaWindow"),
@@ -919,19 +1082,41 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         crate::profile_launch::come_forward(hwnd);
         return LRESULT(0);
     }
-    // Another Nea transferred a tab or handed over a link from an app.
-    if msg == windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA {
-        if let Some(tab) = crate::window_launch::received_tab(lparam) {
-            with_app(|app| app.receive_tab(tab));
-            crate::profile_launch::come_forward(hwnd);
-            return LRESULT(1);
+    // The window that a tear opened is up: the tab goes to it.
+    if msg == crate::window_launch::ready_message() {
+        if with_app(|app| app.tear_ready(wparam.0, lparam.0)).is_none() {
+            retry_later(hwnd, msg, wparam, lparam);
         }
-        let Some(link) = crate::default_browser::received_link(lparam) else {
-            return LRESULT(0);
+        return LRESULT(0);
+    }
+    // The window that opened this one for a tab says that there is none for it.
+    if msg == crate::window_launch::cancel_message() {
+        if with_app(|app| app.arrival_cancel(wparam.0 as isize)).is_none() {
+            retry_later(hwnd, msg, wparam, lparam);
+        }
+        return LRESULT(0);
+    }
+    // A tab of another window docks onto this strip, or this window's tab
+    // onto another's (`dock`).
+    if let Some(result) = dock_ui::window_message(hwnd, msg, wparam, lparam) {
+        return result;
+    }
+    // Another Nea transferred a tab or handed over a link from an app. The
+    // answer is 1 only when the tab or the link was taken: the sender drops
+    // its own tab on a 1, and a busy app (it took the message from inside one
+    // of its own calls) took nothing.
+    if msg == windows::Win32::UI::WindowsAndMessaging::WM_COPYDATA {
+        let taken = if let Some(tab) = crate::window_launch::received_tab(lparam) {
+            with_app(|app| app.receive_tab(wparam.0 as isize, tab)).unwrap_or(false)
+        } else if let Some(link) = crate::default_browser::received_link(lparam) {
+            with_app(|app| app.open_tab(&link, None)).is_some()
+        } else {
+            false
         };
-        with_app(|app| app.open_tab(&link, None));
-        crate::profile_launch::come_forward(hwnd);
-        return LRESULT(1);
+        if taken {
+            crate::profile_launch::come_forward(hwnd);
+        }
+        return LRESULT(taken as isize);
     }
     if let Some(result) = lock_ui::window_message(hwnd, msg, wparam, lparam) {
         return result;
@@ -989,11 +1174,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_MOVE => {
+            // A window that follows its only tab tells what follows it once,
+            // at the end (`solo_end`), not at every step.
             with_app(|app| {
-                app.session_dirty = true;
-                app.autofill_follow();
-                app.place_omnibar();
-                app.space_name_follow();
+                if !app.moving_by_tab() {
+                    app.window_moved();
+                }
             });
             LRESULT(0)
         }
@@ -1040,6 +1226,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(|app| app.thumbs_shrunk());
             LRESULT(0)
         }
+        tear_ui::WM_APP_TEAR_PICTURE => {
+            if with_app(|app| app.tear_picture_arrived()).is_none() {
+                retry_later(hwnd, tear_ui::WM_APP_TEAR_PICTURE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
         cover_ui::WM_APP_COVER => {
             with_app(|app| app.cover_pictures_ready());
             LRESULT(0)
@@ -1057,7 +1249,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_ERASEBKGND => LRESULT(1),
         WM_MOUSEMOVE => {
             let (x, y) = x_y(lparam);
-            with_app(|app| app.mouse_move(x, y));
+            // The button as this very message says (MK_LBUTTON, the logical one).
+            let left_down = wparam.0 & 0x0001 != 0;
+            with_app(|app| app.mouse_move(x, y, left_down));
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -1105,9 +1299,35 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {
-            // Our own ReleaseCapture lands here while the app is busy: ignored.
-            with_app(|app| app.capture_lost());
+            // `lParam` is the window that gets the mouse: this one is no loss.
+            if lparam.0 != hwnd.0 as isize && with_app(|app| app.capture_lost()).is_none() {
+                // The app is busy: our own ReleaseCapture lands here (the drag
+                // is over already), and so does a menu's, inside a call of the
+                // app (the drag is not). Once the app is free, a drag with no
+                // mouse ends (`capture_check`).
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), split_ui::WM_APP_CAPTURE_CHECK, WPARAM(0), LPARAM(0));
+                }
+            }
             LRESULT(0)
+        }
+        split_ui::WM_APP_CAPTURE_CHECK => {
+            if with_app(|app| app.capture_check()).is_none() {
+                retry_later(hwnd, msg, wparam, lparam);
+            }
+            LRESULT(0)
+        }
+        // A modal window or the system took the mouse: a drag is over.
+        WM_CANCELMODE => {
+            with_app(|app| app.abort_drag("cancel mode", true));
+            LRESULT(0)
+        }
+        // The displays changed (one went, a size or a scale changed): a window
+        // out of sight below the screen, or a proxy placed for the old ones,
+        // would be left where nobody looks.
+        WM_DISPLAYCHANGE => {
+            with_app(|app| app.abort_drag("the displays changed", true));
+            default()
         }
         WM_SETCURSOR => {
             let own = wparam.0 == hwnd.0 as usize && (lparam.0 & 0xFFFF) as u32 == HTCLIENT;
@@ -1135,7 +1355,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_MBUTTONUP => {
             let (x, y) = x_y(lparam);
             with_app(|app| {
-                if app.locked() || app.bookmark_middle_click(x, y) {
+                // A tab that is held is not closed by another button.
+                if app.locked() || app.drag.is_some() || app.bookmark_middle_click(x, y) {
                     return;
                 }
                 if let Some(Hit::Tab(id) | Hit::Close(id)) = app.layout.hit(x, y) {
@@ -1260,8 +1481,12 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     app.restore_focus();
                 });
             } else {
-                // Another program took the keyboard: the account list goes.
-                with_app(|app| app.autofill_close());
+                // Another program took the keyboard: the account list goes, and a
+                // tab that is held is let go (its keys, Escape, are not ours now).
+                with_app(|app| {
+                    app.autofill_close();
+                    app.abort_drag("the window lost the front", true);
+                });
             }
             with_app(|app| app.window_activated(active));
             default()
@@ -1304,7 +1529,17 @@ impl App {
     fn tab_infos(&self) -> Vec<TabInfo<'_>> {
         let active = self.tabs.active;
         let live = |t: &crate::tabs::Tab<WebTab>| Some(t.id) == active;
-        self.tabs.tabs.iter().map(|t| TabInfo { address: live(t).then_some(t.url.as_str()), ..tab_info(t) }).collect()
+        let mut infos: Vec<TabInfo<'_>> = self
+            .tabs
+            .tabs
+            .iter()
+            .map(|t| TabInfo { address: live(t).then_some(t.url.as_str()), ..tab_info(t) })
+            .collect();
+        // A tab of another window held over the strip has its place in it.
+        if let Some((at, guest)) = self.guest_info() {
+            infos.insert(at.min(infos.len()), guest);
+        }
+        infos
     }
 
     fn relayout(&mut self) {
@@ -1400,6 +1635,7 @@ impl App {
             return Some(error);
         }
         match self.tabs.active_tab() {
+            None if self.engine.private_hint().is_some() => self.engine.private_hint(),
             None => Some("Press Ctrl+L to enter an address or search"),
             Some(_) => None,
         }
@@ -1420,7 +1656,7 @@ impl App {
         let now = frame.unwrap_or(started);
         let fills = self.split_fills();
         self.motion.set_indicator(fills.iter().find(|(_, c)| *c == self.palette.accent).map(|(r, _)| *r));
-        let next = self.motion.advance(&self.layout, self.tabs.active, self.hover, loading, now);
+        let next = self.motion.advance(&self.layout, self.strip_active(), self.hover, loading, now);
         let next = crate::anim::sooner(next, self.spaces_advance(now));
         let tabs_dx = self.paint_slide();
         let palette = self.palette;
@@ -1433,7 +1669,7 @@ impl App {
         let paint = tabbar::Paint {
             layout: &self.layout,
             tabs: &infos,
-            active: self.tabs.active,
+            active: self.strip_active(),
             palette: &palette,
             hint: hint.as_deref(),
             scale: self.scale,
@@ -1447,6 +1683,7 @@ impl App {
             window_active: !self.frame.inactive,
             nav: self.nav.state,
             tabs_dx,
+            address_secure: self.tabs.active_tab().is_some_and(|t| omnibox::is_secure(&t.url, &self.cert_hosts)),
         };
         let bar = crate::bookmark_bar::BarPaint {
             layout: &self.layout,
@@ -1499,6 +1736,7 @@ impl App {
             self.paint_cover(hdc);
         }
         self.surface = surface;
+        self.dock_painted();
         // What is on screen now is known when this paint drew every change
         // (a frame of the motion) or the whole strip; after any other paint
         // the next frame draws the strip whole.
@@ -1524,7 +1762,7 @@ impl App {
 
     fn strip_sheet(&self) -> tabbar::Sheet {
         let loading: Vec<u64> = self.tabs.tabs.iter().filter(|t| t.loading).map(|t| t.id).collect();
-        self.motion.sheet(&self.layout, self.tabs.active, &loading, self.scale)
+        self.motion.sheet(&self.layout, self.strip_active(), &loading, self.scale)
     }
 
     /// The part of the window the next frame of the strip's motion draws:
@@ -1533,7 +1771,7 @@ impl App {
         let loading = self.tabs.tabs.iter().any(|t| t.loading);
         let fills = self.split_fills();
         self.motion.set_indicator(fills.iter().find(|(_, c)| *c == self.palette.accent).map(|(r, _)| *r));
-        let next = self.motion.advance(&self.layout, self.tabs.active, self.hover, loading, now);
+        let next = self.motion.advance(&self.layout, self.strip_active(), self.hover, loading, now);
         let next = crate::anim::sooner(next, self.spaces_advance(now));
         self.frame_now = Some(now);
         let old = self.painted_sheet.as_ref()?;
@@ -1715,8 +1953,13 @@ impl App {
         } else {
             web::create_controller(&env, self.hwnd, id)
         };
-        if created.is_err() {
+        if let Err(err) = created {
             tab.live = Live::Asleep;
+            // No later try can work: the runtime lacks what a private view
+            // needs. The tab would stay empty, and each show would ask again.
+            if private && err.code() == private_tabs::RUNTIME_TOO_OLD {
+                self.private_tab_unsupported(id);
+            }
         }
     }
 
@@ -1744,6 +1987,12 @@ impl App {
     /// The window drew itself once: what waited for it starts.
     fn first_painted(&mut self) {
         self.painted = true;
+        // The tab comes in a moment, and the engine takes the longest to start:
+        // it starts with the window, and a view is ready when the tab is.
+        if self.torn.expects_tab() {
+            self.warm_up();
+        }
+        self.arrival_painted();
         if std::mem::take(&mut self.field_after_paint) && self.mode.is_none() {
             self.open_omnibar(Mode::NewTab);
         } else {
@@ -1882,6 +2131,11 @@ impl App {
     }
 
     fn close_one(&mut self, id: u64) {
+        // The tab that is held closes (its page closed itself, the engine died,
+        // a key): the drag ends with it, and nothing follows a tab that is gone.
+        if self.drag == Some(id) {
+            self.abort_drag("its tab closed", false);
+        }
         self.fullscreen_tab_leaves(id);
         self.forget_thumb(id);
         self.scrolls.forget(id);
@@ -1925,6 +2179,7 @@ impl App {
         self.fullscreen_tab_leaves(id);
         if crate::journal::enabled()
             && let Some(tab) = self.tabs.get(id)
+            && !tab.private
             && matches!(tab.live, Live::Ready(_))
         {
             let idle = tab.last_active.elapsed().as_secs();
@@ -2021,9 +2276,12 @@ impl App {
     /// few lighter calls, the longest idle tabs first, and the next tick
     /// comes sooner while work is left.
     fn sleep_pass(&mut self, pressure: crate::memory::Pressure) {
-        // Under pressure there is no time for a park or for a pause of the person.
+        // Under pressure there is no time for a pause of the person. A park
+        // is only skipped at High: it costs 200 ms for each view and gives
+        // back more commit than it costs (`memory::parks_first`).
         let low = pressure != crate::memory::Pressure::None;
         let urgent = pressure == crate::memory::Pressure::High;
+        let may_park = crate::memory::parks_first(pressure);
         let now = Instant::now();
         let policy = crate::memory::Policy::new(self.settings.suspend_after_secs, self.settings.discard_after_mins);
         // Sleep at once (0 s): a tab left gives back all it holds, also its
@@ -2100,14 +2358,11 @@ impl App {
                 suspended: web.suspended,
             };
             let step = crate::memory::step(&facts, &policy, pressure);
-            // Recently-suspended tabs keep their compositor surface intact so
-            // returning to them is instant; older tabs (or beyond the surface
-            // budget) still park to release GPU surfaces.
-            let park = !low
-                && !shown
-                && (at_once
-                    || idle >= crate::memory::LONG_OUT_OF_SIGHT
-                    || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
+            // With no pressure, recently-suspended tabs keep their compositor
+            // surface intact so returning to them is instant; older tabs (or
+            // beyond the surface budget) still park to release GPU surfaces.
+            // At Low pressure every view parks (`memory::parks_before_suspend`).
+            let park = crate::memory::parks_before_suspend(pressure, shown, at_once, idle, suspended_count);
             match step {
                 crate::memory::Step::Discard => to_discard.push((tab.last_active, tab.id, Some(facts))),
                 crate::memory::Step::Keep => {}
@@ -2131,10 +2386,14 @@ impl App {
         for id in crate::memory::over_awake(&awake_views, crate::memory::AWAKE_TABS) {
             stages.retain(|(_, stage, ..)| *stage != id);
             let since = awake_views.iter().find(|(_, view)| *view == id).map_or(now, |(since, _)| *since);
-            let park = !low
-                && (at_once
-                    || now.duration_since(since) >= crate::memory::LONG_OUT_OF_SIGHT
-                    || suspended_count >= crate::memory::KEEP_SURFACE_TABS);
+            // These views are out of sight, never on screen.
+            let park = crate::memory::parks_before_suspend(
+                pressure,
+                false,
+                at_once,
+                now.duration_since(since),
+                suspended_count,
+            );
             suspended_count += 1;
             stages.push((since, id, crate::memory::Step::Suspend, park));
         }
@@ -2145,9 +2404,13 @@ impl App {
         // A call to the engine holds the window: never while the strip or
         // the field moves, and a discard (hundreds of ms when the engine is
         // busy) only once the person paused, unless memory is low.
+        // The same while the person moves or resizes the window: the timer
+        // runs inside that loop, and a call would stop the window for its
+        // length. Not under High pressure: there memory comes first.
         let work = !to_discard.is_empty() || !stages.is_empty();
         let busy = !to_discard.is_empty() && !urgent && !quiet_for(QUIET_BEFORE_DISCARD);
-        if work && (busy || self.something_moves(now)) {
+        let dragged = !urgent && self.drags_window_or_tab();
+        if work && (busy || dragged || self.something_moves(now)) {
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AGAIN_MS, None);
             }
@@ -2187,7 +2450,7 @@ impl App {
                     facts.playing_audio = true;
                     let step = crate::memory::step(&facts, &policy, pressure);
                     if step != crate::memory::Step::Keep {
-                        stages.insert(0, (now, id, step, !low));
+                        stages.insert(0, (now, id, step, may_park));
                     }
                 }
                 continue;
@@ -2333,7 +2596,9 @@ impl App {
             }
             Event::NavigationCompleted(id, ok, status) => {
                 self.page_arrived();
+                // A private tab leaves nothing in the usage log, not even a site.
                 if let Some(tab) = self.tabs.get(id)
+                    && !tab.private
                     && web::is_real_navigation_failure(ok, status, &tab.url)
                 {
                     crate::journal::event(
@@ -2352,6 +2617,7 @@ impl App {
                 if ok && self.visible_tabs().contains(&id) {
                     self.capture_thumb(id, true);
                 }
+                self.launch_look_navigated(id);
                 if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live)
                     && let Some((x, y)) = self.scrolls.arrived(id, &web.source(), ok)
                 {
@@ -2393,6 +2659,9 @@ impl App {
                 }
             }
             Event::Command(command) => self.run(command),
+            Event::CancelTabDrag => {
+                self.cancel_tab_drag();
+            }
             Event::FullScreen(id) => self.page_fullscreen(id),
             Event::ZoomChanged(id, factor) => self.zoom_changed(id, factor),
             Event::Download(download) => self.on_download(download),
@@ -2400,12 +2669,24 @@ impl App {
             Event::Scrolled(id, url, x, y) => {
                 if self.tabs.get(id).is_some() {
                     self.scrolls.left(id, &url, x, y);
+                    self.tear_scroll_arrived(id, x, y);
                 }
             }
             Event::Extension(event) => self.on_extension_event(event),
             Event::Notify(id, message) => self.on_notify(id, message),
             Event::ImportPasswords => self.import_from_page(),
+            Event::CertificateError(_, host) => self.certificate_error(host),
         }
+    }
+
+    /// A server's certificate was not trusted: its pages are not shown as
+    /// secure from now on, whatever the person does with the error page.
+    fn certificate_error(&mut self, host: String) {
+        // A page can ask for many names: the list stays small.
+        if host.is_empty() || self.cert_hosts.len() >= MAX_CERT_HOSTS || !self.cert_hosts.insert(host) {
+            return;
+        }
+        self.invalidate();
     }
 
     fn after_tab_change(&mut self, id: u64) {
@@ -2501,6 +2782,9 @@ impl App {
         }
         self.extensions_view_ready();
         self.show_active();
+        // A new view is on top of its siblings: the picture of a torn tab
+        // stays over it until the page paints.
+        self.launch_look_raise();
         // Moving the keyboard waits on the engine's process: only for the
         // page that takes it, not for each view made out of sight.
         if self.tabs.active == Some(id) {
@@ -2551,7 +2835,12 @@ impl App {
             }
             Command::ReopenTab => {
                 if let Some(closed) = self.tabs.pop_closed() {
-                    let id = self.tabs.insert(&closed.url, &closed.title, false, Some(closed.index));
+                    // Back in the space it was closed in, if that space still
+                    // exists; if not, in the active one. It keeps its pin.
+                    if self.tabs.space_by_id(closed.space).is_some() {
+                        self.switch_space(closed.space);
+                    }
+                    let id = self.tabs.insert(&closed.url, &closed.title, closed.pinned, Some(closed.index));
                     self.tabs.select(id);
                     self.relayout();
                     self.focus_page();
@@ -2680,32 +2969,83 @@ impl App {
             Command::NewWindow => self.open_new_window(),
             Command::DetachTab => {
                 if let Some(id) = self.tabs.active {
-                    self.detach_tab(id, None);
+                    self.detach_tab(id);
                 }
             }
         }
     }
 
     fn open_new_window(&self) {
-        let _ = crate::window_launch::spawn_window(crate::profile_launch::current(), None, None);
+        let torn = crate::window_launch::Torn::default();
+        let _ = crate::window_launch::spawn_window(crate::profile_launch::current(), None, &torn);
     }
 
+    /// The tab as another window takes it. Its scroll is not here: the
+    /// caller that knows it adds it (`tear_ui`).
     fn tab_transfer(&self, id: u64) -> Option<crate::window_launch::TabTransfer> {
         let tab = self.tabs.get(id)?;
         Some(crate::window_launch::TabTransfer {
             url: tab.url.clone(),
-            title: tab.title.clone(),
+            // The window that takes it cuts it too; cut here, the message fits.
+            title: tab.title.chars().take(crate::window_launch::MAX_TITLE_CHARS).collect(),
             private: tab.private,
             pinned: tab.pinned && !tab.private,
+            muted: tab.muted,
+            ..Default::default()
         })
     }
 
-    fn receive_tab(&mut self, tab: crate::window_launch::TabTransfer) {
+    /// Makes the tab that came from another window, at the end of the strip,
+    /// with its mute and where its page was scrolled. The caller places and
+    /// selects it. Nothing is loaded: a tab has no page until it is shown.
+    fn insert_transferred(&mut self, tab: &crate::window_launch::TabTransfer) -> u64 {
         let id = if tab.private {
             self.tabs.insert_private(&tab.url, None)
         } else {
             self.tabs.insert(&tab.url, &tab.title, tab.pinned, None)
         };
+        if let Some(inserted) = self.tabs.get_mut(id) {
+            inserted.muted = tab.muted;
+        }
+        self.scrolls.left(id, &tab.url, tab.scroll_x, tab.scroll_y);
+        id
+    }
+
+    /// The tab that `insert_transferred` made goes again, before any page was
+    /// made for it: the window that sent it keeps it, because this one could
+    /// not hold it safely (its file of tabs did not reach the disk).
+    fn undo_transferred(&mut self, id: u64, active_before: Option<u64>) {
+        self.scrolls.forget(id);
+        self.tabs.take(id);
+        self.tabs.active = active_before.filter(|before| self.tabs.get(*before).is_some()).or(self.tabs.active);
+        self.session_dirty = true;
+    }
+
+    /// Where this window's own tabs are written, and whether that file is held
+    /// (it exists and could not be read: nothing is written over it, so a tab
+    /// that came would live only in memory).
+    fn session_held(&self) -> bool {
+        let path = match self.slot {
+            None => storage::data_dir().join("session.json"),
+            Some(slot) => crate::window_launch::slot_path(slot),
+        };
+        storage::is_held(&path)
+    }
+
+    /// A tab sent by another Nea window. A window that opened for a torn tab
+    /// takes it only from the window that opened it (`arrival_take`); any
+    /// other window takes it as an older Nea sent it, at the pointer. True
+    /// only when the tab is in: the sender drops its own tab on that.
+    fn receive_tab(&mut self, from: isize, tab: crate::window_launch::TabTransfer) -> bool {
+        if self.torn.expects_tab() {
+            return self.arrival_take(from, tab);
+        }
+        // The window that opened this one sent its tab already: once.
+        if self.torn.opened_by(from) || self.locked() || self.session_held() {
+            return false;
+        }
+        let before = self.tabs.active;
+        let id = self.insert_transferred(&tab);
         // Dropped on the strip, it lands where the pointer is, as in Chrome.
         let mut pt = POINT::default();
         unsafe {
@@ -2717,15 +3057,28 @@ impl App {
             }
         }
         self.tabs.select(id);
+        // Its file of tabs is on disk before the sender hears "taken".
+        if let Err(why) = self.save_session_flushed(Duration::from_millis(crate::dock::SAVE_BEFORE_ANSWER_MS)) {
+            crate::diag::trace(|| format!("tab received: not taken, the file of tabs did not reach the disk: {why}"));
+            self.undo_transferred(id, before);
+            return false;
+        }
         self.relayout();
         self.focus_page();
-        self.session_dirty = true;
+        true
     }
 
     /// Removes a tab that was successfully moved/detached to another window
     /// without pushing it to the closed-tabs history or wiping the shared
-    /// InPrivate profile. Closes an empty secondary window automatically.
+    /// InPrivate profile. A window left with no tab closes (the main window
+    /// too, through the normal close: it writes `session.json` with no tab,
+    /// and the next start takes the tabs of the window that holds them,
+    /// `adopt_saved_window`).
     fn take_transferred(&mut self, id: u64) {
+        // The tab that is held (a script or a key moved it) lets go of the hand first.
+        if self.drag == Some(id) {
+            self.abort_drag("its tab moved to another window", false);
+        }
         self.fullscreen_tab_leaves(id);
         self.forget_thumb(id);
         self.scrolls.forget(id);
@@ -2741,7 +3094,15 @@ impl App {
         if let Some(partner) = heir {
             self.tabs.select(partner);
         }
-        if self.secondary && self.tabs.count() == 0 {
+        // The file of tabs goes to the writer thread now, not at the next tick
+        // of `TIMER_SAVE`: the other window has the tab on disk already, and a
+        // window that dies before its own tick would give the tab twice at the
+        // next start. `session_dirty` stays set, so the tick writes the file
+        // again with the window as it is when the drag is over (a window that
+        // followed its tab has moved). A window with no file (`drop_slot`)
+        // queues nothing.
+        let _ = self.queue_session();
+        if self.tabs.count() == 0 {
             unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -2752,35 +3113,26 @@ impl App {
         self.session_dirty = true;
     }
 
-    fn detach_tab(&mut self, id: u64, at: Option<(i32, i32)>) {
-        if self.tabs.count() <= 1 {
-            // The only tab of a window pulled out moves the window, as in Chrome.
-            if let (true, Some((x, y))) = (self.secondary, at) {
-                unsafe {
-                    let _ = SetWindowPos(self.hwnd, None, x - 40, y - 12, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
-                }
-            }
+    /// Moves a tab to a window of its own (the menu and the shortcut), as a
+    /// torn tab goes: the window opens and says when it is up, the tab is sent
+    /// to it, and this window lets it go only when the new one has it
+    /// (`tear_ui`). The only tab of a window stays: it would be the same window
+    /// again, in both roles. A tab goes to another window only by docking onto
+    /// its strip (`dock_ui`) or in a window of its own, never by a release over
+    /// its page. A tab that may not cross stays too.
+    fn detach_tab(&mut self, id: u64) {
+        if self.tabs.count() <= 1 || self.split.tear.waiting_for_window() {
             return;
         }
         let Some(transfer) = self.tab_transfer(id) else { return };
-        if crate::window_launch::spawn_window(crate::profile_launch::current(), at, Some(&transfer)).is_ok() {
-            self.take_transferred(id);
-        }
-    }
-
-    /// Drops a dragged tab released past the window edge: merges into another
-    /// open Nea window of this profile underneath `screen_pt`, or detaches into
-    /// a new clean window positioned there.
-    pub(super) fn drop_tab_outside(&mut self, id: u64, screen_pt: POINT) {
-        let profile = crate::profile_launch::current();
-        if let Some(target) = crate::profile_launch::find_window_at(screen_pt, profile, self.hwnd)
-            && let Some(transfer) = self.tab_transfer(id)
-            && crate::window_launch::send_tab(target, &transfer)
-        {
-            self.take_transferred(id);
+        if !crate::window_launch::may_cross(&transfer) {
             return;
         }
-        self.detach_tab(id, Some((screen_pt.x, screen_pt.y)));
+        // There is no pick-up for this tab, so its scroll is asked for now: the
+        // new window takes a moment to come up, and the answer is here by then.
+        if self.tear_open_window(id, None, crate::window_launch::Torn::default(), None, None) {
+            self.tear_ask_scroll(id);
+        }
     }
 
     fn with_active_web(&mut self, f: impl FnOnce(&mut WebTab)) {
@@ -2896,7 +3248,7 @@ impl App {
         }
     }
 
-    fn mouse_move(&mut self, x: i32, y: i32) {
+    fn mouse_move(&mut self, x: i32, y: i32, left_down: bool) {
         if !self.tracking_mouse {
             let mut tme = TRACKMOUSEEVENT {
                 cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -2921,7 +3273,13 @@ impl App {
             return;
         }
         if let Some(dragged) = self.drag {
-            self.drag_tab(dragged, x, y);
+            // The release can go to a menu or another window and never reach
+            // this one: a drag with no mouse button or no capture is over.
+            if self.drag_orphaned(left_down) {
+                self.abort_drag("the button or the capture is gone", true);
+            } else {
+                self.drag_tab(dragged, x, y);
+            }
         }
         self.set_hover(self.layout.hit(x, y));
     }
@@ -3011,7 +3369,9 @@ impl App {
     }
 
     fn context_menu(&mut self, x: i32, y: i32) {
-        if self.locked() {
+        // A second button while a tab is held does nothing: a menu would take the
+        // mouse, and the release of the tab would go to it.
+        if self.locked() || self.drag.is_some() {
             return;
         }
         if let Some(Hit::Nav(button)) = self.layout.hit(x, y) {
@@ -3052,8 +3412,9 @@ impl App {
         let mut menu = Menu::new();
         menu.item(MENU_PIN, if pinned { "Unpin tab" } else { "Pin tab" });
         menu.item(MENU_DUPLICATE, &self.with_chord("Duplicate tab", Command::DuplicateTab));
+        let may_leave = self.tab_transfer(id).is_some_and(|tab| crate::window_launch::may_cross(&tab));
         menu.item(MENU_DETACH, &self.with_chord("Move to new window", Command::DetachTab))
-            .enabled(self.tabs.count() > 1);
+            .enabled(self.tabs.count() > 1 && may_leave);
         menu.check(MENU_MUTE, "Mute tab", tab.muted);
         menu.check(MENU_KEEP_AWAKE, "Keep site awake (uses more memory)", awake);
         if let Some(on) = shielded {
@@ -3103,7 +3464,7 @@ impl App {
         match chosen {
             MENU_SPLIT => self.split_with(id),
             MENU_UNSPLIT => self.unsplit(id),
-            MENU_DETACH => self.detach_tab(id, None),
+            MENU_DETACH => self.detach_tab(id),
             MENU_PIN => {
                 self.toggle_pin_with_pair(id);
                 self.session_dirty = true;
@@ -3137,6 +3498,10 @@ impl App {
     /// Shows `menu` at `at` (screen pixels). Returns the id of the item
     /// selected, or 0.
     fn show_menu_at(&mut self, menu: Menu, at: Anchor) -> usize {
+        // The menu lets go of the mouse: never while a tab is pressed or held.
+        if self.drag.is_some() {
+            return 0;
+        }
         self.hide_tip();
         self.hide_card();
         // Its time is the person reading the menu.
@@ -3163,7 +3528,7 @@ impl App {
         if host.is_empty() {
             return;
         }
-        let secure = url.starts_with("https://");
+        let secure = omnibox::is_secure(&url, &self.cert_hosts);
         let origin = crate::notifications::origin_of(&url);
         let site = if private { "" } else { shield::site_key(&url) };
         let mut menu = Menu::new();
@@ -3437,8 +3802,9 @@ impl App {
                     .suggest(text, 8, unix_now())
                     .into_iter()
                     .map(|e| {
-                        let title = if e.title.is_empty() { omnibox::strip_for_match(&e.url) } else { &e.title };
-                        (format!("{title}    {}", omnibox::strip_for_match(&e.url)), Row::Go(e.url.clone()))
+                        let address = omnibox::display_address(&e.url);
+                        let title = if e.title.is_empty() { address.as_str() } else { &e.title };
+                        (format!("{title}    {address}"), Row::Go(e.url.clone()))
                     })
                     .collect();
                 let mut rows = self.with_bookmark_suggestions(text, history);
@@ -3551,20 +3917,7 @@ impl App {
     fn save(&mut self, force: bool) {
         let dir = storage::data_dir();
         if self.session_dirty || force {
-            match self.slot {
-                None => storage::write_json_later(dir.join("session.json"), self.session()),
-                Some(_) if self.drop_slot => {}
-                Some(slot) => {
-                    let path = crate::window_launch::slot_path(slot);
-                    let bytes = serde_json::to_vec(&self.session()).ok();
-                    storage::write_later(path.clone(), move || {
-                        if let Some(dir) = path.parent() {
-                            let _ = std::fs::create_dir_all(dir);
-                        }
-                        bytes
-                    });
-                }
-            }
+            self.queue_session();
             self.session_dirty = false;
         }
         let due = self.history_saved.elapsed() >= HISTORY_SAVE_EVERY;
@@ -3575,11 +3928,54 @@ impl App {
             let ours = self.history.snapshot();
             let read = path.clone();
             storage::write_later(path, move || {
-                let disk = storage::read_json::<Vec<Entry>>(&read);
+                // A file that exists but cannot be read is left as it is:
+                // this window's entries alone would replace it. The next
+                // write carries them all again (`ours` is the whole list).
+                let disk = storage::try_read_json::<Vec<Entry>>(&read).ok()?;
                 serde_json::to_vec(&crate::history::merge(disk, &ours)).ok()
             });
             self.history.dirty = false;
             self.history_saved = Instant::now();
+        }
+    }
+
+    /// Queues this window's file of tabs: `session.json` for the main window,
+    /// the slot for a secondary one. Returns the file and the bytes queued;
+    /// none when this window writes no file (its slot was dropped).
+    fn queue_session(&self) -> Option<(std::path::PathBuf, Vec<u8>)> {
+        let path = match self.slot {
+            None => storage::data_dir().join("session.json"),
+            Some(_) if self.drop_slot => return None,
+            Some(slot) => crate::window_launch::slot_path(slot),
+        };
+        let bytes = serde_json::to_vec(&self.session()).ok()?;
+        let queued = bytes.clone();
+        let file = path.clone();
+        storage::write_later(path.clone(), move || {
+            if let Some(dir) = file.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            Some(queued)
+        });
+        Some((path, bytes))
+    }
+
+    /// The file of tabs is on disk before this returns, or `limit` went by.
+    /// For a window that took a tab from another one: the source may close
+    /// the moment it hears the answer, and until the file is written the tab
+    /// lives only in this window's memory. Returns why it could not be
+    /// confirmed; the caller still has the tab, and traces the reason.
+    fn save_session_flushed(&mut self, limit: Duration) -> Result<(), String> {
+        let Some((path, bytes)) = self.queue_session() else { return Err("this window writes no file".to_string()) };
+        self.session_dirty = false;
+        if !storage::flush_writes(limit) {
+            return Err(format!("the write did not finish in {} ms", limit.as_millis()));
+        }
+        // The writer thread logs a failed write and goes on: read the file to know.
+        match std::fs::read(&path) {
+            Ok(on_disk) if on_disk == bytes => Ok(()),
+            Ok(_) => Err("the file on disk is not the one queued (the write failed or the file is held)".to_string()),
+            Err(error) => Err(format!("cannot read the file back: {error}")),
         }
     }
 
@@ -3611,6 +4007,9 @@ impl App {
         if let Some(normal) = self.fullscreen.normal_placement() {
             placement = normal;
         }
+        if let Some(place) = self.saved_place() {
+            placement.rcNormalPosition = place;
+        }
         let r = placement.rcNormalPosition;
         let (tabs, active) = private_tabs::saved_tabs(&self.tabs);
         let (spaces, active_space) = private_tabs::saved_spaces(&self.tabs);
@@ -3631,10 +4030,25 @@ impl App {
     }
 
     fn shutdown(&mut self) {
+        self.dock.close();
+        // A tab that is held is let go before the session is written: the strip
+        // as it was, and a window that followed its tab or hid for a guest at
+        // the place it had.
+        self.abort_drag("the window closes", false);
         self.notify_shutdown();
+        // A tab on its way to a new window stays here, and that window is told.
+        self.tear_shutdown();
+        self.drop_launch_look_file();
         if let Some(slot) = self.slot {
             let profile = crate::profile_launch::current();
-            if crate::updater::restart_requested() {
+            if self.drop_slot {
+                // No tab for this window, or it gave its tab back: no file.
+                let path = crate::window_launch::slot_path(slot);
+                storage::write_later(path.clone(), move || {
+                    let _ = std::fs::remove_file(&path);
+                    None
+                });
+            } else if crate::updater::restart_requested() {
                 crate::updater::set_restart_args(crate::window_launch::restore_args(profile, slot));
             } else if crate::profile_launch::other_window(profile, self.hwnd) {
                 // Closed while another window stays: its tabs close with it.

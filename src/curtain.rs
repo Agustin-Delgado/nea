@@ -269,7 +269,9 @@ pub struct Curtain {
 impl Curtain {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("curtain.json");
-        Self { store: storage::read_json(&path), path, picking: HashSet::new() }
+        // The rules are saved whole: a file that cannot be read is held, so
+        // the first new rule does not replace the others.
+        Self { store: storage::read_or_hold(&path), path, picking: HashSet::new() }
     }
 
     fn save(&self) {

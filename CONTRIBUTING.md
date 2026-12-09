@@ -41,16 +41,18 @@ diagnostics and packaging.
   no warnings. If you need an `allow`, give its `reason`.
 - Memory is the priority. A change that uses memory at rest needs a
   measurement ([docs/benchmarks.md](docs/benchmarks.md)).
-- Nea sends nothing to the network without a request from the person. Nea has
-  no telemetry.
+- Nea itself contacts only the filter list servers, GitHub (the update
+  check) and the Chrome Web Store (an extension install). It has no
+  telemetry. A change that adds a network request needs a note in
+  [docs/privacy.md](docs/privacy.md).
 
 ## Tests
 
-The tests are in a private repository. Pull requests are tested by CI. CI
-mounts the tests as the submodule `tests/` and runs them for each pull
-request from a branch of this repository. A pull request from a fork has no
-access to the tests. For a fork, CI checks the format, clippy and the build,
-and the maintainer runs the tests before the merge. If your change needs a
+The tests are in a private repository. CI mounts them as the submodule
+`tests/` and runs them for each pull request from a branch of this
+repository. A pull request from a fork has no access to the tests. For a
+fork, CI checks the format, clippy and the build, and the maintainer runs the
+tests before the merge. If your change needs a
 test, tell in the PR how you tested it manually.
 
 If you have access to the tests, clone with `--recurse-submodules`:

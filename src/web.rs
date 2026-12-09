@@ -13,8 +13,11 @@ use windows::{
     Win32::{
         Foundation::{E_POINTER, HWND, LPARAM, RECT, WPARAM},
         UI::{
-            Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT},
-            WindowsAndMessaging::{PostMessageW, WM_APP},
+            Input::KeyboardAndMouse::{
+                GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_VSC, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_ESCAPE,
+                VK_LCONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
+            },
+            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_APP},
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, Result},
@@ -22,10 +25,21 @@ use windows::{
 
 use crate::{
     settings::Theme,
-    shortcuts::{Chord, Command, Shortcuts},
+    shortcuts::{Chord, Command, Shortcuts, altgr_is_typing, typed_a_character},
 };
 
 pub const WM_APP_EVENTS: u32 = WM_APP + 1;
+
+thread_local! {
+    /// A tab is held in a drag. Escape then belongs to the drag, not to the
+    /// page that has the keyboard (`set_tab_held`).
+    static TAB_HELD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The app says a tab is held (true) or let go (false).
+pub fn set_tab_held(held: bool) {
+    TAB_HELD.set(held);
+}
 
 pub enum Event {
     /// The environment asked for under this engine number (`generation`).
@@ -64,6 +78,8 @@ pub enum Event {
     /// A page posted a message: tab, source URL, message as JSON.
     WebMessage(u64, String, String),
     Command(Command),
+    /// Escape was pressed while a tab was held (`set_tab_held`).
+    CancelTabDrag,
     /// The page of this tab entered or left a full screen element.
     FullScreen(u64),
     /// The engine changed the zoom factor of this tab's view: the person
@@ -82,6 +98,9 @@ pub enum Event {
     Notify(u64, crate::notify_watch::Message),
     /// Nea's "Import passwords" item of a page's context menu (`context_menu`).
     ImportPasswords,
+    /// The engine did not trust the certificate of a server that this tab
+    /// asked: tab and host (`omnibox::site_host`).
+    CertificateError(u64, String),
 }
 
 impl Event {
@@ -106,6 +125,7 @@ impl Event {
             Event::Captured(_) => &"event:Captured",
             Event::WebMessage(..) => &"event:WebMessage",
             Event::Command(_) => &"event:Command",
+            Event::CancelTabDrag => &"event:CancelTabDrag",
             Event::FullScreen(_) => &"event:FullScreen",
             Event::ZoomChanged(..) => &"event:ZoomChanged",
             Event::Download(_) => &"event:Download",
@@ -114,6 +134,7 @@ impl Event {
             Event::Scrolled(..) => &"event:Scrolled",
             Event::Notify(..) => &"event:Notify",
             Event::ImportPasswords => &"event:ImportPasswords",
+            Event::CertificateError(..) => &"event:CertificateError",
         }
     }
 
@@ -149,7 +170,8 @@ impl Event {
             | Event::ZoomChanged(id, _)
             | Event::Vault(id, _)
             | Event::Scrolled(id, ..)
-            | Event::Notify(id, _) => *id,
+            | Event::Notify(id, _)
+            | Event::CertificateError(id, _) => *id,
             _ => 0,
         }
     }
@@ -318,8 +340,11 @@ pub fn trim_suspended(
             pids.extend(others);
         }
         pids.retain(|pid| !frozen_pids.contains(pid));
-        if !pids.is_empty() || !frozen_pids.is_empty() {
+        // Also with nothing to trim: a limit may be left on a renderer that
+        // a live page uses now, and each trim must take it off.
+        if !pids.is_empty() || !frozen_pids.is_empty() || crate::memory::has_limits() {
             let _ = std::thread::Builder::new().name("engine trim".into()).spawn(move || {
+                crate::memory::keep_limits(&frozen_pids);
                 for pid in pids {
                     crate::memory::trim_process(pid);
                 }
@@ -524,10 +549,40 @@ fn modifiers_down() -> (bool, bool, bool) {
     }
 }
 
-/// The chord being pressed right now with this virtual key.
+/// The chord being pressed right now with this virtual key. When Ctrl and
+/// Alt are really AltGr typing a character (`altgr_is_typing`), the chord
+/// has neither: it is a letter that is typed, and no command has it.
 pub fn current_chord(vk: u32) -> Chord {
     let (ctrl, shift, alt) = modifiers_down();
+    let right_alt = ctrl && alt && unsafe { GetKeyState(VK_RMENU.0 as i32) } < 0;
+    if altgr_is_typing(right_alt, right_alt && layout_types_with_altgr(vk, shift)) {
+        return Chord { ctrl: false, shift, alt: false, vk };
+    }
     Chord { ctrl, shift, alt, vk }
+}
+
+/// Whether the keyboard layout of the window in front gives a character for
+/// `vk` with AltGr (Ctrl and Alt down, as Windows reports it). Asked of the
+/// layout with `ToUnicodeEx`, flag 4: the keyboard state (a dead key that
+/// waits for its letter) stays as it is, so the question does not change
+/// what the person types next.
+fn layout_types_with_altgr(vk: u32, shift: bool) -> bool {
+    unsafe {
+        let front = GetForegroundWindow();
+        let thread = if front.is_invalid() { 0 } else { GetWindowThreadProcessId(front, None) };
+        let layout = GetKeyboardLayout(thread);
+        let scan = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, Some(layout));
+        let mut state = [0u8; 256];
+        for key in [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU] {
+            state[usize::from(key.0)] = 0x80;
+        }
+        if shift {
+            state[usize::from(VK_SHIFT.0)] = 0x80;
+        }
+        let mut typed = [0u16; 8];
+        let count = ToUnicodeEx(vk, scan, &state, &mut typed, 0x4, Some(layout));
+        typed_a_character(count, &typed)
+    }
 }
 
 impl WebTab {
@@ -622,7 +677,10 @@ impl WebTab {
                         let _ = args.Uri(&mut uri);
                     }
                     let uri = take_pwstr(uri);
-                    crate::diag::trace(|| format!("navigation starting tab={id} {uri}"));
+                    // No address: the trace of a private tab must not carry it.
+                    crate::diag::trace(|| format!("navigation starting tab={id}"));
+                    // The page starts this navigation itself: the engine can give it a renderer that has a limit.
+                    crate::memory::unlimit_renderers();
                     // The engine has no new-tab page of its own: an
                     // extension that opens one got an error page.
                     if is_engine_new_tab_page(&uri)
@@ -702,6 +760,24 @@ impl WebTab {
                 })),
                 &mut token,
             )?;
+            // No action is set: the engine shows its error page. The app only
+            // remembers the host, so the pill does not call the page secure
+            // after the person went on. An older runtime has no such event.
+            if let Ok(view) = tab.webview.cast::<ICoreWebView2_14>() {
+                let _ = view.add_ServerCertificateErrorDetected(
+                    &ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                        let Some(args) = args else { return Ok(()) };
+                        let mut uri = PWSTR::null();
+                        if args.RequestUri(&mut uri).is_ok() {
+                            let host = crate::omnibox::site_host(&take_pwstr(uri));
+                            crate::diag::trace(|| format!("certificate error tab={id} host={host}"));
+                            push(Event::CertificateError(id, host));
+                        }
+                        Ok(())
+                    })),
+                    &mut token,
+                );
+            }
             if crate::diag::tracing() {
                 tab.webview.add_ContentLoading(
                     &ContentLoadingEventHandler::create(Box::new(move |_, _| {
@@ -752,6 +828,13 @@ impl WebTab {
                     }
                     let mut vk = 0u32;
                     args.VirtualKey(&mut vk)?;
+                    // The page has the keyboard while a tab is held, so the
+                    // window never sees this key: it ends the drag here.
+                    if vk == u32::from(VK_ESCAPE.0) && TAB_HELD.get() {
+                        args.SetHandled(true)?;
+                        push(Event::CancelTabDrag);
+                        return Ok(());
+                    }
                     let chord = current_chord(vk);
                     // In a text field a word move is the page's.
                     if typing.get() && chord.moves_the_caret() {
@@ -792,12 +875,14 @@ impl WebTab {
         }
     }
 
-    /// The engine's tracking prevention on this view's profile: strict
-    /// with `block_trackers`, the engine's default (balanced) without.
-    /// Strict, measured: the scripts of Facebook, Google Analytics and
-    /// Hotjar fail to load from a third-party page (balanced let all three
-    /// through), and the sign-in pages of Google, Microsoft, GitHub and
-    /// Amazon still load. It has no per-site exception in the engine.
+    /// The engine's tracking prevention on this view's profile: balanced
+    /// with `block_trackers`, basic without (`tracking_level`). Strict was
+    /// tried: it blocked the scripts of Facebook, Google Analytics and
+    /// Hotjar from a third-party page (balanced let all three through), but
+    /// it also blocked what a company serves from its own other domains
+    /// (the pictures of meta.com on fbcdn.net). EasyPrivacy, in the shield,
+    /// blocks the trackers instead. The engine has no per-site exception
+    /// for this level.
     pub fn apply_privacy(&self, block_trackers: bool) {
         let level = tracking_level(block_trackers);
         unsafe {
@@ -813,7 +898,8 @@ impl WebTab {
     }
 
     pub fn navigate(&self, url: &str) {
-        crate::diag::trace(|| format!("navigate {url}"));
+        // No address: the trace of a private tab must not carry it.
+        crate::diag::trace(|| "navigate".to_string());
         crate::memory::unlimit_renderers();
         unsafe {
             let _ = self.webview.Navigate(&HSTRING::from(url));
@@ -962,6 +1048,15 @@ impl WebTab {
     /// parked view is not: nobody sees it.
     pub fn is_shown(&self) -> bool {
         self.shown.is_some() && self.parked.is_none()
+    }
+
+    /// The window moved: tells the engine, which places its own popups
+    /// (a `<select>` list, tooltips, IME windows) from the window position.
+    /// A view that is not on screen needs nothing: it is told when it shows.
+    pub fn parent_moved(&self) {
+        if self.is_shown() {
+            let _ = unsafe { self.controller.NotifyParentWindowPositionChanged() };
+        }
     }
 
     pub fn hide(&mut self) {

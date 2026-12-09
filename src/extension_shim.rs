@@ -11,6 +11,7 @@
 use std::{fs, path::Path, sync::OnceLock};
 
 use serde_json::Value;
+use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
 
 pub const SHIM_FILE: &str = "nea-shim.js";
 pub const WORKER_FILE: &str = "nea-sw.js";
@@ -26,20 +27,32 @@ const TOKEN_SLOT: &str = "__NEA_TOKEN__";
 /// must not take the screen.
 const SHOW_WITHIN_MS: u64 = 3000;
 
+/// What `token` is when Windows gives no random bytes. The shim signs with
+/// it, so that the extension keeps working, but `parse` refuses every
+/// message that carries it: Nea never trusts a key that anybody can know.
+const NO_TOKEN: &str = "no-random-key";
+
 /// A secret of this run of Nea, written into the shim: the key that signs
-/// its messages. Pages cannot read the shim (it is not a web-accessible
-/// file of the extension).
+/// its messages. 128 bits from the system generator (CNG, the one that
+/// `crx.rs` uses for its hashes). Pages cannot read the shim (it is not a
+/// web-accessible file of the extension).
+///
+/// If the generator fails (it does not, in practice), the answer is
+/// `NO_TOKEN`: no message of the shim is accepted, so the extension cannot
+/// show a tab or open a side panel through Nea, and everything else of it
+/// works. It is never a guessable key.
 pub fn token() -> &'static str {
     static TOKEN: OnceLock<String> = OnceLock::new();
-    TOKEN.get_or_init(|| {
-        use std::hash::{BuildHasher, Hasher};
-        let mut first = std::collections::hash_map::RandomState::new().build_hasher();
-        first
-            .write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        let mut second = std::collections::hash_map::RandomState::new().build_hasher();
-        second.write_u32(std::process::id());
-        format!("{:016x}{:016x}", first.finish(), second.finish())
-    })
+    TOKEN.get_or_init(|| token_text(random_bytes()))
+}
+
+fn random_bytes() -> Option<[u8; 16]> {
+    let mut bytes = [0u8; 16];
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(bytes)
+}
+
+fn token_text(bytes: Option<[u8; 16]>) -> String {
+    bytes.map_or_else(|| NO_TOKEN.to_string(), |bytes| hex(&bytes))
 }
 
 /// What the shim tells Nea through a page (`chrome.webview.postMessage`).
@@ -78,6 +91,9 @@ fn hex(bytes: &[u8]) -> String {
 /// no key. Read with the secret `token` at `now_ms` (since 1970, as the
 /// page's clock); an old one is not taken.
 pub fn parse(json: &str, token: &str, now_ms: u64) -> Option<Message> {
+    if token == NO_TOKEN {
+        return None;
+    }
     let value: Value = serde_json::from_str(json).ok()?;
     let mac = value.get("nea")?.as_str()?;
     let body = value.get("body")?.as_str()?;

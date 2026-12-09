@@ -85,11 +85,29 @@ fn read(f: &IWICImagingFactory, from: &IWICBitmapSource, width: u32, height: u32
     }
 }
 
-/// Decodes a PNG/JPEG/ICO and scales it to a `size` × `size` square.
+/// A site icon whose file is larger than this is refused (512 KB).
+pub const MAX_ICON_BYTES: usize = 512 * 1024;
+/// A site icon wider or taller than this is refused. A page can give any
+/// image as its icon, and scaling a huge one stalls the window's thread.
+pub const MAX_ICON_SIDE: u32 = 1024;
+
+/// Whether a site icon of `bytes` bytes and `w` × `h` pixels is small enough
+/// to decode.
+fn icon_source_ok(bytes: usize, w: u32, h: u32) -> bool {
+    bytes <= MAX_ICON_BYTES && w <= MAX_ICON_SIDE && h <= MAX_ICON_SIDE
+}
+
+/// Decodes a PNG/JPEG/ICO and scales it to a `size` × `size` square. For a
+/// site icon: a source over `MAX_ICON_BYTES` bytes or `MAX_ICON_SIDE` pixels
+/// on a side is refused. The size comes from the header, so a big image is
+/// refused before any of its pixels are decoded.
 pub fn decode_square(encoded: &[u8], size: u32) -> Option<Pixels> {
+    if !icon_source_ok(encoded.len(), 0, 0) {
+        return None;
+    }
     let f = factory()?;
     let (frame, w, h) = source(&f, encoded).ok()?;
-    if w == 0 || h == 0 || size == 0 {
+    if w == 0 || h == 0 || size == 0 || !icon_source_ok(encoded.len(), w, h) {
         return None;
     }
     read(&f, &frame.into(), size, size).ok()
@@ -100,6 +118,26 @@ pub fn decode_fit(encoded: &[u8], max_w: u32) -> Option<Pixels> {
     let f = factory()?;
     let (frame, w, h) = source(&f, encoded).ok()?;
     let (width, height) = fit_width(w, h, max_w);
+    if width == 0 {
+        return None;
+    }
+    read(&f, &frame.into(), width, height).ok()
+}
+
+/// Where `w` Ã `h` goes when it fills exactly `width` px, up or down.
+pub fn scaled_to_width(w: u32, h: u32, width: u32) -> (u32, u32) {
+    if w == 0 || h == 0 || width == 0 {
+        return (0, 0);
+    }
+    (width, ((h as u64 * width as u64 + w as u64 / 2) / w as u64).max(1) as u32)
+}
+
+/// Decodes an image scaled to be exactly `width` wide (larger or smaller),
+/// keeping its proportions.
+pub fn decode_to_width(encoded: &[u8], width: u32) -> Option<Pixels> {
+    let f = factory()?;
+    let (frame, w, h) = source(&f, encoded).ok()?;
+    let (width, height) = scaled_to_width(w, h, width);
     if width == 0 {
         return None;
     }

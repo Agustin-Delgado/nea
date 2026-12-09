@@ -51,15 +51,27 @@ enum Action {
 
 /// What the command line (and the file name) ask for, and whether to do it
 /// without a word (`--quiet`, for winget and tests).
+///
+/// `--install` and `--uninstall` count only as the first argument, and
+/// `--quiet` is the only word that may follow. Nea is the handler of links,
+/// started as `"nea.exe" "%1"`: a link with a quote in it can add words to
+/// that command line, and those must never remove the program. For the same
+/// reason, an address or a file to open on the command line means no action.
+/// A name with "setup" in it installs only when `--quiet` is all there is.
 fn action(args: &[String], exe_stem: &str) -> Option<(Action, bool)> {
-    let quiet = args.iter().any(|a| a == "--quiet");
-    if args.iter().any(|a| a == "--uninstall") {
-        return Some((Action::Uninstall, quiet));
+    let (head, tail) = match args.split_first() {
+        Some((head, tail)) => (Some(head.as_str()), tail),
+        None => (None, &[][..]),
+    };
+    let only_quiet = |list: &[String]| list.iter().all(|a| a == "--quiet");
+    match head {
+        Some("--uninstall") if only_quiet(tail) => Some((Action::Uninstall, !tail.is_empty())),
+        Some("--install") if only_quiet(tail) => Some((Action::Install, !tail.is_empty())),
+        _ if exe_stem.to_ascii_lowercase().contains("setup") && only_quiet(args) => {
+            Some((Action::Install, !args.is_empty()))
+        }
+        _ => None,
     }
-    if args.iter().any(|a| a == "--install") || exe_stem.to_ascii_lowercase().contains("setup") {
-        return Some((Action::Install, quiet));
-    }
-    None
 }
 
 /// Handles --install / --uninstall. `Some(exit code)` when it did, and the
@@ -381,6 +393,16 @@ fn remove_install_dir(dir: &Path, exe: &Path) -> Result<(), String> {
     fs::remove_dir_all(dir).map_err(|e| format!("Cannot delete {}: {e}", dir.display()))
 }
 
+/// Ends an uninstall: the clean-up that does not need the install folder runs
+/// whether the folder went or not, then the folder's own error is returned. A
+/// window of an older version that still runs keeps its file open, Windows
+/// refuses to delete it, and the folder stays: the downloaded updates and the
+/// notification entry must go all the same.
+fn finish_uninstall(folder: Result<(), String>, rest: impl FnOnce()) -> Result<(), String> {
+    rest();
+    folder
+}
+
 fn uninstall(exe: &Path, quiet: bool) -> Result<(), String> {
     let places = places()?;
     let _ = fs::remove_file(&places.shortcut);
@@ -390,12 +412,12 @@ fn uninstall(exe: &Path, quiet: bool) -> Result<(), String> {
     if !test_install() {
         crate::default_browser::unregister();
     }
-    if places.dir.exists() {
-        remove_install_dir(&places.dir, exe)?;
-    }
-    // Downloaded updates are part of the install, not the user's data.
-    let _ = fs::remove_dir_all(updater::update_dir());
-    crate::notifications::unregister(crate::notifications::AUMID);
+    let folder = if places.dir.exists() { remove_install_dir(&places.dir, exe) } else { Ok(()) };
+    finish_uninstall(folder, || {
+        // Downloaded updates are part of the install, not the user's data.
+        let _ = fs::remove_dir_all(updater::update_dir());
+        crate::notifications::unregister(crate::notifications::AUMID);
+    })?;
     if !quiet {
         let data = storage::data_dir();
         message(

@@ -175,6 +175,9 @@ impl App {
         self.hide_card();
         self.hide_tip();
         self.hide_space_name();
+        // A drag that is alive goes as with Escape: the proxy, the guest, the
+        // capture and the strip's order (the layout below draws the lock).
+        self.abort_drag("the window locked", false);
         self.drag = None;
         settings_window::dismiss();
         self.lock.reason = Some(reason);

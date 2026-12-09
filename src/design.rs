@@ -268,6 +268,8 @@ pub mod dwm {
     pub const BORDER_COLOR: i32 = 34;
     pub const CAPTION_COLOR: i32 = 35;
     pub const TEXT_COLOR: i32 = 36;
+    /// DWMWA_TRANSITIONS_FORCEDISABLED: no fade or zoom when it shows or hides.
+    pub const TRANSITIONS_OFF: i32 = 3;
     pub const ROUND: u32 = 2;
     pub const DO_NOT_ROUND: u32 = 1;
     /// DWMWA_COLOR_NONE: no border at all.
