@@ -185,7 +185,7 @@ impl Owned {
             maximized: false,
             pressed: None,
             window_active: true,
-            nav: NavState { back: false, forward: false, reload: true },
+            nav: NavState { back: false, forward: false, reload: true, loading: false },
             tabs_dx: 0.0,
             address_secure: self.secure,
         };

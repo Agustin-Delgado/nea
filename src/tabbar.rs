@@ -72,6 +72,9 @@ pub struct NavState {
     pub back: bool,
     pub forward: bool,
     pub reload: bool,
+    /// The live tab's page loads: reload is drawn as a stop (an X), and a
+    /// press stops the load.
+    pub loading: bool,
 }
 
 impl NavState {
@@ -1751,7 +1754,7 @@ fn paint_controls(g: &Painter, p: &Paint) {
             // Unavailable: faint, and nothing answers the pointer.
             Color::from(pal.ink_asleep).with_alpha(if pal.dark { 0.6 } else { 0.7 })
         };
-        draw_nav(g, rect, button, ink, p.scale);
+        draw_nav(g, rect, button, p.nav.loading, ink, p.scale);
     }
     frame::paint(g, &p.layout.frame, pal, p.scale, p.maximized, p.window_active, p.pressed, |b| {
         p.motion.hover(HoverKey::Window(b))
@@ -1880,8 +1883,8 @@ fn paint_update(g: &Painter, update: Rect, p: &Paint) {
 }
 
 /// Back and forward as Safari draws them (an open chevron), reload as a
-/// circular arrow.
-fn draw_nav(g: &Painter, rect: RectF, button: NavButton, ink: Color, scale: f32) {
+/// circular arrow, or as an X while the page loads (`loading`).
+fn draw_nav(g: &Painter, rect: RectF, button: NavButton, loading: bool, ink: Color, scale: f32) {
     let s = |v: f32| v * scale;
     let (cx, cy) = rect.center();
     let w = s(1.5);
@@ -1891,6 +1894,11 @@ fn draw_nav(g: &Painter, rect: RectF, button: NavButton, ink: Color, scale: f32)
         }
         NavButton::Forward => {
             g.polyline(&[(cx - s(2.5), cy - s(5.5)), (cx + s(3.0), cy), (cx - s(2.5), cy + s(5.5))], w, ink)
+        }
+        NavButton::Reload if loading => {
+            let d = s(4.5);
+            g.line((cx - d, cy - d), (cx + d, cy + d), w, ink);
+            g.line((cx - d, cy + d), (cx + d, cy - d), w, ink);
         }
         NavButton::Reload => {
             let r = s(5.5);
@@ -2096,6 +2104,21 @@ pub struct Motion {
     pub reduced: bool,
     /// The tab held by the pointer in a drag.
     lift: Option<Lift>,
+    /// Bookmarks gliding to their place after a drag moved them, by index.
+    marks: HashMap<usize, Tween<RectF>>,
+    /// The bookmark held in a drag (`lift_bookmark`).
+    mark_lift: Option<MarkLift>,
+}
+
+/// A bookmark held by the pointer: it follows the pointer along the bar
+/// (the others glide out of its way), drawn over them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MarkLift {
+    pub index: usize,
+    /// Where its leading edge is: its left on the bar, its top among the
+    /// tiles of the column.
+    pub at: f32,
+    pub vertical: bool,
 }
 
 /// A tab held by the pointer: it follows the pointer along the list (the
@@ -2181,6 +2204,61 @@ impl Motion {
 
     pub fn lift(&self) -> Option<Lift> {
         self.lift
+    }
+
+    /// Where bookmark `index`, whose place in the bar is `slot`, is drawn
+    /// this frame: held, gliding or at its place.
+    pub fn bookmark_rect(&self, index: usize, slot: Rect) -> RectF {
+        let slot = RectF::from(slot);
+        if let Some(lift) = self.mark_lift.filter(|l| l.index == index) {
+            return if lift.vertical {
+                RectF::new(slot.left, lift.at, slot.right, lift.at + slot.height())
+            } else {
+                RectF::new(lift.at, slot.top, lift.at + slot.width(), slot.bottom)
+            };
+        }
+        self.marks.get(&index).map_or(slot, |t| t.value(self.at()))
+    }
+
+    /// A drag moved the bookmark at `from` to `to`: each bookmark glides
+    /// from where it was drawn (`before`, by its old index) to its new
+    /// place (`slots`).
+    pub fn bookmarks_moved(&mut self, from: usize, to: usize, before: &[RectF], slots: &[Rect]) {
+        let now = Instant::now();
+        let mut old: Vec<usize> = (0..slots.len()).collect();
+        if from < old.len() && to < old.len() {
+            let held = old.remove(from);
+            old.insert(to, held);
+        }
+        self.marks.clear();
+        for (index, (slot, was)) in slots.iter().zip(old).enumerate() {
+            let target = RectF::from(*slot);
+            match before.get(was) {
+                Some(&drawn) if drawn != target && !self.reduced => {
+                    self.marks.insert(index, Tween::new(drawn, target, now, specs::SHIFT));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The bookmark held by the pointer, or None when it is let go: then it
+    /// glides from where it was drawn to its place (`slots`).
+    pub fn lift_bookmark(&mut self, lift: Option<MarkLift>, slots: &[Rect]) {
+        if lift.is_none()
+            && let Some(old) = self.mark_lift
+            && let Some(&slot) = slots.get(old.index)
+        {
+            let from = self.bookmark_rect(old.index, slot);
+            let to = RectF::from(slot);
+            if from != to && !self.reduced {
+                self.marks.insert(old.index, Tween::new(from, to, Instant::now(), specs::SHIFT));
+            }
+        }
+        if let Some(lift) = lift {
+            self.marks.remove(&lift.index);
+        }
+        self.mark_lift = lift;
     }
 
     /// A tab that goes by another id from now on (a guest that became the
@@ -2369,7 +2447,9 @@ impl Motion {
             || !self.moves.is_empty()
             || !self.appear.is_empty()
             || self.rail.is_some()
-            || self.indicator_slide.is_some();
+            || self.indicator_slide.is_some()
+            || self.marks.values().any(|t| t.moving(now));
+        self.marks.retain(|_, t| t.moving(now));
         if moving {
             Some(crate::anim::FRAME_MS)
         } else if loading && !self.reduced {
@@ -2535,6 +2615,12 @@ impl Motion {
         let plus = self.rect_of_new_tab(layout);
         let look = [self.hover(HoverKey::NewTab), self.pressed(HoverKey::NewTab), 0.0, 0.0];
         sheet.insert(SheetKey::Item(NEW_TAB_KEY), Piece { bounds: grow(plus), look });
+        // A bookmark is where it is drawn: held, gliding or at its place.
+        for (i, rect) in layout.bookmarks.items.iter().enumerate() {
+            let look = [self.hover(HoverKey::Bookmark(i)), self.pressed(HoverKey::Bookmark(i)), 0.0, 0.0];
+            let bounds = grow(self.bookmark_rect(i, *rect));
+            sheet.insert(SheetKey::Hover(HoverKey::Bookmark(i)), Piece { bounds, look });
+        }
         let mut control = |key: HoverKey, rect: Rect| {
             if rect.width() > 0 {
                 let look = [self.hover(key), self.pressed(key), 0.0, 0.0];
@@ -2554,9 +2640,6 @@ impl Motion {
         }
         if let Some(update) = layout.update {
             control(HoverKey::Update, update);
-        }
-        for (i, rect) in layout.bookmarks.items.iter().enumerate() {
-            control(HoverKey::Bookmark(i), *rect);
         }
         if let Some(more) = layout.bookmarks.more {
             control(HoverKey::BookmarksMore, more);

@@ -79,6 +79,7 @@ impl App {
             Hit::Profile => self.profile_tip(),
             Hit::Nav(NavButton::Back) => Some(with_chord("Back", Command::Back)),
             Hit::Nav(NavButton::Forward) => Some(with_chord("Forward", Command::Forward)),
+            Hit::Nav(NavButton::Reload) if self.nav.state.loading => Some("Stop".to_string()),
             Hit::Nav(NavButton::Reload) => Some(with_chord("Reload", Command::Reload)),
             Hit::Bookmark(_) | Hit::BookmarksMore => self.bookmark_tip(hit),
             _ => None,

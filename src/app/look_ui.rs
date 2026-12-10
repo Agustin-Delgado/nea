@@ -2,7 +2,8 @@
 //! comes back with a view that has nothing to draw (made out of sight, or
 //! parked) shows its picture from disk at once, in a window over the
 //! page; the window goes when the page has drawn its first frame
-//! (`WebTab::after_frame`), and at the latest after `look::HOLD`.
+//! (`WebTab::after_frame`) and a capture of the view shows the page, and at
+//! the latest after `look::HOLD`.
 //!
 //! Measured before: a page loaded out of sight came on screen 350 ms after
 //! the click, with an empty ground until then.
@@ -17,7 +18,7 @@ use std::{cell::RefCell, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
-        Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT, UpdateWindow},
+        Graphics::Gdi::{BeginPaint, EndPaint, GdiFlush, PAINTSTRUCT, UpdateWindow},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
     },
@@ -28,8 +29,14 @@ use super::App;
 use crate::{image, look, tabs::Live};
 
 const TIMER_LOOK: usize = 0x56;
-/// The page drew its frame: the compositor shows it at the next refresh.
-const AFTER_DRAWN_MS: u32 = 50;
+/// Two animation frames do not prove that the page is on screen: a view that
+/// wakes from a park makes its surfaces again, and Notion stayed white for 5
+/// frames 150 ms after them. The picture goes when a capture of the view has
+/// the page in it; the screen shows that frame this much later.
+const AFTER_PROOF_MS: u32 = 50;
+const TIMER_LOOK_PROOF: usize = 0x59;
+/// A capture that came back empty is asked for again this much later.
+const PROOF_AGAIN_MS: u32 = 50;
 const TIMER_LOOK_SAVE: usize = 0x57;
 /// A page that came on screen gets its picture this much later.
 const SAVE_AFTER_MS: u32 = 1500;
@@ -81,6 +88,15 @@ unsafe extern "system" fn on_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     hide();
 }
 
+unsafe extern "system" fn on_proof_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+    if let Some(tab) = shown_for() {
+        super::with_app(|app| app.prove_look(tab));
+    }
+}
+
 unsafe extern "system" fn on_save_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
@@ -121,10 +137,11 @@ fn window(owner: HWND) -> Option<HWND> {
         };
         RegisterClassW(&class);
         CreateWindowExW(
+            // Layered: it has pixels of its own, and it is clear while it paints.
             WS_EX_NOACTIVATE,
             w!("NeaLook"),
             None,
-            WS_CHILD | WS_CLIPSIBLINGS,
+            WS_CHILD,
             0,
             0,
             0,
@@ -138,6 +155,23 @@ fn window(owner: HWND) -> Option<HWND> {
     };
     WINDOW.with(|w| *w.borrow_mut() = Some(hwnd));
     Some(hwnd)
+}
+
+/// Shows the picture window with the new picture in it. A hidden window
+/// keeps the pixels it last showed, and they came on screen at the show, for
+/// one or two refreshes before the paint (the picture of another tab: 3 of
+/// 224 tab changes). The window shows first under the views, which cover it,
+/// is painted there, and then goes over them. It does not clip its siblings,
+/// or the paint under the views would draw nothing. A layered window, which
+/// has pixels of its own, made some views come on screen empty (3 of 224;
+/// 14 of 224 when it was layered only while it showed).
+fn show_painted(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = UpdateWindow(hwnd);
+        let _ = GdiFlush();
+        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 /// Takes the picture down and lets go of its pixels.
@@ -213,17 +247,8 @@ impl App {
         let height = (px.height as i32).min(rect.bottom - rect.top);
         PICTURE.with(|p| *p.borrow_mut() = Some(px));
         TAB.with(|t| *t.borrow_mut() = Some(id));
+        show_painted(hwnd, rect.left, rect.top, width as i32, height);
         unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                rect.left,
-                rect.top,
-                width as i32,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            let _ = UpdateWindow(hwnd);
             SetTimer(Some(self.hwnd), TIMER_LOOK, look::HOLD.as_millis() as u32, Some(on_timer));
         }
     }
@@ -257,8 +282,25 @@ impl App {
         if !drawn || !self.capture_thumb(id, true) {
             return;
         }
+        // Under the new page, which may be an older view: Windows draws the
+        // views in the order the engine made them.
+        let known: Vec<isize> = self
+            .tabs
+            .all()
+            .filter_map(|t| match &t.live {
+                Live::Ready(web) => web.window,
+                _ => None,
+            })
+            .collect();
+        let parent = self.hwnd;
         if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
             web.held = true;
+            if web.window.is_none()
+                && let Some(at) = web.shown_at()
+            {
+                web.window = crate::web::view_window(parent, at, &known);
+            }
+            web.send_to_back();
         }
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, HELD_MS, Some(on_held_timer));
@@ -290,11 +332,38 @@ impl App {
         }
     }
 
-    /// `Event::Drawn`: the page is on screen.
+    /// `Event::Drawn`: the page ran its frames; a capture tells whether
+    /// they are on screen.
     pub(super) fn look_drawn(&self, id: u64) {
         if shown_for() == Some(id) {
-            unsafe {
-                SetTimer(Some(self.hwnd), TIMER_LOOK, AFTER_DRAWN_MS, Some(on_timer));
+            self.prove_look(id);
+        }
+    }
+
+    /// Captures the view under the picture; `Event::LookProof` tells what
+    /// it showed. `look::HOLD` still takes the picture down if no capture
+    /// ever shows the page.
+    pub(super) fn prove_look(&self, id: u64) {
+        let started = match self.tabs.get(id).map(|t| &t.live) {
+            Some(Live::Ready(web)) => web.capture_proof(id),
+            _ => false,
+        };
+        if !started {
+            self.look_proof(id, false);
+        }
+    }
+
+    /// `Event::LookProof`: the picture goes, or the page is captured again.
+    pub(super) fn look_proof(&self, id: u64, shown: bool) {
+        if shown_for() != Some(id) {
+            return;
+        }
+        crate::diag::trace(|| format!("look tab={id} proof={shown}"));
+        unsafe {
+            if shown {
+                SetTimer(Some(self.hwnd), TIMER_LOOK, AFTER_PROOF_MS, Some(on_timer));
+            } else {
+                SetTimer(Some(self.hwnd), TIMER_LOOK_PROOF, PROOF_AGAIN_MS, Some(on_proof_timer));
             }
         }
     }
@@ -368,17 +437,8 @@ impl App {
         let height = (px.height as i32).min(pane.bottom - pane.top);
         PICTURE.with(|p| *p.borrow_mut() = Some(px));
         TAB.with(|t| *t.borrow_mut() = id);
+        show_painted(hwnd, pane.left, pane.top, width as i32, height);
         unsafe {
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                pane.left,
-                pane.top,
-                width as i32,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-            let _ = UpdateWindow(hwnd);
             SetTimer(Some(self.hwnd), TIMER_LOOK, LAUNCH_HOLD_MS, Some(on_timer));
         }
         true
@@ -415,6 +475,20 @@ impl App {
             }
         }
         self.place_corners();
+    }
+
+    /// The picture that is up goes back over the views. A view that wakes
+    /// from a park can come over it, and then its first frame (a frame of
+    /// another page, seen in a recording) showed for one refresh.
+    pub(super) fn look_raise(&self) {
+        if shown_for().is_none() {
+            return;
+        }
+        if let Some(hwnd) = WINDOW.with(|w| *w.borrow()) {
+            unsafe {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 
     /// The window ends: the file of a picture that is still up goes.

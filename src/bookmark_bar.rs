@@ -360,10 +360,13 @@ pub fn paint(g: &Painter, p: &BarPaint) {
     // In the column the tiles slide in with it.
     let dx = if bar.tiles { -(1.0 - p.motion.rail()) * p.layout.strip.width() as f32 } else { 0.0 };
     g.offset(dx, 0.0, |g| {
-        for (i, (rect, entry)) in bar.items.iter().zip(p.entries).enumerate() {
-            let rect = RectF::from(*rect);
+        // The held bookmark goes last: it is drawn over the others.
+        let held = p.held.filter(|i| *i < bar.items.len());
+        let order = (0..bar.items.len().min(p.entries.len())).filter(|i| Some(*i) != held).chain(held);
+        for i in order {
+            let rect = p.motion.bookmark_rect(i, bar.items[i]);
             if g.visible(rect) {
-                paint_item(g, p, rect, entry, i);
+                paint_item(g, p, rect, &p.entries[i], i);
             }
         }
         if let Some(more) = bar.more {

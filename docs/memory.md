@@ -338,8 +338,9 @@ set is already out (23 to 25 MB for a heavy tab on 2026-12-07), so a
 discard is not the answer to this signal.
 
 High: the commit of the system stays at 97% of its limit or more for
-10 s. Nea then discards one tab out of sight: the tab that holds the most
-commit. It measures the pressure again and discards the next one only if
+10 s, and Nea with its engine holds at least 25% of the commit in use
+(`DISCARD_SHARE_PERCENT`). Nea then discards one tab out of sight: the tab
+that holds the most commit. It measures the pressure again and discards the next one only if
 the pressure stays, at most one each 2 s. A discard of a suspended tab
 gives back mostly commit (see "Commit, and the limit on live views"), so Nea
 does it only here.
@@ -361,6 +362,16 @@ the memory load of the system went to 93% (a build), with the commit at
 discarded 6 tabs in 11 minutes. The pressure in the usage log stayed at
 Low, because the signal did not go through it. Now the signal only
 suspends and trims.
+
+Before 0.1.47, High discarded whoever filled the commit. On 8 and 9
+December a build and other programs took the commit to 96% to 97% of a
+48 GB limit, while Nea held about 4.4 GB (about 10%) and did not grow. Nea
+discarded ChatGPT and then Notion, about 330 MB: less than 1% of the limit,
+which stopped nothing, and the person found the page loading again. Now,
+when Nea holds less than 25% of the commit in use, High counts as Low: the
+tabs out of sight suspend and none is discarded. If the commit reaches its
+limit anyway, an allocation fails in whichever program asks, a page of Nea
+too; that is not measured.
 
 ## Machines with little RAM
 
@@ -418,6 +429,7 @@ Thus a change of a value changes this page in the same commit.
 | `COMMIT_LOW_PERCENT` | 90 % | Commit of the system for `Pressure::Low` |
 | `COMMIT_HIGH_PERCENT` | 97 % | Commit of the system for `Pressure::High` |
 | `HIGH_PRESSURE_CONFIRM` | 10 s | `Pressure::High` from the commit must stay this long |
+| `DISCARD_SHARE_PERCENT` | 25 % | Part of the commit in use that Nea holds at least for `Pressure::High` to discard |
 | `PRESSURE_DISCARD_EVERY` | 2 s | Under `Pressure::High`, one discard at most this often |
 | `MEASURE_PAGES_EVERY` | 5 s | Under pressure, the commit of each page is measured this often |
 | `PARK_FOR` | 200 ms | Time parked before the suspend |

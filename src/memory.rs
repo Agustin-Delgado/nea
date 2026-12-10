@@ -42,7 +42,9 @@
 //! counts as `Pressure::Low` too. Tabs are discarded only when the commit
 //! stays at its limit (`Pressure::High`), one at a time, the tab that holds
 //! the most commit first, and only while the pressure stays
-//! (`PRESSURE_DISCARD_EVERY`). In both cases the app trims its own working
+//! (`PRESSURE_DISCARD_EVERY`), and only when Nea holds a large part of the
+//! commit in use (`ours_to_answer`): when another program filled it, what a
+//! discard gives back changes nothing, and the person loses a page for it. In both cases the app trims its own working
 //! set (that frees no pages either), and no spare view is made ahead of
 //! time.
 
@@ -198,6 +200,22 @@ impl PressureFilter {
         let since = *self.high_since.get_or_insert(now);
         if now.saturating_duration_since(since) >= HIGH_PRESSURE_CONFIRM { Pressure::High } else { Pressure::Low }
     }
+}
+
+/// The part of the system's commit in use (percent) that Nea and its
+/// engine hold at least before `Pressure::High` discards. Below it the
+/// pressure comes from another program (a build, another app): a discard
+/// gives back a few hundred MB of tens of GB and stops nothing.
+pub const DISCARD_SHARE_PERCENT: u64 = 25;
+
+/// `Pressure::High` stays only when Nea holds at least
+/// `DISCARD_SHARE_PERCENT` of the commit in use (`own` and `in_use` in
+/// bytes); otherwise it is `Pressure::Low`: tabs are suspended, none is
+/// discarded. `own` is 0 before the engine was measured, and then the
+/// pressure stays as it is.
+pub fn ours_to_answer(pressure: Pressure, own: u64, in_use: u64) -> Pressure {
+    let small = own > 0 && own.saturating_mul(100) < in_use.saturating_mul(DISCARD_SHARE_PERCENT);
+    if pressure == Pressure::High && small { Pressure::Low } else { pressure }
 }
 
 /// The live views out of sight that stay at most: the "live tabs limit"

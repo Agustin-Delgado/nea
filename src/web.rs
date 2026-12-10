@@ -17,7 +17,11 @@ use windows::{
                 GetKeyState, GetKeyboardLayout, MAPVK_VK_TO_VSC, MapVirtualKeyExW, ToUnicodeEx, VK_CONTROL, VK_ESCAPE,
                 VK_LCONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
             },
-            WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_APP},
+            WindowsAndMessaging::{
+                GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowRect,
+                GetWindowThreadProcessId, HWND_BOTTOM, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WM_APP,
+            },
         },
     },
     core::{BOOL, HSTRING, Interface, PWSTR, Result},
@@ -55,6 +59,9 @@ pub enum Event {
     NavigationCompleted(u64, bool, i32),
     /// The page of this tab drew a frame on screen after `after_frame`.
     Drawn(u64),
+    /// A capture of the page under its picture ended: whether it showed
+    /// the page (`look::shows_page`).
+    LookProof(u64, bool),
     /// The picture of this tab's page was taken (`App::capture_thumb`).
     Captured(u64),
     /// A page asked for a new window: tab, address, whether a click or a
@@ -122,6 +129,7 @@ impl Event {
             Event::HistoryChanged(_) => &"event:HistoryChanged",
             Event::NavHistory(..) => &"event:NavHistory",
             Event::Drawn(_) => &"event:Drawn",
+            Event::LookProof(..) => &"event:LookProof",
             Event::Captured(_) => &"event:Captured",
             Event::WebMessage(..) => &"event:WebMessage",
             Event::Command(_) => &"event:Command",
@@ -165,6 +173,7 @@ impl Event {
             | Event::HistoryChanged(id)
             | Event::NavHistory(id, ..)
             | Event::Drawn(id)
+            | Event::LookProof(id, _)
             | Event::WebMessage(id, ..)
             | Event::FullScreen(id)
             | Event::ZoomChanged(id, _)
@@ -201,6 +210,8 @@ thread_local! {
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// The commit of each page (its main frame), from the last `measure_pages`.
     static PAGE_COMMIT: RefCell<HashMap<u32, u64>> = RefCell::new(HashMap::new());
+    /// The commit of Nea and all its engine processes, from the last `measure_pages`.
+    static ENGINE_COMMIT: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Measures the commit of each page (refer to `memory::page_commit`). The
@@ -209,14 +220,22 @@ pub fn measure_pages(env: &ICoreWebView2Environment) {
     let Ok(env) = env.cast::<ICoreWebView2Environment13>() else { return };
     let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |result, infos| {
         let Some(infos) = infos.filter(|_| result.is_ok()) else { return Ok(()) };
-        let (renderers, _) = unsafe { engine_processes(&infos) };
-        let pages = crate::memory::page_commit(&renderers, crate::bench::memory::private_bytes);
+        let (renderers, others) = unsafe { engine_processes(&infos) };
+        let private = crate::bench::memory::private_bytes;
+        let total = renderers.iter().map(|(pid, _)| *pid).chain(others).chain([std::process::id()]).map(private).sum();
+        ENGINE_COMMIT.with(|cell| cell.set(total));
+        let pages = crate::memory::page_commit(&renderers, private);
         PAGE_COMMIT.with(|cell| *cell.borrow_mut() = pages);
         Ok(())
     }));
     unsafe {
         let _ = env.GetProcessExtendedInfos(&handler);
     }
+}
+
+/// The commit of Nea and its engine, as `measure_pages` last found it (0 before).
+pub fn engine_commit() -> u64 {
+    ENGINE_COMMIT.with(|cell| cell.get())
 }
 
 /// The commit of each page (its main frame), as `measure_pages` last found it.
@@ -301,6 +320,9 @@ pub struct WebTab {
     /// Left by the person, the view stays visible under the new page until
     /// its picture is taken (`App::leave_view`): a hidden view gives none.
     pub held: bool,
+    /// The child window the engine made for the view (found when it is first
+    /// left, `view_window`), to put it under the new page.
+    pub window: Option<isize>,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
     /// When a middle click or a Ctrl+click on a link started (`link_click`).
@@ -638,6 +660,7 @@ impl WebTab {
                 // A view made visible at zero size (the spare) drew nothing.
                 drawn: false,
                 held: false,
+                window: None,
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
             };
@@ -1059,6 +1082,30 @@ impl WebTab {
         }
     }
 
+    /// Where the view is shown in its parent, if it is.
+    pub fn shown_at(&self) -> Option<RECT> {
+        self.shown
+    }
+
+    /// Puts the view under the other views of its window. Windows stacks
+    /// them in the order the engine made them, and to show one does not
+    /// raise it: a view held for its picture over an older one hid the new
+    /// page for a frame or more.
+    pub fn send_to_back(&self) {
+        let Some(window) = self.window else { return };
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(window as *mut _),
+                Some(HWND_BOTTOM),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
     pub fn hide(&mut self) {
         self.parked = None;
         if self.shown.take().is_some() {
@@ -1247,6 +1294,22 @@ impl WebTab {
     /// Sends `Event::Drawn` when the page has drawn its next frame: two
     /// animation frames, and the first runs only when the view is on
     /// screen again. WebView2 has no event of its own for it.
+    /// Captures the page as the engine has it now and sends
+    /// `Event::LookProof` with whether the page is in it. Returns whether
+    /// the capture started.
+    pub fn capture_proof(&self, id: u64) -> bool {
+        use windows::Win32::System::Com::StructuredStorage::CreateStreamOnHGlobal;
+        let Ok(stream) = (unsafe { CreateStreamOnHGlobal(Default::default(), true) }) else { return false };
+        let kept = stream.clone();
+        let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
+            let len = result.ok().and_then(|_| crate::image::stream_bytes(&kept)).map_or(0, |b| b.len());
+            push(Event::LookProof(id, crate::look::shows_page(len)));
+            Ok(())
+        }));
+        unsafe { self.webview.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler) }
+            .is_ok()
+    }
+
     pub fn after_frame(&self, id: u64) {
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
             push(Event::Drawn(id));
@@ -1573,3 +1636,38 @@ fn match_position(index: i32, count: i32) -> (i32, i32) {
 #[path = "../tests/unit/web.rs"]
 #[rustfmt::skip]
 mod tests;
+
+/// The child window of `parent` that the engine made for a view shown at
+/// `at` (client coordinates of `parent`): the one visible window of the
+/// engine's class at that place that no view has yet (`known`). None when
+/// there is not exactly one.
+pub fn view_window(parent: HWND, at: RECT, known: &[isize]) -> Option<isize> {
+    let mut found = None;
+    unsafe {
+        let mut origin = windows::Win32::Foundation::POINT::default();
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(parent, &mut origin);
+        let mut child = GetWindow(parent, GW_CHILD).ok();
+        while let Some(window) = child {
+            let mut class = [0u16; 32];
+            let length = GetClassNameW(window, &mut class) as usize;
+            let mut rect = RECT::default();
+            let engine = String::from_utf16_lossy(&class[..length]) == "Chrome_WidgetWin_0";
+            if engine
+                && !known.contains(&(window.0 as isize))
+                && IsWindowVisible(window).as_bool()
+                && GetWindowRect(window, &mut rect).is_ok()
+                && rect.left - origin.x == at.left
+                && rect.top - origin.y == at.top
+                && rect.right - origin.x == at.right
+                && rect.bottom - origin.y == at.bottom
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(window.0 as isize);
+            }
+            child = GetWindow(window, GW_HWNDNEXT).ok();
+        }
+    }
+    found
+}

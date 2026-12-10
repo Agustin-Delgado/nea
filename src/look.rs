@@ -74,13 +74,19 @@ pub fn path(dir: &Path, url: &str) -> PathBuf {
     dir.join(key(url))
 }
 
+/// Whether a capture of this many bytes (JPEG) has a page in it. A view
+/// that has not made its surfaces yet gives an empty one.
+pub fn shows_page(len: usize) -> bool {
+    len >= MIN_BYTES
+}
+
 /// Writes a picture (from a worker thread). The first one of a run also
 /// removes the oldest pictures past `KEEP`.
 pub fn save(file: &Path, jpeg: &[u8]) {
     static PRUNED: std::sync::Once = std::sync::Once::new();
     // An empty picture (a view hidden or parked before the engine finished
     // it) is about 1 KB; the plainest page measured was 13 KB.
-    if jpeg.len() < MIN_BYTES {
+    if !shows_page(jpeg.len()) {
         return;
     }
     let Some(dir) = file.parent() else { return };

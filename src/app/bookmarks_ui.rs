@@ -38,6 +38,9 @@ struct Press {
     x: i32,
     y: i32,
     dragging: bool,
+    /// How far into the bookmark the press landed (along the bar): the held
+    /// bookmark keeps that point under the pointer.
+    grab: f32,
 }
 
 #[derive(Default)]
@@ -214,7 +217,9 @@ impl App {
     pub(super) fn bookmark_mouse_down(&mut self, index: usize, x: i32, y: i32) {
         self.close_omnibar();
         self.motion.press(tabbar::HoverKey::Bookmark(index));
-        self.bookmarks.press = Some(Press { index, x, y, dragging: false });
+        let slot = self.layout.bookmarks.items.get(index).copied().unwrap_or_default();
+        let grab = if self.layout.bookmarks.tiles { y - slot.top } else { x - slot.left } as f32;
+        self.bookmarks.press = Some(Press { index, x, y, dragging: false, grab });
         unsafe {
             SetCapture(self.hwnd);
         }
@@ -233,12 +238,37 @@ impl App {
         let to = self.layout.bookmarks.drop_index(x, y).unwrap_or(press.index);
         self.bookmarks.press = Some(Press { index: to, dragging: true, ..press });
         if to != press.index {
+            // The others glide out of its way, from where they are drawn.
+            let before: Vec<_> =
+                self.layout.bookmarks.items.iter().enumerate().map(|(i, r)| self.motion.bookmark_rect(i, *r)).collect();
             self.bookmarks.move_entry(press.index, to);
-            self.relayout_soft();
-        } else if !press.dragging {
-            self.invalidate_strip();
+            self.lay_out();
+            self.motion.bookmarks_moved(press.index, to, &before, &self.layout.bookmarks.items);
         }
+        self.follow_pointer(to, x, y, press.grab);
+        self.invalidate();
         true
+    }
+
+    /// The held bookmark keeps the point it was taken by under the pointer,
+    /// within the bar.
+    fn follow_pointer(&mut self, index: usize, x: i32, y: i32, grab: f32) {
+        let bar = &self.layout.bookmarks;
+        let Some(slot) = bar.items.get(index) else { return };
+        let vertical = bar.tiles;
+        let (pointer, start, end, size) = if vertical {
+            (y, bar.area.top, bar.area.bottom, slot.height())
+        } else {
+            (x, bar.area.left, bar.area.right, slot.width())
+        };
+        let at = (pointer as f32 - grab).clamp(start as f32, (end - size).max(start) as f32);
+        self.motion.lift_bookmark(Some(tabbar::MarkLift { index, at, vertical }), &[]);
+    }
+
+    /// The held bookmark is let go: it glides to its place.
+    fn drop_bookmark(&mut self) {
+        let slots = self.layout.bookmarks.items.clone();
+        self.motion.lift_bookmark(None, &slots);
     }
 
     /// The press ends: a click opens the bookmark, a drag saves the new
@@ -249,8 +279,9 @@ impl App {
             let _ = ReleaseCapture();
         }
         if press.dragging {
+            self.drop_bookmark();
             self.save_bookmark_order();
-            self.invalidate_strip();
+            self.invalidate();
         } else if self.layout.hit(x, y) == Some(Hit::Bookmark(press.index)) {
             self.open_bookmark(press.index, click_target(self.bookmarks.ctrl));
         }
@@ -265,6 +296,7 @@ impl App {
 
     pub(super) fn bookmark_capture_lost(&mut self) {
         if self.bookmarks.press.take().is_some_and(|p| p.dragging) {
+            self.drop_bookmark();
             self.save_bookmark_order();
         }
     }

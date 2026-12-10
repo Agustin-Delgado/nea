@@ -78,9 +78,10 @@ impl App {
         let state = match self.tabs.active_tab().map(|t| &t.live) {
             Some(Live::Ready(web)) => {
                 let (back, forward) = web.can_go();
-                NavState { back, forward, reload: true }
+                let loading = self.tabs.active_tab().is_some_and(|t| t.loading);
+                NavState { back, forward, reload: true, loading }
             }
-            Some(_) => NavState { back: false, forward: false, reload: true },
+            Some(_) => NavState { back: false, forward: false, reload: true, loading: false },
             None => NavState::default(),
         };
         if state != self.nav.state {
@@ -127,6 +128,10 @@ impl App {
             let _ = ReleaseCapture();
         }
         if self.layout.hit(x, y) == Some(Hit::Nav(button)) {
+            if button == NavButton::Reload && self.nav.state.loading {
+                self.stop_active();
+                return true;
+            }
             self.run(match button {
                 NavButton::Back => Command::Back,
                 NavButton::Forward => Command::Forward,
@@ -134,6 +139,17 @@ impl App {
             });
         }
         true
+    }
+
+    /// The X of a load: the page keeps what arrived, as in Chrome.
+    fn stop_active(&mut self) {
+        let Some(tab) = self.tabs.active.and_then(|id| self.tabs.get_mut(id)) else { return };
+        if let Live::Ready(web) = &tab.live {
+            web.stop_loading();
+            tab.loading = false;
+        }
+        self.refresh_nav();
+        self.invalidate();
     }
 
     pub(super) fn nav_capture_lost(&mut self) {

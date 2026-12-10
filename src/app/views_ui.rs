@@ -94,6 +94,7 @@ impl App {
         self.autofill_follow();
         self.place_vault_bar();
         self.refresh_nav();
+        self.look_raise();
         self.place_corners();
     }
 

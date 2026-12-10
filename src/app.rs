@@ -2258,6 +2258,8 @@ impl App {
     fn sleep_tick(&mut self) {
         let raw = system_pressure(self.settings.memory_pressure_percent);
         let pressure = self.filter_pressure(raw, Instant::now());
+        // A discard only where Nea is a large part of the commit in use.
+        let pressure = crate::memory::ours_to_answer(pressure, crate::web::engine_commit(), system_commit_in_use());
         crate::journal::pressure(&format!("{pressure:?}"));
         if crate::journal::sample_due(Instant::now()) {
             crate::journal::sample(self.journal_tabs());
@@ -2592,6 +2594,9 @@ impl App {
                     tab.loading = true;
                     tab.loading_since = Instant::now();
                 }
+                if self.tabs.active == Some(id) {
+                    self.refresh_nav();
+                }
                 self.invalidate();
             }
             Event::NavigationCompleted(id, ok, status) => {
@@ -2613,6 +2618,9 @@ impl App {
                     if ok && records {
                         self.history.record_visit(&tab.url, &tab.title, unix_now());
                     }
+                }
+                if self.tabs.active == Some(id) {
+                    self.refresh_nav();
                 }
                 if ok && self.visible_tabs().contains(&id) {
                     self.capture_thumb(id, true);
@@ -2636,6 +2644,7 @@ impl App {
             }
             Event::NavHistory(id, back, json) => self.on_nav_history(id, back, &json),
             Event::Drawn(id) => self.look_drawn(id),
+            Event::LookProof(id, shown) => self.look_proof(id, shown),
             Event::Captured(id) => self.view_captured(id),
             Event::FindChanged(id) => {
                 if self.mode == Some(Mode::Find) && self.tabs.active == Some(id) {
@@ -4129,6 +4138,17 @@ fn live_webs(tabs: &TabList<WebTab>) -> impl Iterator<Item = (u64, &WebTab)> {
 fn fuzzy_match(query: &str, text: &str) -> bool {
     let mut chars = text.chars().flat_map(char::to_lowercase);
     query.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|q| chars.any(|c| c == q))
+}
+
+/// The commit of the system in use now, in bytes (0 when unknown).
+fn system_commit_in_use() -> u64 {
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe {
+        if GlobalMemoryStatusEx(&mut status).is_err() {
+            return 0;
+        }
+    }
+    status.ullTotalPageFile.saturating_sub(status.ullAvailPageFile)
 }
 
 /// How low the system is on memory and on commit now (`memory::pressure`).
