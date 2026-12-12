@@ -1371,6 +1371,20 @@ impl Omnibar {
         crate::diag::trace(|| "field shown".to_string());
     }
 
+    /// Moves the field out of sight, as it is (its text and focus stay):
+    /// while Windows animates the window to or from maximized, the window on
+    /// screen is not where its rectangle already is.
+    pub fn move_away(&self) {
+        for window in [self.popup, self.backdrop] {
+            if !window.is_invalid() {
+                unsafe {
+                    let _ =
+                        SetWindowPos(window, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+    }
+
     pub fn place(&self, frame: Frame) {
         let m = Metrics::for_frame(self.scale, frame);
         self.metrics.set(m);
@@ -2081,8 +2095,19 @@ fn paint_panel(g: &Painter, rect: RECT, layout: &Layout, m: Metrics, pal: &Palet
 
 /// The palette the field draws with: in the toolbar's pill (`inline`) its
 /// ground is the pill's under the pointer, so opening it changes no colour.
+/// The rows' grounds keep their step from it: in the dark the pill's ground
+/// is the picked row's colour, and the keys moved a pick nobody saw.
 fn ground_for(palette: &Palette, inline: bool) -> Palette {
-    if inline { Palette { field: palette.tab_active, ..*palette } } else { *palette }
+    if !inline {
+        return *palette;
+    }
+    let (from, to) = (palette.field, palette.tab_active);
+    Palette {
+        field: to,
+        selection: palette.selection.rebased(from, to),
+        row_hover: palette.row_hover.rebased(from, to),
+        ..*palette
+    }
 }
 
 /// The search glass in the middle of the pill's left end.

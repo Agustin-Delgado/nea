@@ -921,6 +921,25 @@ pub fn fill_gdi(hdc: HDC, rect: RECT, color: Rgb) {
     }
 }
 
+/// Fills `rect` of `hwnd` with `color` under its child windows too. A
+/// window that clips its children keeps, under a view, whatever was drawn
+/// there before the view came (a picture of another page), and that shows
+/// in the instant that no view covers the place: between the hide of one
+/// view and the first frame of the next.
+pub fn fill_under_children(hwnd: windows::Win32::Foundation::HWND, rect: RECT, color: Rgb) {
+    use windows::Win32::Graphics::Gdi::{DCX_CACHE, DCX_CLIPSIBLINGS, GdiFlush, GetDCEx, ReleaseDC};
+    unsafe {
+        // Without DCX_USESTYLE the window's WS_CLIPCHILDREN does not apply.
+        let hdc = GetDCEx(Some(hwnd), None, DCX_CACHE | DCX_CLIPSIBLINGS);
+        if hdc.is_invalid() {
+            return;
+        }
+        fill_gdi(hdc, rect, color);
+        let _ = GdiFlush();
+        ReleaseDC(Some(hwnd), hdc);
+    }
+}
+
 /// Draws a picture (BGRA with no transparent part, `width` x `height`)
 /// into `rect` with plain GDI: a large picture drawn one time, with no
 /// Direct2D target for all of its area.

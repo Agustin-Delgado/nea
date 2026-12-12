@@ -17,7 +17,7 @@ use std::{cell::RefCell, path::PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{BeginPaint, EndPaint, GdiFlush, PAINTSTRUCT, UpdateWindow},
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
@@ -45,6 +45,15 @@ const TIMER_LOOK_HELD: usize = 0x58;
 /// The longest a left view stays under the new page for its picture. The
 /// engine takes it in a frame or two.
 const HELD_MS: u32 = 300;
+/// A view hidden this long has lost its frame: going back to one that had
+/// been hidden for minutes showed the empty ground for 400 ms (recorded).
+/// Shorter, the frame is often still there, and the picture would only
+/// cover the page for its first frames.
+const HIDDEN_COLD: std::time::Duration = std::time::Duration::from_secs(1);
+const TIMER_INCOMING: usize = 0x5a;
+/// After the new page says it drew (two of its animation frames), the
+/// screen shows that frame this much later; the view left goes under it then.
+const AFTER_INCOMING_MS: u32 = 20;
 /// The longest the picture of a torn tab stays when the page does not say
 /// that it drew: a slow page. The page is left empty after it, as any other.
 const LAUNCH_HOLD_MS: u32 = 6000;
@@ -54,10 +63,18 @@ thread_local! {
     static SAVED_AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
     static PICTURE: RefCell<Option<image::Pixels>> = const { RefCell::new(None) };
+    /// The page's ground, which the place of a picture taken down gets.
+    static GROUND: std::cell::Cell<Option<crate::design::Rgb>> = const { std::cell::Cell::new(None) };
     /// The tab whose picture is up.
     static TAB: RefCell<Option<u64>> = const { RefCell::new(None) };
     /// The file of the picture of a torn tab, while that picture is up.
     static LAUNCH_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The tab just shown under a view left a moment ago, until it draws.
+    static INCOMING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// When the incoming tab was shown, for the trace.
+    static INCOMING_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    /// The held views whose picture came while the new page had not drawn.
+    static CAPTURED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 unsafe extern "system" fn look_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -119,7 +136,18 @@ unsafe extern "system" fn on_held_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
+    if INCOMING.with(|i| i.take()).is_some() {
+        crate::diag::trace(|| "held views released before the new page drew".to_string());
+    }
+    CAPTURED.with(|c| c.borrow_mut().clear());
     super::with_app(|app| app.release_views(None));
+}
+
+unsafe extern "system" fn on_incoming_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+    super::with_app(|app| app.incoming_on_screen());
 }
 
 fn window(owner: HWND) -> Option<HWND> {
@@ -179,10 +207,22 @@ fn hide() {
     TAB.with(|t| *t.borrow_mut() = None);
     PICTURE.with(|p| *p.borrow_mut() = None);
     delete_launch_file();
-    if let Some(hwnd) = WINDOW.with(|w| *w.borrow()) {
-        unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
+    let Some(hwnd) = WINDOW.with(|w| *w.borrow()) else { return };
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return;
         }
+        let mut rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        // The picture was painted into the window's own pixels, and they
+        // stay there under the views: a picture of a tab left long ago
+        // showed between two other tabs (seen in a recording).
+        let (Ok(parent), Some(ground)) = (GetParent(hwnd), GROUND.with(|g| g.get())) else { return };
+        let mut corners = [POINT { x: rect.left, y: rect.top }, POINT { x: rect.right, y: rect.bottom }];
+        windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(parent), &mut corners);
+        let rect = RECT { left: corners[0].x, top: corners[0].y, right: corners[1].x, bottom: corners[1].y };
+        crate::gfx::fill_under_children(parent, rect, ground);
     }
 }
 
@@ -224,9 +264,18 @@ impl App {
         if tab.private {
             return;
         }
+        // A suspended view also has nothing to draw until the engine wakes it,
+        // and a tab with no view has to make one: going back to either showed
+        // the empty ground for 2.8 s (recorded).
+        let making = !matches!(tab.live, Live::Ready(_));
         let cold = match &tab.live {
-            Live::Ready(web) => !web.drawn,
-            _ => false,
+            Live::Ready(web) => {
+                !web.drawn
+                    || web.suspended
+                    || web.is_engine_suspended()
+                    || web.hidden_at.is_some_and(|at| at.elapsed() >= HIDDEN_COLD)
+            }
+            Live::Asleep | Live::Creating => true,
         };
         crate::diag::trace(|| format!("look tab={id} cold={cold} url={}", tab.url));
         if !cold || !look::wanted(&tab.url) {
@@ -247,9 +296,12 @@ impl App {
         let height = (px.height as i32).min(rect.bottom - rect.top);
         PICTURE.with(|p| *p.borrow_mut() = Some(px));
         TAB.with(|t| *t.borrow_mut() = Some(id));
+        GROUND.with(|g| g.set(Some(self.palette.field)));
         show_painted(hwnd, rect.left, rect.top, width as i32, height);
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_LOOK, look::HOLD.as_millis() as u32, Some(on_timer));
+            // A view being made loads its page first: as long as a torn tab's.
+            let hold = if making { LAUNCH_HOLD_MS } else { look::HOLD.as_millis() as u32 };
+            SetTimer(Some(self.hwnd), TIMER_LOOK, hold, Some(on_timer));
         }
     }
 
@@ -267,19 +319,44 @@ impl App {
         }
         match self.tabs.get(id).map(|t| &t.live) {
             Some(Live::Ready(web)) => web.after_frame(id),
-            _ => hide(),
+            // `look_new_view` asks when the view is made.
+            Some(Live::Asleep | Live::Creating) => {}
+            None => hide(),
+        }
+    }
+
+    /// The view of `id` was just made: a picture up for it goes back over
+    /// the new view, until the page draws.
+    pub(super) fn look_new_view(&self, id: u64) {
+        if shown_for() != Some(id) || launch_up() {
+            return;
+        }
+        self.look_raise();
+        if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+            web.after_frame(id);
         }
     }
 
     /// The tab `id` is left: its picture is taken now, as the person last
     /// saw it. A picture from the first seconds on screen is wrong after a
     /// scroll, and the page then moves when it replaces the picture. The
-    /// view stays visible under the new page until the engine has the
-    /// picture (`Event::Captured`): a hidden view gives an empty one.
+    /// view stays visible until the engine has the picture
+    /// (`Event::Captured`): a hidden view gives an empty one.
+    ///
+    /// It stays over the new page until that page has drawn
+    /// (`cover_incoming`), as Chrome keeps the old tab until the new one has
+    /// a frame. A view hidden a moment ago showed, for its first two frames
+    /// on screen, a frame of another page of the same site: going quickly
+    /// from a dark page to a Notion page, a third Notion page, never
+    /// selected, flashed for 33 ms (seen in a recording).
     pub(super) fn leave_view(&mut self, id: u64) {
-        let drawn = matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(web)) if web.drawn);
+        let drawn = matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(web)) if web.drawn && web.presented);
         // A view that did not draw yet would put an empty page over the picture.
+        // `presented` too: left 45 ms after it came back, a view had no frame
+        // yet, and held on top it showed the empty ground over the new page
+        // for up to 200 ms (recorded while switching fast).
         if !drawn || !self.capture_thumb(id, true) {
+            crate::diag::trace(|| format!("no hold tab={id} drawn={drawn}"));
             return;
         }
         // Under the new page, which may be an older view: Windows draws the
@@ -300,15 +377,86 @@ impl App {
             {
                 web.window = crate::web::view_window(parent, at, &known);
             }
-            web.send_to_back();
+            web.bring_to_front();
+            let known = web.window.is_some();
+            crate::diag::trace(|| format!("hold tab={id} window={known}"));
         }
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, HELD_MS, Some(on_held_timer));
         }
     }
 
-    /// `Event::Captured`: a view held for its picture can go.
+    /// Before the tab `id` is shown: a view held there a moment ago is the
+    /// page on screen now, not a view left.
+    pub(super) fn unhold(&mut self, id: u64) {
+        if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
+            web.held = false;
+        }
+        CAPTURED.with(|c| c.borrow_mut().retain(|&t| t != id));
+    }
+
+    /// After the tab `id` is shown: the views held over it stay there until
+    /// its page has drawn (`Event::Drawn`), and at the latest `HELD_MS`.
+    pub(super) fn cover_incoming(&mut self, id: u64) {
+        let shown = matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(web)) if web.is_shown());
+        let held: Vec<u64> =
+            self.tabs.all().filter(|t| matches!(&t.live, Live::Ready(web) if web.held)).map(|t| t.id).collect();
+        if !shown || held.is_empty() {
+            INCOMING.with(|i| i.set(None));
+            return;
+        }
+        INCOMING.with(|i| i.set(Some(id)));
+        INCOMING_AT.with(|i| i.set(Some(std::time::Instant::now())));
+        // Showing the new view does not raise it, but the held ones go over
+        // it again in case it did; the picture and the corners stay on top.
+        for tab in &held {
+            if let Some(Live::Ready(web)) = self.tabs.get(*tab).map(|t| &t.live) {
+                web.bring_to_front();
+            }
+        }
+        self.look_raise();
+        self.place_corners();
+        if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+            web.after_frame(id);
+        }
+    }
+
+    /// `Event::Drawn` of the page just shown: its frame is on screen a moment later.
+    fn incoming_drawn(&self, id: u64) {
+        if INCOMING.with(|i| i.get()) != Some(id) {
+            return;
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_INCOMING_MS, Some(on_incoming_timer));
+        }
+    }
+
+    /// The new page is on screen: the held views go under it, and those whose
+    /// picture already came go.
+    fn incoming_on_screen(&mut self) {
+        let Some(id) = INCOMING.with(|i| i.take()) else { return };
+        if let Some(at) = INCOMING_AT.with(|i| i.take()) {
+            crate::diag::trace(|| format!("held views under tab={id} after {} ms", at.elapsed().as_millis()));
+        }
+        for tab in self.tabs.all() {
+            if let Live::Ready(web) = &tab.live
+                && web.held
+            {
+                web.send_to_back();
+            }
+        }
+        for id in CAPTURED.with(|c| std::mem::take(&mut *c.borrow_mut())) {
+            self.release_views(Some(id));
+        }
+    }
+
+    /// `Event::Captured`: a view held for its picture can go, once the new
+    /// page has drawn.
     pub(super) fn view_captured(&mut self, id: u64) {
+        if INCOMING.with(|i| i.get()).is_some() {
+            CAPTURED.with(|c| c.borrow_mut().push(id));
+            return;
+        }
         self.release_views(Some(id));
     }
 
@@ -334,7 +482,13 @@ impl App {
 
     /// `Event::Drawn`: the page ran its frames; a capture tells whether
     /// they are on screen.
-    pub(super) fn look_drawn(&self, id: u64) {
+    pub(super) fn look_drawn(&mut self, id: u64) {
+        if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
+            && web.shown_at().is_some()
+        {
+            web.presented = true;
+        }
+        self.incoming_drawn(id);
         if shown_for() == Some(id) {
             self.prove_look(id);
         }

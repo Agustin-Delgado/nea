@@ -61,8 +61,10 @@ use windows::{
 use super::{App, Mode, Row, panel_ui::Item, with_app};
 use crate::{
     autofill::{self, Dropdown, Input, Menu},
+    hello::{self, Step},
     omnibox,
     panels::PanelKind,
+    profile_lock::{self, HelloNext},
     shortcuts::Command,
     tabbar::Rect,
     tabs::Live,
@@ -82,6 +84,9 @@ const DEFERRED_SAVE_FAILED: usize = 4;
 const DEFERRED_IMPORT_DONE: usize = 5;
 const DEFERRED_IMPORT_STEP: usize = 6;
 const DEFERRED_COPY: usize = 7;
+/// Hello cannot confirm: the Windows password prompt, outside the app's
+/// borrow (it is modal).
+const DEFERRED_CONFIRM_PASSWORD: usize = 8;
 
 const TIMER_OFFER: usize = 31;
 const TIMER_CLIPBOARD: usize = 32;
@@ -268,7 +273,30 @@ pub(super) struct Vault {
     reveal: Option<Account>,
     /// The account whose copy waits for the Windows identity prompt.
     copy: Option<Account>,
+    /// What waits for Windows Hello's answer, and the number of its request.
+    confirming: Option<(u64, Confirming)>,
+    requests: u64,
 }
+
+/// What a confirmation of the Windows user was asked for.
+#[derive(Clone, Debug)]
+enum Confirming {
+    Reveal(Account),
+    Copy(Account),
+}
+
+impl Confirming {
+    fn message(&self) -> &'static str {
+        match self {
+            Confirming::Reveal(_) => "Confirm your identity to show the saved password.",
+            Confirming::Copy(_) => "Confirm your identity to copy the saved password.",
+        }
+    }
+}
+
+/// Marks the vault's requests among the `WM_APP_LOCK` answers (the lock's
+/// own count from 1 and never get here).
+pub(super) const VAULT_REQUEST: u64 = 1 << 48;
 
 /// The passwords panel while it is open: account names only, plus the one
 /// password shown on request.
@@ -570,13 +598,19 @@ pub(super) fn on_deferred(hwnd: HWND, what: usize) {
         }
         DEFERRED_REVEAL => {
             let Some(account) = with_app(|app| app.vault.reveal.take()).flatten() else { return };
-            let confirmed = confirm_windows_user(hwnd, "Confirm your identity to show the saved password.");
-            with_app(|app| app.vault_reveal(account, confirmed));
+            with_app(|app| app.vault_confirm(Confirming::Reveal(account)));
         }
         DEFERRED_COPY => {
             let Some(account) = with_app(|app| app.vault.copy.take()).flatten() else { return };
-            let confirmed = confirm_windows_user(hwnd, "Confirm your identity to copy the saved password.");
-            with_app(|app| app.vault_copy(account, confirmed));
+            with_app(|app| app.vault_confirm(Confirming::Copy(account)));
+        }
+        DEFERRED_CONFIRM_PASSWORD => {
+            let Some(message) = with_app(|app| app.vault.confirming.as_ref().map(|(_, w)| w.message())).flatten()
+            else {
+                return;
+            };
+            let confirmed = confirm_windows_user(hwnd, message);
+            with_app(|app| app.vault_confirm_done(confirmed));
         }
         DEFERRED_IMPORT => {
             let at = with_app(|app| app.vault.import_at.take()).flatten();
@@ -1223,6 +1257,49 @@ impl App {
             let secret = store.password(&account);
             Done::Copied { account, secret }
         });
+    }
+
+    /// Asks Windows who is there: Hello (PIN, face, finger) when it is set
+    /// up, as the profile lock does; the account password only when it is
+    /// not. The password prompt alone turned down a PIN, so a person who
+    /// confirmed with it read "Windows did not confirm your identity".
+    fn vault_confirm(&mut self, what: Confirming) {
+        self.vault.requests += 1;
+        let request = VAULT_REQUEST | self.vault.requests;
+        self.vault.confirming = Some((request, what));
+        hello::check(self.hwnd, Step::Availability, request);
+    }
+
+    /// What Hello answered for `vault_confirm`.
+    pub(super) fn vault_hello_answer(&mut self, step: Step, request: u64, code: u8) {
+        let Some((asked, what)) = self.vault.confirming.clone() else { return };
+        if asked != request {
+            return;
+        }
+        match step {
+            Step::Availability if profile_lock::hello_available(code) => {
+                hello::verify(self.hwnd, what.message(), request);
+            }
+            Step::Availability => self.vault_password_fallback(),
+            Step::Hello => match profile_lock::after_hello(code) {
+                HelloNext::Verified => self.vault_confirm_done(true),
+                HelloNext::Canceled => self.vault_confirm_done(false),
+                HelloNext::Fallback => self.vault_password_fallback(),
+            },
+            _ => {}
+        }
+    }
+
+    fn vault_password_fallback(&self) {
+        post_deferred(self.hwnd, DEFERRED_CONFIRM_PASSWORD);
+    }
+
+    fn vault_confirm_done(&mut self, confirmed: bool) {
+        match self.vault.confirming.take() {
+            Some((_, Confirming::Reveal(account))) => self.vault_reveal(account, confirmed),
+            Some((_, Confirming::Copy(account))) => self.vault_copy(account, confirmed),
+            None => {}
+        }
     }
 
     fn vault_copy(&mut self, account: Account, confirmed: bool) {

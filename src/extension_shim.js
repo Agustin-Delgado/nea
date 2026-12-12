@@ -51,6 +51,9 @@
     return [...mac].map((b) => b.toString(16).padStart(2, '0')).join('');
   }
   async function tell(tabId, message) {
+    // An extension without the "scripting" permission (Screen Recorder)
+    // cannot reach a page: Nea is simply not told.
+    if (!c.scripting) return undefined;
     const body = JSON.stringify({ ...message, at: Date.now() });
     const signed = { nea: await sign(body), body };
     return within(

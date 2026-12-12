@@ -50,6 +50,8 @@ Two items from Search agree with this language and did not change:
 
 ## Motion
 
+The UI thread runs one step above normal priority (`THREAD_PRIORITY_ABOVE_NORMAL`, as Chromium's UI thread). It draws in software what the pointer moves: a dragged tab or bookmark, the highlight of a menu. With every core busy (an emulator, a build), at normal priority it waited its turn: a menu row took 10 ms at the median, 116 ms at the 95th percentile and 270 ms at worst. One step above normal, 2 ms and 4 ms. The engine's processes keep their priority.
+
 | Item | Duration and curve |
 |---|---|
 | Hover and press on buttons, tabs and rows | 150 ms, `ease-out` (0, 0, 0.2, 1) |

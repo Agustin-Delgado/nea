@@ -403,6 +403,10 @@ impl App {
 
     /// What a prompt answered.
     fn lock_answer(&mut self, step: Step, request: u64, code: u8) {
+        if request & super::vault_ui::VAULT_REQUEST != 0 {
+            self.vault_hello_answer(step, request, code);
+            return;
+        }
         if step == Step::SettingsAvailability {
             self.hello_known(profile_lock::hello_available(code));
             return;

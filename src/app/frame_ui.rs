@@ -429,3 +429,52 @@ impl App {
         }
     }
 }
+
+/// How long Windows animates a window to or from maximized (about 250 ms
+/// measured); the field comes back after it.
+const MAXIMIZE_ANIMATION_MS: u32 = 300;
+const TIMER_FIELD_AFTER_MAXIMIZE: usize = 0x5b;
+
+thread_local! {
+    /// The window was maximized at its last `WM_SIZE`.
+    static WAS_MAXIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The field waits out a maximize or restore animation.
+    static FIELD_AWAY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+unsafe extern "system" fn on_field_after_maximize(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), id);
+    }
+    FIELD_AWAY.with(|a| a.set(false));
+    with_app(|app| app.place_omnibar());
+}
+
+/// Whether the field is out of sight for an animation of the window.
+pub(super) fn field_away() -> bool {
+    FIELD_AWAY.with(|a| a.get())
+}
+
+impl App {
+    /// `WM_SIZE`: going to or from maximized, Windows animates the window
+    /// from one rectangle to the other, and the window already has the new
+    /// one. The field, a window of its own, went at once to the new place
+    /// and stood alone over the desktop, out of the window still growing
+    /// (seen on a laptop). It is out of sight until the animation ends.
+    pub(super) fn field_follows_maximize(&mut self, kind: u32) {
+        use windows::Win32::UI::WindowsAndMessaging::{SIZE_MAXIMIZED, SIZE_MINIMIZED, SetTimer};
+        if kind == SIZE_MINIMIZED {
+            return;
+        }
+        let maximized = kind == SIZE_MAXIMIZED;
+        let changed = WAS_MAXIMIZED.with(|m| m.replace(maximized)) != maximized;
+        if !changed || self.mode.is_none() || !crate::design::animations_enabled() {
+            return;
+        }
+        FIELD_AWAY.with(|a| a.set(true));
+        self.omnibar.move_away();
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_FIELD_AFTER_MAXIMIZE, MAXIMIZE_ANIMATION_MS, Some(on_field_after_maximize));
+        }
+    }
+}

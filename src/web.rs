@@ -19,8 +19,8 @@ use windows::{
             },
             WindowsAndMessaging::{
                 GW_CHILD, GW_HWNDNEXT, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowRect,
-                GetWindowThreadProcessId, HWND_BOTTOM, IsWindowVisible, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WM_APP,
+                GetWindowThreadProcessId, HWND_BOTTOM, HWND_TOP, IsWindowVisible, PostMessageW, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SetWindowPos, WM_APP,
             },
         },
     },
@@ -317,11 +317,19 @@ pub struct WebTab {
     /// The view drew at its full size and keeps what it drew: false for a
     /// view made out of sight and for a parked one (`park`).
     pub drawn: bool,
-    /// Left by the person, the view stays visible under the new page until
-    /// its picture is taken (`App::leave_view`): a hidden view gives none.
+    /// Left by the person, the view stays visible until its picture is
+    /// taken (`App::leave_view`): a hidden view gives none. It covers the
+    /// new page until that page has drawn, then stays under it.
     pub held: bool,
+    /// When the view was hidden: the engine lets go of a hidden view's frame,
+    /// and one shown again after a while has nothing to show until it draws.
+    pub hidden_at: Option<std::time::Instant>,
+    /// Whether the page drew a frame since the view was last made visible
+    /// (`Event::Drawn`). Made visible again, a view has nothing on screen
+    /// until then: its window shows what is under it.
+    pub presented: bool,
     /// The child window the engine made for the view (found when it is first
-    /// left, `view_window`), to put it under the new page.
+    /// left, `view_window`), to put it over or under the new page.
     pub window: Option<isize>,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
@@ -660,6 +668,8 @@ impl WebTab {
                 // A view made visible at zero size (the spare) drew nothing.
                 drawn: false,
                 held: false,
+                hidden_at: None,
+                presented: false,
                 window: None,
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
@@ -971,6 +981,7 @@ impl WebTab {
             let was_parked = self.parked.take().is_some();
             let waking = self.shown.is_none() || was_parked || was_suspended;
             if waking {
+                self.presented = false;
                 // Make visible before resizing when waking from suspend/park:
                 // resizing a hidden/suspended WebView2 first can leave its
                 // compositor swapchain stuck blank white.
@@ -989,6 +1000,7 @@ impl WebTab {
             }
             self.shown = Some(bounds);
             self.drawn = true;
+            self.hidden_at = None;
         }
     }
 
@@ -1106,9 +1118,28 @@ impl WebTab {
         }
     }
 
+    /// Puts the view over the other views of its window (refer to
+    /// `App::leave_view`: a view left a moment ago covers the new page until
+    /// that page has drawn).
+    pub fn bring_to_front(&self) {
+        let Some(window) = self.window else { return };
+        unsafe {
+            let _ = SetWindowPos(
+                HWND(window as *mut _),
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
     pub fn hide(&mut self) {
         self.parked = None;
         if self.shown.take().is_some() {
+            self.hidden_at = Some(std::time::Instant::now());
             unsafe {
                 let _ = self.controller.SetIsVisible(false);
             }

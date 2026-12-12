@@ -103,6 +103,28 @@ that navigation a renderer that has a limit. The next trim sets the limits
 again. Each trim also removes the limit of a renderer that no longer
 serves only suspended pages.
 
+A renderer whose pages are all suspended is not always still: a worker,
+a frame of another site or a timer can run in it. Under the limit, each
+page that it touches goes out of its working set and comes back, again
+and again. In 0.1.47, 10 heavy sites with no input took 55,000 page
+faults a second and used 2 to 7 cores; with no limit, the same renderers
+used 2 % of one core. Since 0.1.48 a thread examines each renderer with a
+limit once a second (`BUSY_CHECK`). A renderer that takes more than
+`BUSY_FAULTS_PER_SECOND` page faults in a second loses its limit and gets
+none again until Nea removes all the limits (see above): the trims still
+give its working set back.
+
+The threshold comes from a measure of each renderer of 20 heavy sites
+(the 10 of the README, two times each) with 0.1.47, 60 s after 90 s with
+no input. Two renderers took 15,273 and 10,367 page faults a second and
+used 137 % and 58 % of one core: the two YouTube tabs, whose home page
+plays a muted video that went on in the sleeping tab. The other 19 took
+421 page faults a second at most, for 2 % of one core at most, and most
+took less than 150. A first threshold of 100 faults a second took the
+limit off 20 of 21 renderers within 3 s, and the private working set at
+rest went from 60-78 MB to 87-115 MB. At 2,000 only the renderers that
+really run lose their limit.
+
 The engine can refuse a suspend. Then the view stays awake for Nea, and
 Nea tries again after 30 s.
 
@@ -441,6 +463,7 @@ Thus a change of a value changes this page in the same commit.
 | `AWAKE_TABS` | 3 | Views out of sight that stay awake before the "suspend" time |
 | `KEEP_SURFACE_TABS` | 4 | With no pressure and a "suspend" setting above 0, suspended views that are not parked and keep their GPU surfaces (at Low every view is parked) |
 | `FROZEN_LIMIT` | 4 MB | Hard working set limit of a renderer with only suspended pages |
+| `BUSY_FAULTS_PER_SECOND` | 2000 | Page faults in a second that take the limit off a renderer (it runs) |
 | `suspend_after_secs` | 0 | Setting: seconds out of sight before the suspend |
 | `discard_after_mins` | 0 | Setting: minutes out of sight before a discard (0: never) |
 | `live_tabs_limit` | 0 | Setting: live views out of sight at most (0: no limit) |
@@ -571,6 +594,8 @@ real sites change from day to day, so compare only the columns of one day.
 | 2026-12-01 (later) | 0.1.33 | 218 | 31 | 53 | 20 |
 | 2026-12-08 | development build after 0.1.45 | 107 | 23 | 60 | 16 |
 | 2026-12-09 | 0.1.46 (built from the tag) | 133 | 32.5 | 59.7 | 14.4 |
+| 2026-12-12 | 0.1.47 (published) | not measured | not measured | 81.1 | 13.8 |
+| 2026-12-12 | 0.1.48 (release build) | not measured | not measured | 69.5 | 14.9 |
 
 The 218 MB of 0.1.33 (heavy, open) was not reproduced on 2026-12-08 and
 its cause is not known: that day the build after 0.1.45 gave 102.9 to
@@ -1362,3 +1387,30 @@ Runs that count, MB (the median is in bold):
   minimized window had 4 MB.
 - Not measured: the other browsers on this day, a published `nea.exe`, any
   pressure (Low or High), and a second run of the light pages.
+
+### 2026-12-12: release 0.1.48 against 0.1.47
+
+`tools/measure.ps1`, one run of each scenario with each version, one version
+after the other on the same day. 0.1.47 is the published `nea.exe`. The
+idle light pages had three runs of each version, in turns. Other programs
+used 30 to 100 % of the processor during the runs (`node` and headless
+Chromium processes that the test did not start).
+
+| Scenario | 0.1.47 (MB) | 0.1.48 (MB) |
+|---|---:|---:|
+| The app with no views | 5.9 | 6.0 |
+| One blank tab | 122.7 | 119.0 |
+| A light page | 128.5 | 137.4 |
+| A heavy page, with blocking | 322.1 | 299.2 |
+| 20 tabs, 19 discarded by a command | 174.7 | 184.9 |
+| 20 light pages, open | 81.1 | 69.5 |
+| 20 light pages, 5 min with no input | 6.9, 16.8, 13.8 (**13.8**) | 14.9, 13.4, 15.1 (**14.9**) |
+| Start with a session of 50 tabs | 124.1 | 121.6 |
+
+- No scenario is out of the spread of the other version. The first idle run
+  of 0.1.47 (6.9 MB) is the only one far from the others.
+- Start (`tools/compare.py startup`, median of 7 starts): 924.5 and 934.1 ms
+  with 0.1.47, 939.9 and 942.9 ms with 0.1.48. Single starts went from 886
+  to 1002 ms. Speedometer 3.1 went down in each run, whatever the version:
+  17.4 (0.1.47), 17.0 (0.1.48), 16.5 (0.1.47), 16.2 (0.1.48).
+- Not measured: the 20 heavy sites, the other browsers, any pressure.

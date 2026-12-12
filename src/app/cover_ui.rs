@@ -163,6 +163,11 @@ impl App {
                     return;
                 }
                 self.sight_changed(Sight::Cover { covered: false });
+                // The pictures stay in the window's pixels under the views,
+                // and showed in a tab change (refer to `fill_under_children`).
+                let c = self.layout.content;
+                let content = RECT { left: c.left, top: c.top, right: c.right, bottom: c.bottom };
+                crate::gfx::fill_under_children(self.hwnd, content, self.palette.field);
                 self.cover.pictures = Vec::new();
                 self.cover.wanted = 0;
                 if let Ok(mut ready) = PICTURES.lock() {

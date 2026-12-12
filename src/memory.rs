@@ -61,7 +61,7 @@ use windows::Win32::{
             LowMemoryResourceNotification, QUOTA_LIMITS_HARDWS_MAX_DISABLE, QUOTA_LIMITS_HARDWS_MAX_ENABLE,
             QUOTA_LIMITS_HARDWS_MIN_DISABLE, SetProcessWorkingSetSizeEx,
         },
-        ProcessStatus::EmptyWorkingSet,
+        ProcessStatus::{EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::{
             GetCurrentProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
             WaitForSingleObject,
@@ -534,6 +534,88 @@ const FROZEN_MINIMUM: usize = 256 << 10;
 /// removed: a trim that started before a removal sets no limit.
 static LIMITED: std::sync::Mutex<(Vec<u32>, u64)> = std::sync::Mutex::new((Vec::new(), 0));
 
+/// A renderer under `FROZEN_LIMIT` that takes more page faults than this in
+/// a second still runs (a worker, a frame of another site, a timer). Under
+/// the limit, each page it touches goes out and comes back: 10 heavy tabs
+/// used 2 to 7 cores this way, with 55,000 faults a second (0.1.47), and 2 %
+/// of one core with no limit. Such a renderer loses its limit; the trims
+/// still give its working set back from time to time. A still renderer
+/// under the limit also faults, up to some hundreds a second for 2 % of one
+/// core at most: it keeps its limit. The two that burned the cores (a
+/// muted video that played on in a sleeping tab) took 10,000 and 15,000.
+pub const BUSY_FAULTS_PER_SECOND: u32 = 2_000;
+/// How often the limited renderers are examined.
+const BUSY_CHECK: Duration = Duration::from_secs(1);
+
+/// The renderers that lost their limit because they run. They get no limit
+/// again until `unlimit_renderers`.
+static BUSY: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+/// A thread examines the limited renderers (`watch_limits`).
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a renderer under the limit runs: from its page faults at two
+/// times.
+pub fn busy_under_limit(faults_before: u32, faults_now: u32, elapsed: Duration) -> bool {
+    let seconds = elapsed.as_secs_f64().max(0.001);
+    f64::from(faults_now.wrapping_sub(faults_before)) / seconds > f64::from(BUSY_FAULTS_PER_SECOND)
+}
+
+/// The count of page faults of a process since it started.
+fn page_faults(pid: u32) -> Option<u32> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut counters =
+            PROCESS_MEMORY_COUNTERS { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+        let read = K32GetProcessMemoryInfo(process, &mut counters, counters.cb).as_bool();
+        let _ = windows::Win32::Foundation::CloseHandle(process);
+        read.then_some(counters.PageFaultCount)
+    }
+}
+
+/// Starts the thread that takes the limit off each renderer that runs
+/// under it (`busy_under_limit`), if it does not run. The thread stops when
+/// no renderer has a limit.
+fn watch_limits() {
+    if WATCHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let started = std::thread::Builder::new().name("limit watch".into()).spawn(|| {
+        let mut seen: HashMap<u32, (u32, Instant)> = HashMap::new();
+        loop {
+            std::thread::sleep(BUSY_CHECK);
+            let Ok(mut limited) = LIMITED.lock() else { break };
+            if limited.0.is_empty() {
+                WATCHING.store(false, std::sync::atomic::Ordering::SeqCst);
+                break;
+            }
+            let mut release = Vec::new();
+            for &pid in &limited.0 {
+                let Some(faults) = page_faults(pid) else { continue };
+                let now = Instant::now();
+                if let Some(&(before, at)) = seen.get(&pid)
+                    && busy_under_limit(before, faults, now - at)
+                {
+                    release.push(pid);
+                }
+                seen.insert(pid, (faults, now));
+            }
+            limited.0.retain(|pid| !release.contains(pid));
+            seen.retain(|pid, _| limited.0.contains(pid));
+            drop(limited);
+            if let Ok(mut busy) = BUSY.lock() {
+                busy.extend(&release);
+            }
+            for pid in release {
+                crate::diag::trace(|| format!("limit {pid}: removed, the renderer runs"));
+                remove_limit(pid);
+            }
+        }
+    });
+    if started.is_err() {
+        WATCHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The count of `LIMITED` now. Read before the processes are listed.
 pub fn limit_epoch() -> u64 {
     LIMITED.lock().map_or(0, |l| l.1)
@@ -545,6 +627,10 @@ pub fn limit_epoch() -> u64 {
 pub fn limit_process(pid: u32, epoch: u64) {
     let Ok(mut limited) = LIMITED.lock() else { return };
     if limited.1 != epoch {
+        return;
+    }
+    if BUSY.lock().is_ok_and(|busy| busy.contains(&pid)) {
+        trim_process(pid);
         return;
     }
     unsafe {
@@ -562,6 +648,7 @@ pub fn limit_process(pid: u32, epoch: u64) {
         let _ = windows::Win32::Foundation::CloseHandle(process);
         if set.is_ok() && !limited.0.contains(&pid) {
             limited.0.push(pid);
+            watch_limits();
         }
     }
 }
@@ -573,6 +660,9 @@ pub fn limit_process(pid: u32, epoch: u64) {
 pub fn unlimit_renderers() {
     let Ok(mut limited) = LIMITED.lock() else { return };
     limited.1 += 1;
+    if let Ok(mut busy) = BUSY.lock() {
+        busy.clear();
+    }
     for pid in limited.0.drain(..) {
         remove_limit(pid);
     }

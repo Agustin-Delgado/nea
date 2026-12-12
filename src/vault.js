@@ -24,7 +24,11 @@
   };
   const scopeOf = (el) => (el && (el.form || (el.closest && el.closest('form')))) || document;
   const passwords = (root) => Array.from(root.querySelectorAll('input[type=password]')).filter(visible);
-  const tagged = (el) => /\b(username|email)\b/.test(el.autocomplete || '');
+  // A login's user field keeps its own autocomplete value here once this
+  // script turns the engine's suggestions off on it (`quiet`).
+  const own = new WeakMap();
+  const autocompleteOf = (el) => (own.has(el) ? own.get(el) : el.autocomplete || '');
+  const tagged = (el) => /\b(username|email)\b/.test(autocompleteOf(el));
 
   // The user name of a password field: the one marked as such, else the
   // last text field before it, else the first one of its form.
@@ -40,6 +44,15 @@
     return before || shown[0] || null;
   };
   const looksLikeUsername = (el) => isText(el) && (tagged(el) || passwords(scopeOf(el)).length > 0);
+  // The engine keeps what was typed in a field and lists it under the field
+  // (its form history): on a login's user field that list opened on top of
+  // the app's list of accounts. Off on that field, before the engine asks
+  // (mousedown and focus come first). A password field shows none.
+  const quiet = (el) => {
+    if (!looksLikeUsername(el) || own.has(el)) return;
+    own.set(el, el.autocomplete || '');
+    el.setAttribute('autocomplete', 'off');
+  };
 
   // A login that stays on the same document (a single-page app) is over
   // when its password field goes away.
@@ -115,6 +128,7 @@
     if (e.target === anchor) dismiss();
   }, true);
   document.addEventListener('mousedown', (e) => {
+    if (e.isTrusted) quiet(e.target);
     if (e.target !== anchor) dismiss();
   }, true);
   window.addEventListener('scroll', dismiss, true);
@@ -135,6 +149,7 @@
     if (button) capture(scopeOf(button));
   }, true);
   document.addEventListener('focusin', (e) => {
+    if (e.isTrusted) quiet(e.target);
     if (e.isTrusted && lastKey === 'Tab' && (isPassword(e.target) || looksLikeUsername(e.target))) offer(e.target);
   }, true);
 

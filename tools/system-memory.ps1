@@ -66,6 +66,12 @@
   How long to measure the rest, in seconds, one sample each 60 s. Default
   300.
 
+.PARAMETER ShieldCache
+  A folder with the filter lists of an earlier run (the files of the
+  folder `shield` of a profile). The script copies them and does not
+  download them. Without it, a preparation run downloads them. A run
+  without the lists would measure other pages (more ads load), so the
+  script stops when it cannot get them.
 .PARAMETER Edge
   Also measure Edge, after Nea, with the same pages.
 
@@ -79,6 +85,7 @@ param(
     [string]$Tools = $PSScriptRoot,
     [Parameter(Mandatory)][string]$Out,
     [int]$IdleSec = 300,
+    [string]$ShieldCache = '',
     [switch]$Edge
 )
 $ErrorActionPreference = 'Stop'
@@ -192,24 +199,32 @@ function Stop-Nea($run) {
 Add-Sample 'none' 'baseline' { @() }
 
 # The filter lists, one time, as tools\measure.ps1 does.
+$listsDir = ''
+$ownLists = $false
+if ($ShieldCache) {
+    if (-not (Test-Path (Join-Path $ShieldCache 'updated'))) { throw "no filter lists in $ShieldCache" }
+    $listsDir = $ShieldCache
+} else {
 $prep = Start-Nea ''
-$shieldCache = ''
 try {
     $tab = (Invoke-Nea open @{ url = 'about:blank' }).tab
     Invoke-Nea wait @{ tab = $tab; timeout_ms = 20000 } -NoThrow | Out-Null
     $stamp = Join-Path $prep.Dir 'shield\updated'
-    $deadline = (Get-Date).AddSeconds(90)
+    $deadline = (Get-Date).AddSeconds(240)
     while (-not (Test-Path $stamp) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     if (Test-Path $stamp) {
-        $shieldCache = New-TempDir 'nea-sysmem-shield'
-        Get-ChildItem -LiteralPath (Join-Path $prep.Dir 'shield') -File | Where-Object { $_.Extension -ne '.tmp' } | Copy-Item -Destination $shieldCache
-    } else { Write-Host 'filter lists not downloaded: built-in list only' }
+        $listsDir = New-TempDir 'nea-sysmem-shield'
+        $ownLists = $true
+        Get-ChildItem -LiteralPath (Join-Path $prep.Dir 'shield') -File | Where-Object { $_.Extension -ne '.tmp' } | Copy-Item -Destination $listsDir
+    }
 } finally { Stop-Nea $prep }
+if (-not $listsDir) { throw 'filter lists not downloaded in 240 s: a run with the built-in list only measures other pages' }
+}
 
 Start-Sleep -Seconds 5
 Add-Sample 'none' 'baseline-2' { @() }
 
-$run = Start-Nea $shieldCache
+$run = Start-Nea $listsDir
 try {
     $neaPid = [uint32]$run.Process.Id
     $late = 0
@@ -232,7 +247,7 @@ try {
     Write-Host "Nea tabs: $live"
     Add-Sample 'Nea' 'after-state-request' { @($neaPid) } $neaPid
 } finally { Stop-Nea $run }
-if ($shieldCache) { Remove-Item -Recurse -Force -LiteralPath $shieldCache -ErrorAction SilentlyContinue }
+if ($ownLists) { Remove-Item -Recurse -Force -LiteralPath $listsDir -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 15
 Add-Sample 'none' 'after-nea-closed' { @() }
 

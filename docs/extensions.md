@@ -101,6 +101,11 @@ The result: when Claude acts on a tab, Nea shows that tab, as Chrome does with
 "put in front". If the person goes to another tab, the next action of Claude
 shows the tab again.
 
+The script reaches a page with `scripting.executeScript`. An extension
+without the `scripting` permission (Screen Recorder, for example) cannot
+do that, so the script tells Nea nothing for it. Such an extension does
+not drive tabs, so it loses nothing.
+
 The puzzle piece menu starts with the extensions. A click on one does what
 a click on its toolbar button does in Chrome. The same occurs with a click
 on the initial of a pinned extension. "Manage extensions" has, for each

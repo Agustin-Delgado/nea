@@ -40,6 +40,13 @@ impl Rgb {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
         Rgb(m(self.0, other.0), m(self.1, other.1), m(self.2, other.2))
     }
+
+    /// The same step from `to` that `self` is from `from`: a shade kept
+    /// apart from its ground when the ground changes.
+    pub fn rebased(self, from: Rgb, to: Rgb) -> Rgb {
+        let m = |c: u8, f: u8, t: u8| (t as i16 + c as i16 - f as i16).clamp(0, 255) as u8;
+        Rgb(m(self.0, from.0, to.0), m(self.1, from.1, to.1), m(self.2, from.2, to.2))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

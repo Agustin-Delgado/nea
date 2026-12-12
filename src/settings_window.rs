@@ -16,7 +16,8 @@ use windows::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT, MapWindowPoints, PAINTSTRUCT,
-            RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow, SetBkColor, SetTextColor,
+            RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkColor,
+            SetTextColor,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
@@ -495,11 +496,29 @@ fn show_page(page: usize) {
         return;
     };
     unsafe {
+        // Each show or hide repainted the window and its controls at once:
+        // 94 of them took 35-70 ms and drew every button twice (measured).
+        // Frozen, the page is drawn once, at the end.
+        SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), None);
         for ((child, _), on) in children.iter().zip(&pages) {
             let shown = on.is_none_or(|p| p == page);
             let _ = ShowWindow(*child, if shown { SW_SHOWNA } else { SW_HIDE });
         }
-        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), None);
+        // Drawn control by control, the page came together over 100 ms on
+        // screen: empty boxes, and the last page's buttons still in place
+        // (recorded). Composited, the window and its controls are drawn
+        // off screen and shown at once; only for this paint, as a hover
+        // composited would redraw every control.
+        // WS_CLIPCHILDREN is off for it: with it, the controls skip the
+        // off-screen pass.
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let clip = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, clip & !(WS_CLIPCHILDREN.0 as isize));
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_COMPOSITED.0 as isize);
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, clip);
     }
 }
 
