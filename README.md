@@ -209,13 +209,6 @@ Windows 11 and almost all updated Windows 10 installations include it.
    [latest release](https://github.com/Agustin-Delgado/nea/releases/latest).
 2. Run it.
 
-Or install it with [winget](https://learn.microsoft.com/windows/package-manager/)
-(after the package is accepted):
-
-```powershell
-winget install nea
-```
-
 Nea runs from where it is, as a portable app. Your data goes to
 `%APPDATA%\Nea`. A portable `nea.exe` writes to the registry, for the current
 user only, in two cases: when you select **Make Nea the default…** (it adds
