@@ -3242,11 +3242,18 @@ impl App {
             .into_iter()
             .find(|(pane_id, _)| *pane_id == id)
             .map_or_else(|| self.layout.content.win(), |(_, r)| r);
+        let url = self.tabs.get(id).map(|t| t.url.clone()).unwrap_or_default();
         match self.tabs.get_mut(id).map(|t| &mut t.live) {
             Some(Live::Asleep) => {
                 self.show_active();
             }
             Some(Live::Ready(web)) => {
+                if web::never_loaded(&web.source(), &url) {
+                    crate::diag::trace(|| format!("reload tab={id}: the view has no page, it loads the address"));
+                    web.show(bounds);
+                    web.navigate(&url);
+                    return;
+                }
                 if hard && repeated {
                     self.discard(id);
                     self.show_active();

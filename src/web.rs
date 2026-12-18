@@ -1666,6 +1666,14 @@ fn tracking_level(block_trackers: bool) -> COREWEBVIEW2_TRACKING_PREVENTION_LEVE
     }
 }
 
+/// Whether a view still has its empty first page while its tab has a web
+/// address: its first load stopped, and the view never got a page. A reload
+/// of that page shows nothing (Notion, after an extension reload at start:
+/// F5 loaded `about:blank` again in 3 ms).
+pub fn never_loaded(source: &str, url: &str) -> bool {
+    source == "about:blank" && (url.starts_with("https://") || url.starts_with("http://"))
+}
+
 /// Whether a failed `NavigationCompleted` is a real failure worth logging
 /// (not a normal cancellation such as a download redirect or leaving an
 /// internal page mid-load).

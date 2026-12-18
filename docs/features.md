@@ -61,6 +61,13 @@ A reload keeps the page on screen until the new page draws, also when F5
 is pressed many times. Two hard reloads (Ctrl+F5) in 3 s make the view of
 the tab again: that is the recovery for a page that stays blank.
 
+When the first load of a tab ends with no page (status 9: the load
+stopped, or the server sent no content), the view keeps its empty first
+page (`about:blank`) and the tab keeps its address. A reload then loads
+that address. Before, F5 loaded the empty page again: Notion stayed black
+after a start, and each F5 ended in 12 ms with nothing on screen. The trace
+tells it: `reload tab=N: the view has no page, it loads the address`.
+
 The gear opens Settings and is always visible:
 
 - Tab strip on top: at the end of the tab strip, at the right of the
