@@ -39,6 +39,11 @@ use crate::{
     webstore::{self, Answer, StoreRequest},
 };
 
+/// How long after the last start reload of an extension a failed page load
+/// loads again: the stopped load ends a few milliseconds after the
+/// extension comes back.
+const CUT_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Asks the window to do something that opens a modal dialog (a folder
 /// picker, a confirmation) once the app is no longer borrowed.
 pub(super) const WM_APP_EXTENSION_ACTION: u32 = WM_APP + 41;
@@ -94,6 +99,17 @@ pub(super) struct Extensions {
     /// them off the page while it unloads, and they go back once it is in.
     restore: Vec<(String, Vec<(u64, String)>)>,
     synced: bool,
+    /// Folders whose shim changed at start: the engine still runs the code
+    /// it loaded before, so they load again, with no notice.
+    reload: Vec<String>,
+    quiet: Vec<String>,
+    /// Until when a page load that fails loads again: a reload of an
+    /// extension stops the loads that are in progress. At the first start
+    /// of a new Nea, the load of the first tab stopped (status 9) 5 ms
+    /// after its extension came back.
+    cut_until: Option<std::time::Instant>,
+    /// The tabs that loaded again: one time each.
+    reloaded_tabs: Vec<u64>,
     /// Out-of-sight tabs that send a click on an extension's button.
     button_tabs: Vec<u64>,
     /// The engine's tab id of each tab, as the extensions know them.
@@ -109,12 +125,12 @@ impl Extensions {
     pub(super) fn load() -> Self {
         let registry = Registry::load();
         extensions::sweep(&registry);
-        extensions::apply_shims(&registry);
+        let reload = extensions::apply_shims(&registry);
         // A held list (the file could not be read) is not saved this run.
         let notice = crate::storage::is_held(&extensions::registry_path()).then(|| {
             "The list of extensions could not be read. Changes are not saved until the next start.".to_owned()
         });
-        Self { registry, notice, ..Default::default() }
+        Self { registry, notice, reload, ..Default::default() }
     }
 }
 
@@ -393,6 +409,27 @@ impl App {
         extension_host::add(webview, path);
     }
 
+    /// Loads a tab's page again when the start reload of an extension
+    /// stopped its load (`Event::NavigationCompleted` with `ok` false).
+    /// A cancel (a download, the person stops it) is not a failure, and
+    /// does not load again.
+    pub(super) fn load_again_if_cut(&mut self, id: u64, ok: bool, status: i32) -> bool {
+        let cutting = !self.extensions.quiet.is_empty()
+            || self.extensions.cut_until.is_some_and(|until| std::time::Instant::now() < until);
+        if ok || !cutting || self.extensions.reloaded_tabs.contains(&id) {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(id) else { return false };
+        let Live::Ready(web) = &tab.live else { return false };
+        if !crate::web::is_real_navigation_failure(ok, status, &tab.url) {
+            return false;
+        }
+        crate::diag::trace(|| format!("load again tab={id} status={status}: an extension reload stopped it"));
+        web.navigate(&tab.url);
+        self.extensions.reloaded_tabs.push(id);
+        true
+    }
+
     /// Tabs on one of the extension's pages: (tab, address).
     fn extension_tabs(&self, engine_id: &str) -> Vec<(u64, String)> {
         let prefix = format!("chrome-extension://{engine_id}/");
@@ -431,12 +468,24 @@ impl App {
                         self.load_folder(&webview, &path);
                     }
                 }
+                for path in std::mem::take(&mut self.extensions.reload) {
+                    if !self.extensions.adding.contains(&path) && self.extensions.registry.find_path(&path).is_some() {
+                        crate::diag::trace(|| format!("extension reload {path}"));
+                        self.extensions.quiet.push(path.clone());
+                        self.load_folder(&webview, &path);
+                    }
+                }
                 extension_host::apply(&webview, plan.enable, plan.remove);
                 self.extensions.registry.save();
             }
             HostEvent::Listed(Err(error)) => self.extension_notice(format!("Extensions: {error}")),
             HostEvent::Added(path, result) => {
                 self.extensions.adding.retain(|p| *p != path);
+                let quiet = self.extensions.quiet.iter().position(|p| *p == path);
+                let quiet = quiet.map(|at| self.extensions.quiet.remove(at)).is_some();
+                if quiet && self.extensions.quiet.is_empty() {
+                    self.extensions.cut_until = Some(std::time::Instant::now() + CUT_GRACE);
+                }
                 if let Some(at) = self.extensions.restore.iter().position(|(p, _)| *p == path) {
                     let (_, open) = self.extensions.restore.remove(at);
                     for (id, url) in open {
@@ -458,7 +507,9 @@ impl App {
                             extension_host::apply(&webview, vec![(id, false)], Vec::new());
                         }
                         self.save_extensions();
-                        self.extension_notice(format!("Extension ready: {name}"));
+                        if !quiet {
+                            self.extension_notice(format!("Extension ready: {name}"));
+                        }
                     }
                     Err(error) => {
                         let name = self.extensions.registry.extensions[index].name.clone();

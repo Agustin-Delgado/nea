@@ -32,10 +32,15 @@ const SHOW_WITHIN_MS: u64 = 3000;
 /// message that carries it: Nea never trusts a key that anybody can know.
 const NO_TOKEN: &str = "no-random-key";
 
-/// A secret of this run of Nea, written into the shim: the key that signs
-/// its messages. 128 bits from the system generator (CNG, the one that
-/// `crx.rs` uses for its hashes). Pages cannot read the shim (it is not a
-/// web-accessible file of the extension).
+/// The secret written into the shim: the key that signs its messages.
+/// 128 bits from the system generator (CNG, the one that `crx.rs` uses for
+/// its hashes), made once and kept in `extension-key` of the data folder.
+/// Pages cannot read the shim (it is not a web-accessible file of the
+/// extension), and the key is no more exposed in that file than in the
+/// shim itself. It must stay the same between runs: the engine keeps the
+/// worker it loaded and does not read the shim again until the extension
+/// is reloaded (`apply` says when). A new key for each run left the old
+/// key in the worker, and every message was refused.
 ///
 /// If the generator fails (it does not, in practice), the answer is
 /// `NO_TOKEN`: no message of the shim is accepted, so the extension cannot
@@ -43,7 +48,23 @@ const NO_TOKEN: &str = "no-random-key";
 /// works. It is never a guessable key.
 pub fn token() -> &'static str {
     static TOKEN: OnceLock<String> = OnceLock::new();
-    TOKEN.get_or_init(|| token_text(random_bytes()))
+    TOKEN.get_or_init(|| kept_token(&crate::storage::data_dir().join("extension-key"), random_bytes))
+}
+
+/// The key kept in `path`; a new one is made and kept when there is none
+/// or it is not a key. A key made from no random bytes is never kept.
+fn kept_token(path: &Path, draw: impl FnOnce() -> Option<[u8; 16]>) -> String {
+    if let Ok(text) = fs::read_to_string(path) {
+        let text = text.trim();
+        if text.len() == 32 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return text.to_string();
+        }
+    }
+    let text = token_text(draw());
+    if text != NO_TOKEN {
+        let _ = fs::write(path, &text);
+    }
+    text
 }
 
 fn random_bytes() -> Option<[u8; 16]> {
@@ -153,13 +174,17 @@ pub fn with_tag(html: &str) -> Option<String> {
 }
 
 /// Puts the shim in an extension folder. The shim file is written each
-/// time, so a new Nea brings its new shim.
-pub fn apply(folder: &Path) -> Result<(), String> {
+/// time, so a new Nea brings its new shim. True when a file changed: the
+/// engine reads the files only when it loads the extension, so it must
+/// load it again.
+pub fn apply(folder: &Path) -> Result<bool, String> {
+    let changed = std::cell::Cell::new(false);
     let write = |name: &str, text: &str| -> Result<(), String> {
         let path = folder.join(name);
         if fs::read_to_string(&path).ok().as_deref() == Some(text) {
             return Ok(());
         }
+        changed.set(true);
         fs::write(&path, text).map_err(|e| format!("cannot write {name}: {e}"))
     };
     let manifest_path = folder.join("manifest.json");
@@ -171,17 +196,18 @@ pub fn apply(folder: &Path) -> Result<(), String> {
         write(WORKER_FILE, &worker_source(&original, module))?;
         write("manifest.json", &text)?;
     }
-    let Ok(entries) = fs::read_dir(folder) else { return Ok(()) };
+    let Ok(entries) = fs::read_dir(folder) else { return Ok(changed.get()) };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("html"))
             && !path.ends_with(ACTION_PAGE)
             && let Some(html) = fs::read_to_string(&path).ok().and_then(|html| with_tag(&html))
         {
+            changed.set(true);
             let _ = fs::write(&path, html);
         }
     }
-    Ok(())
+    Ok(changed.get())
 }
 
 #[cfg(all(test, nea_tests))]

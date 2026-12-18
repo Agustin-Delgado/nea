@@ -99,6 +99,18 @@ impl App {
     }
 
     /// The round corners over the pages on screen, on top of their views.
+    /// The radii of the card's corners for a page at `rect` (none when the
+    /// page is not a card), in `Corner::ALL`'s order.
+    pub(super) fn pane_radii(&self, rect: windows::Win32::Foundation::RECT) -> [i32; 4] {
+        if !self.layout.card || self.fullscreen.on() {
+            return [0; 4];
+        }
+        let (width, height) = self.client_size();
+        let maximized = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(self.hwnd) }.as_bool();
+        let page = crate::tabbar::Rect::new(rect.left, rect.top, rect.right, rect.bottom);
+        crate::tabbar::card_radii(page, width, height, self.scale, maximized).map(|v| v.round() as i32)
+    }
+
     pub(super) fn place_corners(&mut self) {
         let pages: Vec<windows::Win32::Foundation::RECT> =
             if self.layout.card && !self.memory.pages_hidden() && !self.locked() && !self.fullscreen.on() {

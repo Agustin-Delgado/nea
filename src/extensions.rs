@@ -435,12 +435,17 @@ pub fn sweep(registry: &Registry) {
 
 /// Brings the shim (extension_shim) of every store install up to date:
 /// installs from before it get it, and a new Nea brings its new shim.
-pub fn apply_shims(registry: &Registry) {
+/// Gives the folders that changed: the engine must load them again.
+pub fn apply_shims(registry: &Registry) -> Vec<String> {
+    let mut changed = Vec::new();
     for extension in registry.extensions.iter().filter(|e| !e.unpacked()) {
-        if let Err(error) = crate::extension_shim::apply(Path::new(&extension.path)) {
-            crate::diag::trace(|| format!("extension shim {}: {error}", extension.name));
+        match crate::extension_shim::apply(Path::new(&extension.path)) {
+            Ok(true) => changed.push(extension.path.clone()),
+            Ok(false) => {}
+            Err(error) => crate::diag::trace(|| format!("extension shim {}: {error}", extension.name)),
         }
     }
+    changed
 }
 
 /// Whether the extension has a toolbar button (ction) with no pop-up:

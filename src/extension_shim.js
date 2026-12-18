@@ -531,8 +531,12 @@
     c.runtime.onMessage.addListener((message, sender, reply) => {
       if (!message || message.neaAction === undefined) return false;
       (async () => {
-        const found = (await query({}).catch(() => [])).filter((t) => t.url === message.neaAction);
-        const tab = found.find((t) => t.active) ?? found[0];
+        const all = await query({}).catch(() => []);
+        const found = all.filter((t) => t.url === message.neaAction);
+        // Without the "tabs" permission (Screen Recorder) no tab has an
+        // address, and without "scripting" none is known to be on screen:
+        // the click still goes, with the tab on screen or the first one.
+        const tab = found.find((t) => t.active) ?? found[0] ?? all.find((t) => t.active) ?? all[0];
         if (tab) fireClicked(tab);
         reply(!!tab);
       })();

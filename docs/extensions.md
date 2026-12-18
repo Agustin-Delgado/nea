@@ -116,10 +116,25 @@ A click on the toolbar button goes to the code of the extension. WebView2 has
 no way to send it. Thus, for an extension with a button and no popup, Nea
 opens `nea-action.html` of the extension out of sight. That page sends the
 click with the address of the tab on screen and closes. For Claude, this
-opens its panel on the right of the page.
+opens its panel on the right of the page. An extension without the `tabs`
+permission sees no address (Screen Recorder, for example). Its click goes
+with the tab on screen, or with the first tab, as in Chrome.
 
 Unpacked extensions are loaded as they are: the folder of a developer does not
 change.
+
+The engine reads the files of an extension only when it loads it, and the
+profile keeps it loaded between runs. Thus, when a new Nea changes the shim
+in a store install, Nea loads that extension again in place at start (same
+id, storage kept), with no notice. That reload can stop the page loads that
+are in progress: at the first start of a new Nea, the load of the first
+tab (Notion) stopped with status 9, 5 ms after its extension came back.
+Thus a page load that fails while the reload runs, or in the 3 s
+after it, loads again one time. A cancel (a download, a stop) does not load
+again. The trace tells it: `load again tab=N status=S`.
+
+The key that signs the messages of the shim is kept in `extension-key` of
+the data folder, so the shim does not change on each start.
 
 ## Limitations and solutions
 

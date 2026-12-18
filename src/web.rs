@@ -33,6 +33,10 @@ use crate::{
 };
 
 pub const WM_APP_EVENTS: u32 = WM_APP + 1;
+/// `Event::LookProof` from the thread that judged the capture: the queue
+/// of events is the UI thread's. WPARAM is the tab, LPARAM 1 if the page
+/// is in it.
+pub const WM_APP_PROOF: u32 = WM_APP + 7;
 
 thread_local! {
     /// A tab is held in a drag. Escape then belongs to the drag, not to the
@@ -1333,8 +1337,32 @@ impl WebTab {
         let Ok(stream) = (unsafe { CreateStreamOnHGlobal(Default::default(), true) }) else { return false };
         let kept = stream.clone();
         let handler = CapturePreviewCompletedHandler::create(Box::new(move |result| {
-            let len = result.ok().and_then(|_| crate::image::stream_bytes(&kept)).map_or(0, |b| b.len());
-            push(Event::LookProof(id, crate::look::shows_page(len)));
+            let bytes = result.ok().and_then(|_| crate::image::stream_bytes(&kept)).unwrap_or_default();
+            // The page's ground alone is no proof (look::has_page). The
+            // decode is off the UI thread, and the answer comes back to
+            // the window as a message.
+            let window = WINDOW.with(|w| w.get());
+            let spawned = std::thread::Builder::new().name("proof".into()).spawn(move || {
+                let com = unsafe {
+                    windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED)
+                }
+                .is_ok();
+                let shown = crate::look::has_page(&bytes);
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(window as *mut _)),
+                        WM_APP_PROOF,
+                        WPARAM(id as usize),
+                        LPARAM(isize::from(shown)),
+                    );
+                    if com {
+                        windows::Win32::System::Com::CoUninitialize();
+                    }
+                }
+            });
+            if spawned.is_err() {
+                push(Event::LookProof(id, false));
+            }
             Ok(())
         }));
         unsafe { self.webview.CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG, &stream, &handler) }

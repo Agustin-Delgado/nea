@@ -17,8 +17,11 @@ use std::{cell::RefCell, path::PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{BeginPaint, EndPaint, GdiFlush, PAINTSTRUCT, UpdateWindow},
+        Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
+        Graphics::Gdi::{
+            AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen,
+            CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+        },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
     },
@@ -45,12 +48,12 @@ const TIMER_LOOK_HELD: usize = 0x58;
 /// The longest a left view stays under the new page for its picture. The
 /// engine takes it in a frame or two.
 const HELD_MS: u32 = 300;
-/// A view hidden this long has lost its frame: going back to one that had
-/// been hidden for minutes showed the empty ground for 400 ms (recorded).
-/// Shorter, the frame is often still there, and the picture would only
-/// cover the page for its first frames.
-const HIDDEN_COLD: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest when the new tab has no picture: the view left is all
+/// there is to show until the new page draws. Let go at 300 ms, it left
+/// the empty ground for up to 200 ms before a heavy page drew (recorded).
+const HELD_BARE_MS: u32 = 1000;
 const TIMER_INCOMING: usize = 0x5a;
+const TIMER_INCOMING_PROOF: usize = 0x5d;
 /// After the new page says it drew (two of its animation frames), the
 /// screen shows that frame this much later; the view left goes under it then.
 const AFTER_INCOMING_MS: u32 = 20;
@@ -62,9 +65,11 @@ thread_local! {
     /// The second picture of this time on screen is asked for.
     static SAVED_AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static WINDOW: RefCell<Option<HWND>> = const { RefCell::new(None) };
-    static PICTURE: RefCell<Option<image::Pixels>> = const { RefCell::new(None) };
-    /// The page's ground, which the place of a picture taken down gets.
-    static GROUND: std::cell::Cell<Option<crate::design::Rgb>> = const { std::cell::Cell::new(None) };
+    /// Where the picture is up, in the client coordinates of its owner.
+    static PLACED: std::cell::Cell<Option<(HWND, i32, i32)>> = const { std::cell::Cell::new(None) };
+    /// When the picture went up, for the trace: the person sees no live page
+    /// until it goes.
+    static UP_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
     /// The tab whose picture is up.
     static TAB: RefCell<Option<u64>> = const { RefCell::new(None) };
     /// The file of the picture of a torn tab, while that picture is up.
@@ -80,19 +85,8 @@ thread_local! {
 unsafe extern "system" fn look_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_PAINT => {
-                let mut ps = PAINTSTRUCT::default();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                PICTURE.with(|p| {
-                    if let Some(px) = p.borrow().as_ref() {
-                        let rect = RECT { left: 0, top: 0, right: px.width as i32, bottom: px.height as i32 };
-                        crate::gfx::picture_gdi(hdc, rect, &px.data, px.width, px.height);
-                    }
-                });
-                let _ = EndPaint(hwnd, &ps);
-                LRESULT(0)
-            }
-            WM_ERASEBKGND => LRESULT(1),
+            // Clicks and the wheel go through to the page under it.
+            WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -143,11 +137,50 @@ unsafe extern "system" fn on_held_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     super::with_app(|app| app.release_views(None));
 }
 
+unsafe extern "system" fn on_incoming_proof_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+    if let Some(tab) = INCOMING.with(|i| i.get()) {
+        super::with_app(|app| app.prove_incoming(tab));
+    }
+}
+
 unsafe extern "system" fn on_incoming_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
     super::with_app(|app| app.incoming_on_screen());
+}
+
+/// A picture decoded ahead of the click, while the pointer rests on its tab
+/// (`prepare_look`): the file it came from, the width it fits, and its pixels.
+/// Read and decoded at the tab change, the picture held the window for 20
+/// to 29 ms (5 sites, traced), and came on screen that much later.
+type Prepared = (PathBuf, u32, image::Pixels);
+
+/// At most one picture waits here, the last one asked for; a new request
+/// or a tab change lets it go.
+static PREPARED: std::sync::Mutex<Option<Prepared>> = std::sync::Mutex::new(None);
+/// The last request: a decode that ends after a newer one was asked keeps nothing.
+static PREPARED_FOR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+fn take_prepared(file: &std::path::Path, width: u32) -> Option<image::Pixels> {
+    let mut slot = PREPARED.lock().ok()?;
+    match slot.take() {
+        Some((f, w, px)) if f == file && w == width => Some(px),
+        _ => None,
+    }
+}
+
+/// Lets go of a picture decoded ahead of a click that did not come.
+pub(super) fn drop_prepared() {
+    if let Ok(mut f) = PREPARED_FOR.lock() {
+        *f = None;
+    }
+    if let Ok(mut slot) = PREPARED.lock() {
+        *slot = None;
+    }
 }
 
 fn window(owner: HWND) -> Option<HWND> {
@@ -165,11 +198,15 @@ fn window(owner: HWND) -> Option<HWND> {
         };
         RegisterClassW(&class);
         CreateWindowExW(
-            // Layered: it has pixels of its own, and it is clear while it paints.
-            WS_EX_NOACTIVATE,
+            // A layered window of its own, owned by the Nea window: it stands
+            // over the views. In the window, as a child, the picture was under
+            // any view on screen: the view left, held until the new page drew,
+            // hid it, and the old page stayed up to 300 ms after the click
+            // (recorded with heavy pages). Clicks go through it.
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             w!("NeaLook"),
             None,
-            WS_CHILD,
+            WS_POPUP | WS_DISABLED,
             0,
             0,
             0,
@@ -185,44 +222,143 @@ fn window(owner: HWND) -> Option<HWND> {
     Some(hwnd)
 }
 
-/// Shows the picture window with the new picture in it. A hidden window
-/// keeps the pixels it last showed, and they came on screen at the show, for
-/// one or two refreshes before the paint (the picture of another tab: 3 of
-/// 224 tab changes). The window shows first under the views, which cover it,
-/// is painted there, and then goes over them. It does not clip its siblings,
-/// or the paint under the views would draw nothing. A layered window, which
-/// has pixels of its own, made some views come on screen empty (3 of 224;
-/// 14 of 224 when it was layered only while it showed).
-fn show_painted(hwnd: HWND, x: i32, y: i32, width: i32, height: i32) {
+/// Puts `px` up at (`x`, `y`) of `owner`'s client area, at most `height`
+/// px high, with the round corners of the card (`radii`, in
+/// `Corner::ALL`'s order). The pixels go to the window before it shows: a
+/// window shown first showed the pixels it had for one refresh. They are
+/// not kept: Windows has them.
+fn show_layered(owner: HWND, hwnd: HWND, x: i32, y: i32, px: &image::Pixels, height: i32, radii: [i32; 4]) {
+    let (width, height) = (px.width as i32, height.min(px.height as i32));
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let mut at = POINT { x, y };
     unsafe {
-        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let _ = UpdateWindow(hwnd);
-        let _ = GdiFlush();
-        let _ = SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = ClientToScreen(owner, &mut at);
+    }
+    let fill = |out: &mut [u8]| {
+        out.copy_from_slice(&px.data[..out.len()]);
+        round_corners(out, width, height, radii);
+    };
+    if !update_layered(hwnd, Some(&at), width, height, fill) {
+        return;
+    }
+    unsafe {
+        let _ =
+            SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    PLACED.with(|p| p.set(Some((owner, x, y))));
+    UP_AT.with(|u| u.set(Some(std::time::Instant::now())));
+}
+
+/// Gives the window new pixels of `width` × `height` (premultiplied BGRA,
+/// written by `fill`), at `at` on the screen (`None`: where it is). Tells
+/// whether the bitmap for them was made.
+fn update_layered(hwnd: HWND, at: Option<&POINT>, width: i32, height: i32, fill: impl FnOnce(&mut [u8])) -> bool {
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+            let _ = DeleteDC(dc);
+            return false;
+        };
+        let len = (width * height * 4) as usize;
+        fill(std::slice::from_raw_parts_mut(bits as *mut u8, len));
+        let old = SelectObject(dc, bitmap.into());
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let size = SIZE { cx: width, cy: height };
+        let zero = POINT::default();
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            None,
+            at.map(|p| p as *const POINT),
+            Some(&size),
+            Some(dc),
+            Some(&zero),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+        SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+    }
+    true
+}
+
+/// Makes clear what is past the curve of each corner of a picture of
+/// `width` × `height` (premultiplied BGRA): the corner windows under it
+/// draw the ground and the ring there.
+pub(super) fn round_corners(data: &mut [u8], width: i32, height: i32, radii: [i32; 4]) {
+    use crate::corners::{Corner, coverage};
+    let rect = RECT { left: 0, top: 0, right: width, bottom: height };
+    for (corner, radius) in Corner::ALL.into_iter().zip(radii) {
+        if radius <= 0 || radius > width || radius > height {
+            continue;
+        }
+        let square = corner.square(rect, radius);
+        for y in 0..radius {
+            for x in 0..radius {
+                let (ring, past) = coverage(corner, radius, x, y);
+                let keep = (1.0 - ring - past).clamp(0.0, 1.0);
+                if keep >= 1.0 {
+                    continue;
+                }
+                let at = (((square.top + y) * width + square.left + x) * 4) as usize;
+                for c in &mut data[at..at + 4] {
+                    *c = (*c as f32 * keep).round() as u8;
+                }
+            }
+        }
     }
 }
 
-/// Takes the picture down and lets go of its pixels.
+/// Takes the picture down.
 fn hide() {
-    TAB.with(|t| *t.borrow_mut() = None);
-    PICTURE.with(|p| *p.borrow_mut() = None);
+    let tab = TAB.with(|t| t.borrow_mut().take());
+    if let (Some(tab), Some(at)) = (tab, UP_AT.with(|u| u.take())) {
+        crate::diag::trace(|| format!("look tab={tab} down after {} ms", at.elapsed().as_millis()));
+    }
+    PLACED.with(|p| p.set(None));
     delete_launch_file();
     let Some(hwnd) = WINDOW.with(|w| *w.borrow()) else { return };
     unsafe {
-        if !IsWindowVisible(hwnd).as_bool() {
-            return;
+        if IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            // Windows keeps the last pixels of a layered window, also while
+            // it is hidden: 4 bytes for each pixel, 8 MB for a picture of
+            // 1492 x 1343. One clear pixel takes their place.
+            update_layered(hwnd, None, 1, 1, |_| {});
         }
-        let mut rect = RECT::default();
-        let _ = GetWindowRect(hwnd, &mut rect);
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        // The picture was painted into the window's own pixels, and they
-        // stay there under the views: a picture of a tab left long ago
-        // showed between two other tabs (seen in a recording).
-        let (Ok(parent), Some(ground)) = (GetParent(hwnd), GROUND.with(|g| g.get())) else { return };
-        let mut corners = [POINT { x: rect.left, y: rect.top }, POINT { x: rect.right, y: rect.bottom }];
-        windows::Win32::Graphics::Gdi::MapWindowPoints(None, Some(parent), &mut corners);
-        let rect = RECT { left: corners[0].x, top: corners[0].y, right: corners[1].x, bottom: corners[1].y };
-        crate::gfx::fill_under_children(parent, rect, ground);
+    }
+}
+
+/// The Nea window moved: the picture that is up goes with it.
+pub(super) fn follow() {
+    let (Some((owner, x, y)), Some(hwnd)) = (PLACED.with(|p| p.get()), WINDOW.with(|w| *w.borrow())) else {
+        return;
+    };
+    let mut at = POINT { x, y };
+    unsafe {
+        let _ = ClientToScreen(owner, &mut at);
+        let _ = SetWindowPos(hwnd, None, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -273,7 +409,11 @@ impl App {
                 !web.drawn
                     || web.suspended
                     || web.is_engine_suspended()
-                    || web.hidden_at.is_some_and(|at| at.elapsed() >= HIDDEN_COLD)
+                    // Any hidden view: the engine drops its frame at the
+                    // hide. Two Notion pages, each left for under a second,
+                    // took 270 to 860 ms to come back (traced in real use),
+                    // with the page left on screen until then.
+                    || web.hidden_at.is_some()
             }
             Live::Asleep | Live::Creating => true,
         };
@@ -290,19 +430,53 @@ impl App {
         let rect = RECT { left: pane.left, top: pane.top, right: pane.right, bottom: pane.bottom };
         let width = (rect.right - rect.left).max(0) as u32;
         let file = look::path(&crate::storage::data_dir().join(look::DIR), &tab.url);
-        let Some(px) = std::fs::read(file).ok().and_then(|bytes| image::decode_fit(&bytes, width)) else { return };
+        let prepared = take_prepared(&file, width);
+        crate::diag::trace(|| format!("look tab={id} prepared={}", prepared.is_some()));
+        drop_prepared();
+        let Some(px) = prepared.or_else(|| std::fs::read(file).ok().and_then(|bytes| image::decode_fit(&bytes, width)))
+        else {
+            return;
+        };
         let Some(hwnd) = window(self.hwnd) else { return };
         // The picture fits the width; it never stands past the page.
-        let height = (px.height as i32).min(rect.bottom - rect.top);
-        PICTURE.with(|p| *p.borrow_mut() = Some(px));
         TAB.with(|t| *t.borrow_mut() = Some(id));
-        GROUND.with(|g| g.set(Some(self.palette.field)));
-        show_painted(hwnd, rect.left, rect.top, width as i32, height);
+        show_layered(self.hwnd, hwnd, rect.left, rect.top, &px, rect.bottom - rect.top, self.pane_radii(rect));
+        crate::diag::trace(|| format!("look tab={id} up {}x{}", px.width, px.height));
         unsafe {
             // A view being made loads its page first: as long as a torn tab's.
             let hold = if making { LAUNCH_HOLD_MS } else { look::HOLD.as_millis() as u32 };
             SetTimer(Some(self.hwnd), TIMER_LOOK, hold, Some(on_timer));
         }
+    }
+
+    /// The pointer rests on the tab `id`, which is not on screen: its picture
+    /// is decoded on another thread, so a click shows it at once
+    /// (`show_look`). Only for a tab whose view would show nothing at first.
+    pub(super) fn prepare_look(&self, id: u64) {
+        let Some(tab) = self.tabs.get(id) else { return };
+        let warm = matches!(&tab.live, Live::Ready(web) if web.is_shown() && web.drawn && web.hidden_at.is_none());
+        if tab.private || warm || !look::wanted(&tab.url) {
+            return;
+        }
+        let pane = self.layout.content.win();
+        let width = (pane.right - pane.left).max(0) as u32;
+        let file = look::path(&crate::storage::data_dir().join(look::DIR), &tab.url);
+        match PREPARED_FOR.lock() {
+            Ok(mut f) if f.as_ref() != Some(&file) => *f = Some(file.clone()),
+            _ => return,
+        }
+        let _ = std::thread::Builder::new().name("look".into()).spawn(move || {
+            let _com = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED)
+            };
+            let Some(px) = std::fs::read(&file).ok().and_then(|bytes| image::decode_fit(&bytes, width)) else { return };
+            // Asked for something else meanwhile: nothing is kept.
+            if PREPARED_FOR.lock().is_ok_and(|f| f.as_ref() == Some(&file))
+                && let Ok(mut slot) = PREPARED.lock()
+            {
+                *slot = Some((file, width, px));
+            }
+        });
     }
 
     /// After the view of `id` is shown: the picture goes when it draws,
@@ -381,8 +555,11 @@ impl App {
             let known = web.window.is_some();
             crate::diag::trace(|| format!("hold tab={id} window={known}"));
         }
+        // The picture of the new tab is up already (`select` shows it
+        // before the views change).
+        let held = if shown_for().is_some() { HELD_MS } else { HELD_BARE_MS };
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, HELD_MS, Some(on_held_timer));
+            SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, held, Some(on_held_timer));
         }
     }
 
@@ -403,6 +580,22 @@ impl App {
             self.tabs.all().filter(|t| matches!(&t.live, Live::Ready(web) if web.held)).map(|t| t.id).collect();
         if !shown || held.is_empty() {
             INCOMING.with(|i| i.set(None));
+            return;
+        }
+        // The picture of the new tab is over all the views, and the wheel and
+        // clicks go through it to the view under it. That must be the new
+        // page: a view left stays only for its own picture. Over the new page,
+        // it took the wheel until the new page drew: 42 to 234 ms after the
+        // change, median 88 ms, and 300 ms in 7 of 82 changes (traced in
+        // real use).
+        if shown_for() == Some(id) {
+            INCOMING.with(|i| i.set(None));
+            for tab in &held {
+                if let Some(Live::Ready(web)) = self.tabs.get(*tab).map(|t| &t.live) {
+                    web.send_to_back();
+                }
+            }
+            crate::diag::trace(|| format!("held views under tab={id} at once, under its picture"));
             return;
         }
         INCOMING.with(|i| i.set(Some(id)));
@@ -426,8 +619,31 @@ impl App {
         if INCOMING.with(|i| i.get()) != Some(id) {
             return;
         }
+        // With no picture over it, the view left goes under the new page
+        // when a capture shows that page. Its two animation frames do not
+        // prove it: a heavy page showed the empty ground for 200 ms after
+        // them (recorded).
+        if shown_for() != Some(id) {
+            self.prove_incoming(id);
+            return;
+        }
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_INCOMING_MS, Some(on_incoming_timer));
+        }
+    }
+
+    /// Captures the new page, which has no picture over it; `look_proof`
+    /// tells what the capture showed. `HELD_BARE_MS` still lets the held
+    /// views go if no capture ever shows the page.
+    fn prove_incoming(&self, id: u64) {
+        let started = match self.tabs.get(id).map(|t| &t.live) {
+            Some(Live::Ready(web)) => web.capture_proof(id),
+            _ => false,
+        };
+        if !started {
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_INCOMING_MS, Some(on_incoming_timer));
+            }
         }
     }
 
@@ -510,6 +726,16 @@ impl App {
     /// `Event::LookProof`: the picture goes, or the page is captured again.
     pub(super) fn look_proof(&self, id: u64, shown: bool) {
         if shown_for() != Some(id) {
+            if INCOMING.with(|i| i.get()) == Some(id) {
+                crate::diag::trace(|| format!("incoming tab={id} proof={shown}"));
+                unsafe {
+                    if shown {
+                        SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_PROOF_MS, Some(on_incoming_timer));
+                    } else {
+                        SetTimer(Some(self.hwnd), TIMER_INCOMING_PROOF, PROOF_AGAIN_MS, Some(on_incoming_proof_timer));
+                    }
+                }
+            }
             return;
         }
         crate::diag::trace(|| format!("look tab={id} proof={shown}"));
@@ -588,10 +814,8 @@ impl App {
             return false;
         };
         let Some(hwnd) = window(self.hwnd) else { return false };
-        let height = (px.height as i32).min(pane.bottom - pane.top);
-        PICTURE.with(|p| *p.borrow_mut() = Some(px));
         TAB.with(|t| *t.borrow_mut() = id);
-        show_painted(hwnd, pane.left, pane.top, width as i32, height);
+        show_layered(self.hwnd, hwnd, pane.left, pane.top, &px, pane.bottom - pane.top, self.pane_radii(pane));
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK, LAUNCH_HOLD_MS, Some(on_timer));
         }

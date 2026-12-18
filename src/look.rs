@@ -80,13 +80,36 @@ pub fn shows_page(len: usize) -> bool {
     len >= MIN_BYTES
 }
 
-/// Writes a picture (from a worker thread). The first one of a run also
-/// removes the oldest pictures past `KEEP`.
+/// How far a channel may be from the first pixel in a frame of one colour
+/// (the JPEG noise of a flat frame is 1 or 2).
+const FLAT_TOLERANCE: u8 = 6;
+/// The width a capture is decoded to, to see if it is of one colour.
+const FLAT_CHECK_WIDTH: u32 = 64;
+
+/// Whether BGRA pixels are all of one colour: the page's ground with
+/// nothing drawn on it yet.
+pub fn flat(bgra: &[u8]) -> bool {
+    let Some(first) = bgra.get(..3) else { return true };
+    bgra.chunks_exact(4).all(|px| px[..3].iter().zip(first).all(|(a, b)| a.abs_diff(*b) <= FLAT_TOLERANCE))
+}
+
+/// Whether a capture (JPEG) has a page in it: not too small, and not of
+/// one colour. A page that loads paints its ground first: Notion's dark
+/// ground is a 12 KB capture at full size, as large as a plain page, and
+/// it replaced the picture of the page (recorded). Decoded small (WIC
+/// scales a JPEG as it decodes it), on a thread with COM. A capture that
+/// cannot be decoded is judged by its size.
+pub fn has_page(jpeg: &[u8]) -> bool {
+    shows_page(jpeg.len()) && crate::image::decode_fit(jpeg, FLAT_CHECK_WIDTH).is_none_or(|px| !flat(&px.data))
+}
+
+/// Writes a picture (from a worker thread with COM). The first one of a
+/// run also removes the oldest pictures past `KEEP`.
 pub fn save(file: &Path, jpeg: &[u8]) {
     static PRUNED: std::sync::Once = std::sync::Once::new();
     // An empty picture (a view hidden or parked before the engine finished
-    // it) is about 1 KB; the plainest page measured was 13 KB.
-    if !shows_page(jpeg.len()) {
+    // it) is about 1 KB, or of one colour.
+    if !has_page(jpeg) {
         return;
     }
     let Some(dir) = file.parent() else { return };

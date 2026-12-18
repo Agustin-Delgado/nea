@@ -200,13 +200,16 @@ impl App {
             // Decoding the whole page and encoding it again takes tens of
             // milliseconds: never on the UI thread, which may be drawing.
             let _ = std::thread::Builder::new().name("thumb".into()).spawn(move || {
+                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
                 if let Some(file) = &look {
                     crate::look::save(file, &full);
                 }
                 if !thumb {
+                    if com {
+                        unsafe { CoUninitialize() };
+                    }
                     return;
                 }
-                let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
                 let jpeg = image::shrink_to_jpeg(&full, width, JPEG_QUALITY);
                 if com {
                     unsafe { CoUninitialize() };

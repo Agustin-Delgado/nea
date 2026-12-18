@@ -132,6 +132,12 @@ const MIN_WINDOW_DIPS: (i32, i32) = (420, 300);
 const WM_APP_REPAINT: u32 = WM_APP + 3;
 /// Posted once, after the window's first paint (see `request_environment`).
 const WM_APP_PAINTED: u32 = WM_APP + 5;
+/// A tab change painted: the views change now (`finish_switch`).
+const WM_APP_SWITCH: u32 = WM_APP + 6;
+/// The latest a tab change waits for its paint to change the views: a
+/// window that does not paint (minimized, covered) still changes them.
+const TIMER_SWITCH: usize = 0x5c;
+const SWITCH_LATEST_MS: u32 = 50;
 const MENU_PIN: usize = 10;
 const MENU_DUPLICATE: usize = 11;
 const MENU_KEEP_AWAKE: usize = 12;
@@ -216,6 +222,9 @@ struct App {
     tracking_mouse: bool,
     drag: Option<u64>,
     session_dirty: bool,
+    /// A tab change whose views change after the window painted it: the
+    /// tab that was on screen before it (`None` when there was none).
+    switch_pending: Option<Option<u64>>,
     /// The version of the verified update that waits for a restart: the
     /// update chip shows while it is set (refer to `update_ui`).
     update: Option<String>,
@@ -632,6 +641,7 @@ pub fn run() -> windows::core::Result<()> {
         // A new secondary window writes its file of tabs at once; one that
         // waits for its tab writes it when the tab is in (`arrival_take`).
         session_dirty: secondary && !tab_comes,
+        switch_pending: None,
         update: None,
         history_saved: Instant::now(),
         panels: Default::default(),
@@ -1191,6 +1201,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_MOVE => {
             // A window that follows its only tab tells what follows it once,
             // at the end (`solo_end`), not at every step.
+            look_ui::follow();
             with_app(|app| {
                 if !app.moving_by_tab() {
                     app.window_moved();
@@ -1208,6 +1219,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             unsafe {
                 let _ = EndPaint(hwnd, &ps);
             }
+            // The new tab is on screen (its picture and the strip): the
+            // engine's calls, which wait on its process, come after.
+            if with_app(|app| app.switch_pending.is_some()) == Some(true) {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_APP_SWITCH, WPARAM(0), LPARAM(0));
+                }
+            }
             static PAINTED: std::sync::Once = std::sync::Once::new();
             PAINTED.call_once(|| {
                 crate::diag::trace(|| "first paint".to_string());
@@ -1215,6 +1233,14 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     let _ = PostMessageW(Some(hwnd), WM_APP_PAINTED, WPARAM(0), LPARAM(0));
                 }
             });
+            LRESULT(0)
+        }
+        WM_APP_SWITCH => {
+            with_app(|app| app.finish_switch());
+            LRESULT(0)
+        }
+        crate::web::WM_APP_PROOF => {
+            with_app(|app| app.look_proof(wparam.0 as u64, lparam.0 == 1));
             LRESULT(0)
         }
         WM_APP_PAINTED => {
@@ -1392,6 +1418,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 TIMER_SLEEP => {
                     let _doing = crate::diag::doing(&"timer:sleep", 0);
                     with_app(|app| app.sleep_tick());
+                }
+                TIMER_SWITCH => {
+                    with_app(|app| app.finish_switch());
                 }
                 TIMER_SAVE => {
                     let _doing = crate::diag::doing(&"timer:save", 0);
@@ -2041,13 +2070,7 @@ impl App {
             return;
         }
         self.unhold(id);
-        if let Some(leaving) = self.tabs.active {
-            self.leave_view(leaving);
-            if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
-                web.read_scroll(leaving);
-            }
-            self.fullscreen_tab_leaves(leaving);
-        }
+        let leaving = self.tabs.active;
         // A tab of a folded group (Ctrl+K, Ctrl+1…8) unfolds it.
         let unfolds = self.tabs.is_hidden(id);
         if self.tabs.select(id) {
@@ -2056,22 +2079,48 @@ impl App {
                 self.relayout_soft();
             }
             self.show_look(id);
-            self.show_active();
-            self.look_wait(id);
-            self.cover_incoming(id);
-            self.warm_up_if_asleep();
             self.session_dirty = true;
             self.invalidate();
-            // Moving the keyboard into the page waits on the engine's process
-            // (90-170 ms measured for a page that just woke): it follows once
-            // the strip is at rest.
-            self.focus_when_settled(id);
-            // Sleep at once: the tab just left goes to sleep now, not at the
-            // next tick (up to 15 s later).
-            if self.settings.suspend_after_secs == 0 {
-                unsafe {
-                    SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AFTER_SWITCH_MS, None);
-                }
+            // The views change after the window painted the change: each call
+            // to the engine waits on its process, 65-70 ms when it is busy
+            // (hang.log of a day of use), and nothing came on screen before
+            // they ended. Changes in a row keep the first tab left.
+            if self.switch_pending.is_none() {
+                self.switch_pending = Some(leaving);
+            }
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_SWITCH, SWITCH_LATEST_MS, None);
+            }
+        }
+    }
+
+    /// The views of a tab change (`select`), once the window painted it.
+    fn finish_switch(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_SWITCH);
+        }
+        let Some(leaving) = self.switch_pending.take() else { return };
+        let Some(id) = self.tabs.active else { return };
+        if let Some(leaving) = leaving.filter(|&l| l != id && self.tabs.get(l).is_some()) {
+            self.leave_view(leaving);
+            if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
+                web.read_scroll(leaving);
+            }
+            self.fullscreen_tab_leaves(leaving);
+        }
+        self.show_active();
+        self.look_wait(id);
+        self.cover_incoming(id);
+        self.warm_up_if_asleep();
+        // Moving the keyboard into the page waits on the engine's process
+        // (90-170 ms measured for a page that just woke): it follows once
+        // the strip is at rest.
+        self.focus_when_settled(id);
+        // Sleep at once: the tab just left goes to sleep now, not at the
+        // next tick (up to 15 s later).
+        if self.settings.suspend_after_secs == 0 {
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AFTER_SWITCH_MS, None);
             }
         }
     }
@@ -2618,6 +2667,9 @@ impl App {
             }
             Event::NavigationCompleted(id, ok, status) => {
                 self.page_arrived();
+                if self.load_again_if_cut(id, ok, status) {
+                    return;
+                }
                 // A private tab leaves nothing in the usage log, not even a site.
                 if let Some(tab) = self.tabs.get(id)
                     && !tab.private
@@ -3226,6 +3278,10 @@ impl App {
             self.card_follow_hover();
             // A click on a sleeping tab is likely next: its view gets made meanwhile.
             let mut pre_resume = None;
+            match hover {
+                Some(Hit::Tab(id)) => self.prepare_look(id),
+                _ => look_ui::drop_prepared(),
+            }
             if let Some(Hit::Tab(id)) = hover
                 && let Some(tab) = self.tabs.get(id)
             {
