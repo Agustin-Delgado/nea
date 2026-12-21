@@ -67,6 +67,10 @@ pub struct Settings {
     pub block_trackers: bool,
     /// Command name -> "Ctrl+Shift+X" (comma separated for several).
     pub shortcuts: HashMap<String, String>,
+    /// The shortcuts of extension commands (`extension_commands`): "<extension
+    /// id>:<command name>" -> "Ctrl+Shift+X", or "" for none. A command with
+    /// no entry has the key that its manifest suggests.
+    pub extension_shortcuts: HashMap<String, String>,
     /// Two pages side by side (Ctrl+Alt+N, or a tab dropped on the page). On
     /// by default: it costs nothing until a pair exists.
     pub split_view: bool,
@@ -101,6 +105,12 @@ pub struct Settings {
     /// Hosts (`normalize_host`) and the zoom of their pages, when not 100 %.
     /// Kept after a restart, as in Chrome.
     pub site_zoom: BTreeMap<String, f64>,
+    /// The width of the side panel of an extension, in CSS pixels, as the
+    /// person dragged it (`side_panel::clamp_width`). 0: the default.
+    pub side_panel_width: f64,
+    /// Extensions (engine ids) whose button opens the side panel instead of
+    /// their pop-up (`sidePanel.setPanelBehavior`), as Chrome keeps it.
+    pub side_panel_on_click: BTreeSet<String>,
 }
 
 impl Default for Settings {
@@ -119,6 +129,7 @@ impl Default for Settings {
             popups_allowed: BTreeSet::new(),
             block_trackers: true,
             shortcuts: HashMap::new(),
+            extension_shortcuts: HashMap::new(),
             split_view: true,
             hover_preview: false,
             load_all_at_start: false,
@@ -132,6 +143,8 @@ impl Default for Settings {
             passwords_never: BTreeSet::new(),
             notifications: BTreeMap::new(),
             site_zoom: BTreeMap::new(),
+            side_panel_width: 0.0,
+            side_panel_on_click: BTreeSet::new(),
         }
     }
 }
@@ -147,6 +160,8 @@ pub fn from_window(current: &Settings, edited: Settings) -> Settings {
         passwords_never: current.passwords_never.clone(),
         update_url: current.update_url.clone(),
         site_zoom: current.site_zoom.clone(),
+        side_panel_width: current.side_panel_width,
+        side_panel_on_click: current.side_panel_on_click.clone(),
         // The window can only forget them all; the app adds each one.
         notifications: if edited.notifications.is_empty() { BTreeMap::new() } else { current.notifications.clone() },
         ..edited

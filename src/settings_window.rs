@@ -38,6 +38,7 @@ use windows::{
 
 use crate::{
     design::{Palette, dwm, size},
+    extension_commands::{self, Declared},
     gfx::{Color, RectF, Surface},
     profile_lock::{self, LOCK_AFTER_CHOICES, LockOptions},
     select,
@@ -87,6 +88,21 @@ const ID_LOAD_ALL_LABEL: i32 = 171;
 const ID_COLLAPSED_LABEL: i32 = 134;
 const ID_FIELD_POSITION: i32 = 137;
 const ID_EXT_NOTE: i32 = 138;
+// The errors of one extension: a second view of the Extensions page.
+const ID_EXT_ERRORS: i32 = 200;
+const ID_EXT_ERR_TITLE: i32 = 201;
+const ID_EXT_ERR_LIST: i32 = 202;
+const ID_EXT_ERR_DETAIL: i32 = 203;
+const ID_EXT_ERR_BACK: i32 = 204;
+const ID_EXT_ERR_CLEAR: i32 = 205;
+const ID_EXT_ERR_COPY: i32 = 206;
+/// The controls of the list of extensions, and those of the errors of
+/// one: the page shows one group or the other.
+const EXT_LIST_VIEW: [i32; 8] =
+    [ID_EXT_NOTE, ID_EXT_LIST, ID_EXT_TOGGLE, ID_EXT_PIN, ID_EXT_RELOAD, ID_EXT_REMOVE, ID_EXT_LOAD, ID_EXT_ERRORS];
+const EXT_ERRORS_VIEW: [i32; 6] =
+    [ID_EXT_ERR_TITLE, ID_EXT_ERR_LIST, ID_EXT_ERR_DETAIL, ID_EXT_ERR_BACK, ID_EXT_ERR_CLEAR, ID_EXT_ERR_COPY];
+const EXT_PAGE: usize = 4;
 const ID_STATUS: i32 = 139;
 const ID_VERSION: i32 = 140;
 const ID_BOOKMARKS_BAR: i32 = 141;
@@ -150,6 +166,36 @@ pub enum ExtensionCommand {
     Reload,
     Remove,
     LoadUnpacked,
+    /// Empties the list of errors of the extension.
+    ClearErrors,
+    /// Puts the list of errors of the extension on the clipboard.
+    CopyErrors,
+}
+
+/// The errors of one extension, as the Extensions page shows them: one
+/// line for each (the newest first) and its whole text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExtensionErrors {
+    pub name: String,
+    pub lines: Vec<String>,
+    pub details: Vec<String>,
+}
+
+/// Whether a control of the Extensions page shows: `errors_open` picks the
+/// list of extensions or the errors of one. Any other control: yes.
+pub fn extension_control_shown(id: i32, errors_open: bool) -> bool {
+    if EXT_LIST_VIEW.contains(&id) {
+        !errors_open
+    } else if EXT_ERRORS_VIEW.contains(&id) {
+        errors_open
+    } else {
+        true
+    }
+}
+
+/// The text of the button that opens the errors of the extension picked.
+pub fn errors_button_text(count: usize) -> String {
+    if count == 0 { "Errors".to_string() } else { format!("Errors ({count})") }
 }
 
 /// What the Profiles group asks of the app.
@@ -200,6 +246,11 @@ struct State {
     settings: Settings,
     commands: Vec<Command>,
     filtered_commands: Vec<Command>,
+    /// The commands of the extensions, after the commands of Nea in the
+    /// shortcuts list, and which of them the search keeps (places in
+    /// `declared`).
+    declared: Vec<Declared>,
+    filtered_declared: Vec<usize>,
     children: Vec<(HWND, Kind)>,
     theme: HWND,
     search: HWND,
@@ -322,6 +373,13 @@ thread_local! {
     static HANDLER: Cell<Option<fn(Settings)>> = const { Cell::new(None) };
     static CLOSED: Cell<Option<fn()>> = const { Cell::new(None) };
     static EXTENSION_HANDLER: Cell<Option<ExtensionHandler>> = const { Cell::new(None) };
+    /// The errors of each extension, in the order of the list, as the app
+    /// gave them; and the extension whose errors are open, if any.
+    static EXTENSION_ERRORS: RefCell<Vec<ExtensionErrors>> = const { RefCell::new(Vec::new()) };
+    static ERRORS_OPEN: Cell<Option<usize>> = const { Cell::new(None) };
+    /// The commands of the extensions, as the app gave them (also before
+    /// the window opens).
+    static EXTENSION_COMMANDS: RefCell<Vec<Declared>> = const { RefCell::new(Vec::new()) };
     static PROFILE_HANDLER: Cell<Option<ProfileHandler>> = const { Cell::new(None) };
     /// The profiles' rows (id, name, lock options) and this window's
     /// profile, as the app gave them (also before the window opens).
@@ -500,8 +558,10 @@ fn show_page(page: usize) {
         // 94 of them took 35-70 ms and drew every button twice (measured).
         // Frozen, the page is drawn once, at the end.
         SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(0)), None);
+        let errors_open = ERRORS_OPEN.with(Cell::get).is_some();
         for ((child, _), on) in children.iter().zip(&pages) {
-            let shown = on.is_none_or(|p| p == page);
+            let shown = on.is_none_or(|p| p == page)
+                && (*on != Some(EXT_PAGE) || extension_control_shown(GetDlgCtrlID(*child), errors_open));
             let _ = ShowWindow(*child, if shown { SW_SHOWNA } else { SW_HIDE });
         }
         SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), None);
@@ -666,13 +726,79 @@ pub fn set_extension_handler(handler: fn(ExtensionCommand, Option<usize>)) {
     EXTENSION_HANDLER.with(|h| h.set(Some(handler)));
 }
 
-/// Shows the installed extensions and a line about what they cost.
-pub fn set_extensions(rows: &[String], note: &str) {
+/// Shows the installed extensions, a line about what they cost, and the
+/// errors of each one (in the order of the rows).
+pub fn set_extensions(rows: &[String], note: &str, errors: Vec<ExtensionErrors>) {
+    // The open list of errors is of an extension by its place: when the
+    // places change (one removed), it closes.
+    let same = EXTENSION_ERRORS.with(|e| {
+        let old = e.borrow();
+        old.len() == errors.len() && old.iter().zip(&errors).all(|(a, b)| a.name == b.name)
+    });
+    EXTENSION_ERRORS.with(|e| *e.borrow_mut() = errors);
+    let close = !same && ERRORS_OPEN.with(|o| o.take()).is_some();
     with_state(|st| {
         let selected = list_selection(st.ext_list).filter(|i| *i < rows.len());
         list_fill(st.ext_list, rows, selected.or(if rows.is_empty() { None } else { Some(0) }));
         set_text(st.ext_note, note);
+        fill_extension_errors(st);
     });
+    if close && PAGE.with(Cell::get) == EXT_PAGE {
+        show_page(EXT_PAGE);
+    }
+}
+
+/// The commands of the enabled extensions (their `commands`), which the
+/// shortcuts list shows after the commands of Nea.
+pub fn set_extension_commands(declared: Vec<Declared>) {
+    EXTENSION_COMMANDS.with(|d| *d.borrow_mut() = declared.clone());
+    with_state(|st| {
+        st.declared = declared;
+        fill_keys(st);
+        show_command(st);
+    });
+}
+
+/// The button "Errors (n)" of the extension picked, and the open list of
+/// errors.
+fn fill_extension_errors(st: &State) {
+    let picked = list_selection(st.ext_list);
+    let open = ERRORS_OPEN.with(Cell::get);
+    EXTENSION_ERRORS.with(|errors| {
+        let errors = errors.borrow();
+        let count = picked.and_then(|i| errors.get(i)).map_or(0, |e| e.lines.len());
+        let button = unsafe { GetDlgItem(Some(st.hwnd), ID_EXT_ERRORS).unwrap_or_default() };
+        set_text(button, &errors_button_text(count));
+        unsafe {
+            let _ = EnableWindow(button, count > 0);
+        }
+        let Some(of) = open.and_then(|i| errors.get(i)) else { return };
+        let item = |id| unsafe { GetDlgItem(Some(st.hwnd), id).unwrap_or_default() };
+        let list = item(ID_EXT_ERR_LIST);
+        let selected = list_selection(list).filter(|i| *i < of.lines.len());
+        list_fill(list, &of.lines, selected.or(if of.lines.is_empty() { None } else { Some(0) }));
+        let title = match of.lines.len() {
+            0 => format!("{}: no errors since Nea started or since the list was cleared.", of.name),
+            n => format!("{}: {n} error(s), the newest first. They are kept until Nea closes.", of.name),
+        };
+        set_text(item(ID_EXT_ERR_TITLE), &title);
+        let detail = list_selection(list).and_then(|i| of.details.get(i)).map_or("", String::as_str);
+        set_text(item(ID_EXT_ERR_DETAIL), detail);
+        unsafe {
+            let _ = EnableWindow(item(ID_EXT_ERR_CLEAR), !of.lines.is_empty());
+            let _ = EnableWindow(item(ID_EXT_ERR_COPY), !of.lines.is_empty());
+        }
+    });
+}
+
+/// Opens the errors of the extension picked in the list, or goes back to
+/// the list (`None`).
+fn open_extension_errors(st: &State, index: Option<usize>) {
+    ERRORS_OPEN.with(|o| o.set(index));
+    fill_extension_errors(st);
+    unsafe {
+        let _ = PostMessageW(Some(st.hwnd), WM_COMMAND, WPARAM((ID_NAV + EXT_PAGE as i32) as usize), LPARAM(0));
+    }
 }
 
 /// Keyboard handling of a dialog (Tab between controls, Enter, Esc) for the
@@ -691,7 +817,8 @@ pub fn pre_translate(msg: &MSG) -> bool {
 /// The height of a row of the lists, which `widgets::draw_row` draws.
 fn set_row_heights(st: &State, scale: f32) {
     let row = (28.0 * scale).round() as isize;
-    for list in [st.keys_list, st.awake_list, st.ext_list, st.profiles_list] {
+    let errors = unsafe { GetDlgItem(Some(st.hwnd), ID_EXT_ERR_LIST).unwrap_or_default() };
+    for list in [st.keys_list, st.awake_list, st.ext_list, st.profiles_list, errors] {
         unsafe {
             SendMessageW(list, LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(row)));
         }
@@ -943,6 +1070,13 @@ impl Specs {
         self.add(w!("EDIT"), "", style, WS_EX_CLIENTEDGE, rect, id, Kind::Edit, Look::Body);
     }
 
+    /// A box of text that wraps and scrolls, and the person can select and
+    /// copy but not change.
+    fn read_only(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
+        let style = WS_TABSTOP.0 | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32;
+        self.add(w!("EDIT"), "", style, WS_EX_CLIENTEDGE, rect, id, Kind::Edit, Look::Body);
+    }
+
     /// An owner-drawn list: `widgets::draw_row` draws its rows.
     fn list(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
         let style = WS_TABSTOP.0
@@ -1029,6 +1163,15 @@ fn controls() -> Vec<Spec> {
     s.button("Reload", ID_EXT_RELOAD, (x + 232, 344, 76, 30));
     s.button("Remove…", ID_EXT_REMOVE, (x + 314, 344, 84, 30));
     s.button("Load unpacked…", ID_EXT_LOAD, (x + 404, 344, 120, 30));
+    s.button("Errors", ID_EXT_ERRORS, (x, 382, 124, 30));
+    // The errors of the extension picked, in place of the list: the lines,
+    // and the whole text of the picked one in a box of its own.
+    s.note("", (x, 62, w, 40), ID_EXT_ERR_TITLE, 0);
+    s.list(ID_EXT_ERR_LIST, (x, 108, w, 148));
+    s.read_only(ID_EXT_ERR_DETAIL, (x, 264, w, 108));
+    s.button("Back", ID_EXT_ERR_BACK, (x, 384, 76, 30));
+    s.button("Clear", ID_EXT_ERR_CLEAR, (x + 82, 384, 76, 30));
+    s.button("Copy", ID_EXT_ERR_COPY, (x + 164, 384, 76, 30));
 
     // Profiles: the list, what acts on it, and the lock of the one picked.
     // A name typed in the field makes a new profile or renames the one
@@ -1320,7 +1463,7 @@ impl Build {
                 }
                 Finish::Details => {
                     let row = self.px(28) as isize;
-                    for id in [ID_KEYS_LIST, ID_AWAKE_LIST, ID_EXT_LIST, ID_PROFILES_LIST] {
+                    for id in [ID_KEYS_LIST, ID_AWAKE_LIST, ID_EXT_LIST, ID_PROFILES_LIST, ID_EXT_ERR_LIST] {
                         SendMessageW(self.item(id), LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(row)));
                     }
                     let cue = wide("Search shortcuts…");
@@ -1345,11 +1488,15 @@ impl Build {
                     let every_chord: Vec<shortcuts::Chord> =
                         commands.iter().flat_map(|c| shortcuts::chords_of(&current.shortcuts, *c)).collect();
                     let taken = taken_chords(self.hwnd, &every_chord);
+                    let declared = EXTENSION_COMMANDS.with(|d| d.borrow().clone());
+                    let filtered_declared = (0..declared.len()).collect();
                     let state = State {
                         hwnd: self.hwnd,
                         settings: current.clone(),
                         commands,
                         filtered_commands,
+                        declared,
+                        filtered_declared,
                         tab_layout: self.item(ID_TAB_LAYOUT),
                         collapsed: self.item(ID_COLLAPSED),
                         field_position: self.item(ID_FIELD_POSITION),
@@ -1447,7 +1594,7 @@ impl Build {
             }
             first = false;
             self.run_finish(step, current, palette);
-            let keys = shortcuts::all_commands().len();
+            let keys = shortcuts::all_commands().len() + EXTENSION_COMMANDS.with(|d| d.borrow().len());
             self.finish = next_finish(step, self.children.len(), keys);
             if self.finish.is_none() {
                 return true;
@@ -1851,13 +1998,55 @@ pub(crate) fn filter_commands(
         .collect()
 }
 
+/// What a row of the shortcuts list stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyRow {
+    /// A command of Nea.
+    Nea(Command),
+    /// A command of an extension, by its place in `State::declared`.
+    Extension(usize),
+}
+
+/// The rows that the search keeps, the commands of Nea first.
+fn key_row_list(st: &State) -> Vec<KeyRow> {
+    let nea = st.filtered_commands.iter().map(|c| KeyRow::Nea(*c));
+    nea.chain(st.filtered_declared.iter().map(|i| KeyRow::Extension(*i))).collect()
+}
+
+/// The chord in force of each command of the extensions, in the order of
+/// `State::declared`.
+fn extension_chords(st: &State) -> Vec<extension_commands::InForce> {
+    extension_commands::resolve(&st.declared, &st.settings.extension_shortcuts, &st.settings.shortcuts)
+}
+
+/// The text that a chord is shown as: "none" when it has none.
+fn chord_text(chord: Option<shortcuts::Chord>) -> String {
+    chord.map_or_else(|| "none".to_string(), shortcuts::format_chord)
+}
+
+/// The commands of extensions that a search keeps: every word must be in the
+/// label, the shortcut in force or the name of the command. `shown` is the
+/// text of the shortcut of each command.
+pub(crate) fn filter_extension_commands(declared: &[Declared], shown: &[String], query: &str) -> Vec<usize> {
+    let terms: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    (0..declared.len())
+        .filter(|&i| {
+            let haystack = format!("{} {} {}", declared[i].label(), shown[i], declared[i].name).to_lowercase();
+            terms.iter().all(|t| haystack.contains(t.as_str()))
+        })
+        .collect()
+}
+
 fn fill_keys(st: &mut State) {
-    let prev = selected_command(st);
+    let prev = selected_row(st);
     let query = text_of(st.key_search);
     st.filtered_commands = filter_commands(&st.commands, &st.settings.shortcuts, &query);
+    let shown: Vec<String> = extension_chords(st).iter().map(|f| chord_text(f.chord)).collect();
+    st.filtered_declared = filter_extension_commands(&st.declared, &shown, &query);
+    let rows = key_row_list(st);
     let select = prev
-        .and_then(|cmd| st.filtered_commands.iter().position(|c| *c == cmd))
-        .or_else(|| (!query.trim().is_empty() && !st.filtered_commands.is_empty()).then_some(0));
+        .and_then(|row| rows.iter().position(|r| *r == row))
+        .or_else(|| (!query.trim().is_empty() && !rows.is_empty()).then_some(0));
     list_fill(st.keys_list, &key_rows(st), select);
 }
 
@@ -1879,14 +2068,19 @@ fn fill_keys_rows(st: &State, from: usize, count: usize) {
 
 fn key_rows(st: &State) -> Vec<String> {
     let table = shortcuts::table(&st.settings.shortcuts);
-    st.filtered_commands
-        .iter()
-        .map(|c| {
-            let chords: Vec<shortcuts::Chord> = table.iter().filter(|(_, cmd)| cmd == c).map(|(ch, _)| *ch).collect();
-            let shown = if chords.is_empty() { "none".to_string() } else { shortcuts::format_chords(&chords) };
-            // A third field marks a chord another program holds.
-            let taken = if chords.iter().any(|ch| st.taken.contains(ch)) { "\ttaken" } else { "" };
-            format!("{}\t{shown}{taken}", c.label())
+    let forced = extension_chords(st);
+    key_row_list(st)
+        .into_iter()
+        .map(|row| match row {
+            KeyRow::Nea(c) => {
+                let chords: Vec<shortcuts::Chord> =
+                    table.iter().filter(|(_, cmd)| *cmd == c).map(|(ch, _)| *ch).collect();
+                let shown = if chords.is_empty() { "none".to_string() } else { shortcuts::format_chords(&chords) };
+                // A third field marks a chord another program holds.
+                let taken = if chords.iter().any(|ch| st.taken.contains(ch)) { "\ttaken" } else { "" };
+                format!("{}\t{shown}{taken}", c.label())
+            }
+            KeyRow::Extension(i) => format!("{}\t{}", st.declared[i].label(), chord_text(forced[i].chord)),
         })
         .collect()
 }
@@ -2106,34 +2300,57 @@ fn toggle_bookmarks_bar(st: &mut State, flip: bool) -> Outcome {
     Outcome::Changed
 }
 
-fn selected_command(st: &State) -> Option<Command> {
-    list_selection(st.keys_list).and_then(|i| st.filtered_commands.get(i).copied())
+fn selected_row(st: &State) -> Option<KeyRow> {
+    list_selection(st.keys_list).and_then(|i| key_row_list(st).get(i).copied())
 }
 
 fn show_command(st: &State) {
-    if let Some(command) = selected_command(st) {
-        let chords = shortcuts::chords_of(&st.settings.shortcuts, command);
-        set_text(st.key_edit, &shortcuts::format_chords(&chords));
-        let taken: Vec<_> =
-            chords.iter().filter(|c| st.taken.contains(c)).map(|c| shortcuts::format_chord(*c)).collect();
-        if !taken.is_empty() {
-            status(st, &format!("Another program uses {}. Assign a different shortcut.", taken.join(", ")));
+    match selected_row(st) {
+        Some(KeyRow::Nea(command)) => {
+            let chords = shortcuts::chords_of(&st.settings.shortcuts, command);
+            set_text(st.key_edit, &shortcuts::format_chords(&chords));
+            let taken: Vec<_> =
+                chords.iter().filter(|c| st.taken.contains(c)).map(|c| shortcuts::format_chord(*c)).collect();
+            if !taken.is_empty() {
+                status(st, &format!("Another program uses {}. Assign a different shortcut.", taken.join(", ")));
+            }
         }
-    } else {
-        set_text(st.key_edit, "");
+        Some(KeyRow::Extension(i)) => {
+            let force = &extension_chords(st)[i];
+            set_text(st.key_edit, &force.chord.map(shortcuts::format_chord).unwrap_or_default());
+            if let Some((chord, holder)) = &force.lost {
+                status(
+                    st,
+                    &format!(
+                        "{} is used by {}: this one has no shortcut.",
+                        shortcuts::format_chord(*chord),
+                        holder.describe()
+                    ),
+                );
+            }
+        }
+        None => set_text(st.key_edit, ""),
     }
 }
 
-fn describe_displaced(displaced: &[Command]) -> String {
+fn describe_displaced(displaced: &[String]) -> String {
     if displaced.is_empty() {
         return String::new();
     }
-    let names: Vec<String> = displaced.iter().map(|c| c.label()).collect();
-    format!(" Removed from: {}.", names.join(", "))
+    format!(" Removed from: {}.", displaced.join(", "))
+}
+
+/// The commands of extensions that have a chord in force now and have none
+/// after `act`: a key that Nea takes for itself leaves them with none.
+fn lost_by(st: &mut State, act: impl FnOnce(&mut State)) -> Vec<String> {
+    let before: Vec<bool> = extension_chords(st).iter().map(|f| f.chord.is_some()).collect();
+    act(st);
+    let after = extension_chords(st);
+    (0..st.declared.len()).filter(|&i| before[i] && after[i].chord.is_none()).map(|i| st.declared[i].label()).collect()
 }
 
 fn assign_key(st: &mut State) -> Outcome {
-    let Some(command) = selected_command(st) else {
+    let Some(row) = selected_row(st) else {
         status(st, "Select an action in the list.");
         return Outcome::Nothing;
     };
@@ -2146,23 +2363,91 @@ fn assign_key(st: &mut State) -> Outcome {
         status(st, &format!("{} alone types text in the field. Add Ctrl or Alt.", shortcuts::format_chord(*bad)));
         return Outcome::Nothing;
     }
-    let displaced = shortcuts::assign(&mut st.settings.shortcuts, command, &chords);
+    let command = match row {
+        KeyRow::Nea(command) => command,
+        KeyRow::Extension(i) => return assign_extension_key(st, i, &chords),
+    };
+    let mut displaced = Vec::new();
+    let mut lost = lost_by(st, |st| displaced = shortcuts::assign(&mut st.settings.shortcuts, command, &chords));
+    let mut names: Vec<String> = displaced.iter().map(|c| c.label()).collect();
+    names.append(&mut lost);
     fill_keys(st);
     show_command(st);
     let shown = if chords.is_empty() { "none".to_string() } else { shortcuts::format_chords(&chords) };
-    status(st, &format!("{}: {shown}.{}", command.label(), describe_displaced(&displaced)));
+    status(st, &format!("{}: {shown}.{}", command.label(), describe_displaced(&names)));
+    Outcome::Changed
+}
+
+/// Gives the command `index` of an extension its chord (none: no key). A
+/// key that a command of Nea has stays Nea's; one that another command of
+/// an extension has is taken from it.
+fn assign_extension_key(st: &mut State, index: usize, chords: &[shortcuts::Chord]) -> Outcome {
+    let label = st.declared[index].label();
+    if chords.len() > 1 {
+        status(st, "A command of an extension has one shortcut.");
+        return Outcome::Nothing;
+    }
+    let key = st.declared[index].key();
+    let Some(&chord) = chords.first() else {
+        // The choice is "none": an empty entry, so the suggestion does not come back.
+        st.settings.extension_shortcuts.insert(key, String::new());
+        fill_keys(st);
+        show_command(st);
+        status(st, &format!("{label}: none."));
+        return Outcome::Changed;
+    };
+    let held_by_nea = shortcuts::table(&st.settings.shortcuts).into_iter().find(|(c, _)| *c == chord);
+    if let Some((_, command)) = held_by_nea {
+        let text = shortcuts::format_chord(chord);
+        status(st, &format!("{text} is used by {} in Nea. Pick another.", command.label()));
+        return Outcome::Nothing;
+    }
+    let forced = extension_chords(st);
+    let holders: Vec<usize> =
+        (0..st.declared.len()).filter(|&i| i != index && forced[i].chord == Some(chord)).collect();
+    let mut displaced = Vec::new();
+    for other in holders {
+        st.settings.extension_shortcuts.insert(st.declared[other].key(), String::new());
+        displaced.push(st.declared[other].label());
+    }
+    let suggested = st.declared[index].suggested.as_deref().and_then(shortcuts::parse_suggested);
+    if suggested == Some(chord) {
+        st.settings.extension_shortcuts.remove(&key);
+    } else {
+        st.settings.extension_shortcuts.insert(key, shortcuts::format_chord(chord));
+    }
+    fill_keys(st);
+    show_command(st);
+    status(st, &format!("{label}: {}.{}", shortcuts::format_chord(chord), describe_displaced(&displaced)));
     Outcome::Changed
 }
 
 fn reset_key(st: &mut State) -> Outcome {
-    let Some(command) = selected_command(st) else {
+    let Some(row) = selected_row(st) else {
         status(st, "Select an action in the list.");
         return Outcome::Nothing;
     };
-    let displaced = shortcuts::reset(&mut st.settings.shortcuts, command);
+    let command = match row {
+        KeyRow::Nea(command) => command,
+        KeyRow::Extension(i) => {
+            let key = st.declared[i].key();
+            st.settings.extension_shortcuts.remove(&key);
+            fill_keys(st);
+            show_command(st);
+            let label = st.declared[i].label();
+            if extension_chords(st)[i].lost.is_none() {
+                status(st, &format!("{label}: the shortcut of its manifest."));
+            }
+            return Outcome::Changed;
+        }
+    };
+    let mut displaced = Vec::new();
+    let mut lost = lost_by(st, |st| displaced = shortcuts::reset(&mut st.settings.shortcuts, command));
+    let mut names: Vec<String> = displaced.iter().map(|c| c.label()).collect();
+    names.append(&mut lost);
     fill_keys(st);
     show_command(st);
-    status(st, &format!("{}: default shortcut.{}", command.label(), describe_displaced(&displaced)));
+    status(st, &format!("{}: default shortcut.{}", command.label(), describe_displaced(&names)));
     Outcome::Changed
 }
 
@@ -2315,12 +2600,37 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
             };
             Outcome::Extension(command, list_selection(st.ext_list))
         }
+        (ID_EXT_LIST, LBN_SELCHANGE) => {
+            fill_extension_errors(st);
+            Outcome::Nothing
+        }
+        (ID_EXT_ERRORS, BN_CLICKED_CODE) | (ID_EXT_LIST, LBN_DBLCLK) => {
+            let picked = list_selection(st.ext_list);
+            let any = EXTENSION_ERRORS.with(|e| picked.and_then(|i| e.borrow().get(i).map(|e| !e.lines.is_empty())));
+            if any == Some(true) {
+                open_extension_errors(st, picked);
+            }
+            Outcome::Nothing
+        }
+        (ID_EXT_ERR_BACK, BN_CLICKED_CODE) => {
+            open_extension_errors(st, None);
+            Outcome::Nothing
+        }
+        (ID_EXT_ERR_LIST, LBN_SELCHANGE) => {
+            fill_extension_errors(st);
+            Outcome::Nothing
+        }
+        (ID_EXT_ERR_CLEAR | ID_EXT_ERR_COPY, BN_CLICKED_CODE) => {
+            let command =
+                if id == ID_EXT_ERR_CLEAR { ExtensionCommand::ClearErrors } else { ExtensionCommand::CopyErrors };
+            Outcome::Extension(command, ERRORS_OPEN.with(Cell::get))
+        }
         // Enter, sent by the dialog keyboard handling: it does what the
         // focused field is for.
         (1, _) => {
             let focus = unsafe { GetFocus() };
             if focus == st.key_search {
-                let target = if selected_command(st).is_some() { st.key_edit } else { st.keys_list };
+                let target = if selected_row(st).is_some() { st.key_edit } else { st.keys_list };
                 unsafe {
                     let _ = SetFocus(Some(target));
                 }
@@ -2373,6 +2683,8 @@ fn close() {
     {
         set_text(search, "");
     }
+    // The window opens on the list of extensions the next time.
+    ERRORS_OPEN.with(|o| o.set(None));
     let Some((hwnd, settings)) =
         STATE.with(|s| s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.settings.clone()))))
     else {
@@ -2581,9 +2893,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 return default();
             }
             let hdc = HDC(wparam.0 as _);
-            let on_field = msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX;
-            // A note, or a label whose control is off, in the quieter ink.
             let control = HWND(lparam.0 as _);
+            // A read-only edit asks for its colour as a label does, and
+            // sits in a well as any other edit.
+            let on_field = msg == WM_CTLCOLOREDIT
+                || msg == WM_CTLCOLORLISTBOX
+                || unsafe { GetDlgCtrlID(control) } == ID_EXT_ERR_DETAIL;
+            // A note, or a label whose control is off, in the quieter ink.
             let quiet = msg == WM_CTLCOLORSTATIC
                 && (NOTES.with(|n| n.borrow().contains(&(control.0 as isize)))
                     || unsafe { !IsWindowEnabled(control).as_bool() });

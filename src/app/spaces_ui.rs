@@ -616,7 +616,7 @@ impl App {
             pairs: &[],
             tab_groups: &groups,
             fills: &[],
-            extension_initials: &[],
+            extension_marks: &[],
             motion: &self.spaces.still,
             maximized: false,
             pressed: None,

@@ -165,6 +165,7 @@ impl App {
             return;
         }
         crate::diag::trace(|| format!("lock: {reason:?}"));
+        self.close_popup_bubble("the window locks");
         if self.mode.is_some() {
             self.close_omnibar();
         }

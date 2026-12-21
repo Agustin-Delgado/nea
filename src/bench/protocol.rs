@@ -130,6 +130,22 @@ pub enum Action {
     /// Opens a locked window without Windows Hello. Refused unless it is a
     /// test run (refer to `profile_lock::script_unlock_allowed`).
     Unlock,
+    /// Drives the pop-up bubble of an extension. `op` is one of: `open`
+    /// (`extension`: its place in the list, its id or its name; as a click
+    /// on its button), `close`, `state`, and `eval` (`script` runs in the
+    /// page of the open pop-up; the answer is its value as JSON, and a
+    /// promise is awaited). For the pop-up windows of `windows.create`:
+    /// `windows` (what is open), `windows_close` (closes all of them) and
+    /// `window_eval` (as `eval`, in the oldest window). `command` runs a
+    /// command of an extension (`extension`: its engine id, `script`: the
+    /// name of the command) as its shortcut would. For the side panel:
+    /// `panel_open` (`extension` as for `open`), `panel_close`,
+    /// `panel_state` and `panel_eval` (as `eval`, in the panel's page).
+    Popup {
+        op: String,
+        extension: Option<String>,
+        script: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

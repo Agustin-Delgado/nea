@@ -228,11 +228,12 @@ impl App {
 
     /// Nobody uses the window: the engine trims its working set too.
     /// Not while a page plays sound: a person can watch a video with no
-    /// input, and a trim of a process that runs can drop a frame.
+    /// input, and a trim of a process that runs can drop a frame. Not while
+    /// a page records (`capture`), for the same reason.
     fn trim_engine_at_rest(&mut self) {
         self.memory.engine_rested_at = Some(Instant::now());
         let sound = self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
-        if !sound {
+        if !sound && !self.capture_live() {
             let _ = self.trim_engine(true);
         }
     }
@@ -301,10 +302,10 @@ impl App {
             // again soon: 20 heavy tabs, GPU process 163 MB -> 9 MB, back
             // to 20 MB in a minute with an animation on screen, and a page
             // that scrolled at once after the trim lost no frame. Not while
-            // a page plays sound (a video can drop a frame).
+            // a page plays sound (a video can drop a frame) or records.
             let sound =
                 self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
-            crate::web::trim_suspended(env, suspended, frozen, rest, !sound);
+            crate::web::trim_suspended(env, suspended, frozen, rest, !sound && !self.capture_live());
         }
         any
     }

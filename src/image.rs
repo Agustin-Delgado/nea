@@ -14,7 +14,7 @@ use windows::{
 };
 
 /// Pixels ready to draw: premultiplied BGRA, `width` × `height`.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Pixels {
     pub width: u32,
     pub height: u32,

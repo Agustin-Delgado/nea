@@ -455,10 +455,111 @@ impl App {
                 Ok(()) => reply.ok(self.lock_state()),
                 Err(message) => reply.error(&message),
             },
+            Action::Popup { op, extension, script } => self.bench_popup(&op, extension, script, reply),
             // Answered on the pipe thread; never queued.
             Action::Ping | Action::Memory | Action::Type { .. } | Action::Menu { .. } => {
                 reply.error("request not expected here")
             }
+        }
+    }
+
+    /// The pop-up bubble of an extension, as a script drives it.
+    fn bench_popup(&mut self, op: &str, extension: Option<String>, script: Option<String>, reply: crate::bench::Reply) {
+        match op {
+            "open" => {
+                let asked = extension.unwrap_or_default();
+                let list = &self.extensions.registry.extensions;
+                let index = asked.parse::<usize>().ok().filter(|i| *i < list.len()).or_else(|| {
+                    list.iter().position(|e| e.engine_id.as_deref() == Some(asked.as_str()) || e.name == asked)
+                });
+                let Some(index) = index else { return reply.error(&format!("no extension '{asked}'")) };
+                if list[index].popup.is_none() {
+                    return reply.error("the extension has no pop-up");
+                }
+                let opened = self.open_popup_bubble(index);
+                reply.ok(json!({ "opened": opened, "popup": crate::bubble::state() }));
+            }
+            "close" => {
+                self.close_popup_bubble("a script");
+                reply.ok(crate::bubble::state());
+            }
+            "state" => reply.ok(crate::bubble::state()),
+            // The side panel: open the one of an extension (as its menu item
+            // does), close it, say how it stands, run a script in its page.
+            "panel_open" => {
+                let asked = extension.unwrap_or_default();
+                let list = &self.extensions.registry.extensions;
+                let index = asked.parse::<usize>().ok().filter(|i| *i < list.len()).or_else(|| {
+                    list.iter().position(|e| e.engine_id.as_deref() == Some(asked.as_str()) || e.name == asked)
+                });
+                let Some(index) = index else { return reply.error(&format!("no extension '{asked}'")) };
+                let opened = self.side_panel_extensions().contains(&index) && {
+                    let id = self.extensions.registry.extensions[index].engine_id.clone().unwrap_or_default();
+                    self.open_side_panel(&id, None, None, false)
+                };
+                reply.ok(json!({ "opened": opened, "panel": self.side_panel_state() }));
+            }
+            "panel_close" => {
+                self.close_side_panel("a script");
+                reply.ok(self.side_panel_state());
+            }
+            "panel_state" => reply.ok(self.side_panel_state()),
+            "panel_eval" => self.bench_eval(crate::side_panel::webview(), script, reply),
+            // The pop-up windows (`popup_window`): what is open, and a close.
+            "windows" => reply.ok(crate::popup_window::state()),
+            "windows_close" => {
+                let closed = crate::popup_window::close_all(None);
+                reply.ok(json!({ "closed": closed }));
+            }
+            // A command of an extension, as its key would run it: the
+            // engine id of the extension and the name of the command.
+            "command" => {
+                let (id, name) = (extension.unwrap_or_default(), script.unwrap_or_default());
+                let slot = self.extensions.command_slot(&id, &name);
+                match slot {
+                    Some(slot) => {
+                        self.run_extension_command(slot);
+                        reply.ok(json!({ "ran": true }));
+                    }
+                    None => reply.error("that command has no shortcut in force"),
+                }
+            }
+            "eval" | "window_eval" => {
+                let window = op == "window_eval";
+                let found = if window { crate::popup_window::first_webview() } else { crate::bubble::webview() };
+                self.bench_eval(found, script, reply);
+            }
+            _ => reply.error(
+                "op is one of open, close, state, eval, windows, windows_close, window_eval, command, panel_open, panel_close, panel_state, panel_eval",
+            ),
+        }
+    }
+
+    /// Runs `script` in the page of `webview` and answers with its value.
+    fn bench_eval(&self, webview: Option<ICoreWebView2>, script: Option<String>, reply: crate::bench::Reply) {
+        let Some(webview) = webview else { return reply.error("nothing is open") };
+        let params = json!({
+            "expression": script.unwrap_or_default(),
+            "awaitPromise": true,
+            "returnByValue": true,
+        });
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            let value: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+            match result {
+                Err(e) => reply.error(&format!("cannot run the script: {e}")),
+                Ok(()) if !value["exceptionDetails"].is_null() => {
+                    reply.error(&format!("the script failed: {}", value["exceptionDetails"]))
+                }
+                Ok(()) => reply.ok(json!({ "value": value["result"]["value"] })),
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = webview.CallDevToolsProtocolMethod(
+                &HSTRING::from("Runtime.evaluate"),
+                &HSTRING::from(params.to_string()),
+                &handler,
+            );
         }
     }
 
@@ -650,6 +751,13 @@ impl App {
     }
 
     fn bench_state(&self) -> Value {
+        // Its own pass: one `json!` this big cannot take another key.
+        let mut state = self.bench_state_main();
+        state["side_panel"] = self.side_panel_state();
+        state
+    }
+
+    fn bench_state_main(&self) -> Value {
         let tabs: Vec<Value> = self
             .tabs
             .tabs
@@ -696,6 +804,10 @@ impl App {
             "title": self.window_title_text(),
             "bookmarks_bar": self.bookmarks_bar_state(),
             "extensions_button": self.layout.extensions.width() > 0,
+            "extension_popup": crate::bubble::state(),
+            "capture": self.capture_state(),
+            "extensions": self.extension_states(),
+            "extension_marks": self.layout.extension_marks.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect::<Vec<_>>(),
             "extensions_rect": [self.layout.extensions.left, self.layout.extensions.top, self.layout.extensions.right, self.layout.extensions.bottom],
             "card": self.card_state(),
             "split_hint": crate::app::split_ui::hint_state(&self.split),

@@ -58,6 +58,15 @@ that shortcut. Assign a different shortcut.
 The engine does the zoom in and the zoom out. You cannot change these two
 shortcuts. Nea does the reset (Ctrl+0), and you can change its shortcut.
 
+The commands of extensions (the `commands` key of their manifest) are in the
+same list, after the commands of Nea, as "Extension name: what it does". Each
+has the shortcut that the manifest suggests, if Nea can use it. You can change
+it, clear it, or reset it to the manifest. A shortcut of Nea always wins over
+one of an extension; Settings says so when you pick a command that lost its
+key. These shortcuts work while a window of Nea has the focus, and not in
+other programs. Refer to [docs/extensions.md](extensions.md), "Keyboard
+shortcuts of extensions".
+
 These commands have no default shortcut: "Pin tab", "Keep site awake",
 "Block ads on this site", "Allow pop-ups on this site", "Remove tab from
 group", "Collapse or expand group", "New window" and "Move tab to new

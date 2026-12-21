@@ -1200,8 +1200,8 @@ pub struct Paint<'a> {
     pub tab_groups: &'a [GroupInfo<'a>],
     /// Extra flat areas over the content (the split divider and focus line).
     pub fills: &'a [(Rect, Rgb)],
-    /// Initials of the pinned extensions, in `layout.extension_marks` order.
-    pub extension_initials: &'a [char],
+    /// The pinned extensions, in `layout.extension_marks` order.
+    pub extension_marks: &'a [ExtensionMark],
     pub motion: &'a Motion,
     /// The window is maximized: the middle button draws "restore".
     pub maximized: bool,
@@ -1711,16 +1711,13 @@ fn paint_controls(g: &Painter, p: &Paint) {
         let over = p.motion.hover(HoverKey::Extensions);
         ghost_ground(g, button, radius, over, p.motion.pressed(HoverKey::Extensions), pal);
         draw_puzzle(g, button, pal.ink_muted.mix(pal.ink, over), p.scale);
-        for (i, (mark, initial)) in p.layout.extension_marks.iter().zip(p.extension_initials).enumerate() {
+        for (i, (mark, shown)) in p.layout.extension_marks.iter().zip(p.extension_marks).enumerate() {
             let mark: RectF = (*mark).into();
             let over = p.motion.hover(HoverKey::PinnedExtension(i));
             if over > 0.0 {
                 g.round(mark, radius, Color::from(pal.tab_hover).with_alpha(over));
             }
-            let (cx, cy) = mark.center();
-            let m = px(size::MARK);
-            let square = RectF::new(cx - m / 2.0, cy - m / 2.0, cx + m / 2.0, cy + m / 2.0);
-            draw_mark(g, square, *initial, false, false, pal, p.scale);
+            draw_extension_mark(g, mark, shown, pal, p.scale);
         }
     }
 
@@ -1960,6 +1957,61 @@ pub fn draw_mark(g: &Painter, rect: RectF, initial: char, private: bool, dim: bo
     let text: &str = upper.encode_utf8(&mut buffer);
     let font = Font::new(size::TEXT_MARK * scale, size::MEDIUM, Align::Center);
     g.text(text, rect, font, letter.with_alpha(alpha));
+}
+
+/// The button of an extension as the extension set it (`action_look`):
+/// its icon, or its initial when it has none that Nea can read; its badge;
+/// and whether it is enabled for the tab on screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionMark {
+    pub initial: char,
+    pub icon: Option<std::rc::Rc<crate::image::Pixels>>,
+    /// Empty: no badge.
+    pub badge: String,
+    pub badge_color: [u8; 4],
+    pub text_color: [u8; 4],
+    pub enabled: bool,
+}
+
+/// How much of a disabled button shows: Chrome greys it.
+pub const DISABLED_MARK: f32 = 0.38;
+
+/// The mark of an extension in the middle of `slot`, with its badge over
+/// the lower right corner, as in Chrome.
+pub fn draw_extension_mark(g: &Painter, slot: RectF, shown: &ExtensionMark, pal: &Palette, scale: f32) {
+    let (cx, cy) = slot.center();
+    let m = size::MARK * scale;
+    let square = RectF::new(cx - m / 2.0, cy - m / 2.0, cx + m / 2.0, cy + m / 2.0);
+    match &shown.icon {
+        Some(icon) => {
+            let opacity = if shown.enabled { 1.0 } else { DISABLED_MARK };
+            g.image(&icon.data, icon.width, icon.height, snap(square), opacity);
+        }
+        None => draw_mark(g, square, shown.initial, false, !shown.enabled, pal, scale),
+    }
+    if shown.badge.is_empty() {
+        return;
+    }
+    let badge = badge_rect(square, slot, g.measure(&shown.badge, badge_font(scale)), scale);
+    let alpha = if shown.enabled { 1.0 } else { 0.6 };
+    let rgba = |c: [u8; 4]| Color::from(Rgb(c[0], c[1], c[2])).with_alpha(f32::from(c[3]) / 255.0 * alpha);
+    g.round(badge, 3.0 * scale, rgba(shown.badge_color));
+    g.text(&shown.badge, badge, badge_font(scale), rgba(shown.text_color));
+}
+
+fn badge_font(scale: f32) -> Font {
+    Font::new(9.0 * scale, size::MEDIUM, Align::Center)
+}
+
+/// Where the badge goes: a pill as wide as its text (`text_width`), over
+/// the lower right corner of the icon, inside the slot of the button.
+pub fn badge_rect(icon: RectF, slot: RectF, text_width: f32, scale: f32) -> RectF {
+    let height = 11.0 * scale;
+    let width = (text_width + 5.0 * scale).max(height).min(slot.width());
+    let right = (icon.right + 5.0 * scale).min(slot.right);
+    let bottom = (icon.bottom + 4.0 * scale).min(slot.bottom);
+    let left = (right - width).max(slot.left);
+    snap(RectF::new(left, bottom - height, left + width, bottom))
 }
 
 /// A rectangle on whole pixels: an icon drawn at its own size stays sharp.

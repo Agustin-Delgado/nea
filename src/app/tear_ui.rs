@@ -149,7 +149,7 @@ struct Owned {
     private: bool,
     icon: Option<Rc<crate::favicon::Icon>>,
     secure: bool,
-    extension_initials: Vec<char>,
+    extension_marks: Vec<tabbar::ExtensionMark>,
     entries: Vec<bookmark_bar::Entry>,
     motion: tabbar::Motion,
     size: (i32, i32),
@@ -180,7 +180,7 @@ impl Owned {
             pairs: &[],
             tab_groups: &[],
             fills: &[],
-            extension_initials: &self.extension_initials,
+            extension_marks: &self.extension_marks,
             motion: &self.motion,
             maximized: false,
             pressed: None,
@@ -606,7 +606,7 @@ impl App {
             private: tab.private,
             icon,
             secure: crate::omnibox::is_secure(&tab.url, &self.cert_hosts),
-            extension_initials: self.extension_initials(),
+            extension_marks: self.extension_marks(),
             entries,
             motion,
             size,
@@ -1215,6 +1215,7 @@ impl App {
     /// A move that the tab drives tells nothing per step (`moving_by_tab`).
     pub(super) fn window_moved(&mut self) {
         self.session_dirty = true;
+        self.close_popup_bubble("the window moved");
         self.autofill_follow();
         self.place_omnibar();
         self.space_name_follow();

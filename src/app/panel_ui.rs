@@ -78,7 +78,7 @@ fn page_label(title: &str, url: &str) -> String {
 
 /// The local time zone, as seconds east of UTC (from the clock itself, so
 /// summer time is included).
-fn local_offset() -> i64 {
+pub(super) fn local_offset() -> i64 {
     use windows::Win32::{
         Foundation::SYSTEMTIME,
         System::SystemInformation::{GetLocalTime, GetSystemTime},

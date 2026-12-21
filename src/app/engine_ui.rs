@@ -897,6 +897,12 @@ impl App {
     /// waited for them for ever.
     fn restart_engine(&mut self) {
         web::next_generation();
+        self.close_popup_bubble("the engine ended");
+        // No page records after the engine ended.
+        let ids: Vec<u64> = self.tabs.all().map(|tab| tab.id).collect();
+        for id in ids {
+            self.capture_tab_gone(id);
+        }
         for tab in self.tabs.all_mut() {
             if let Live::Ready(web) = std::mem::replace(&mut tab.live, Live::Asleep) {
                 web.close();

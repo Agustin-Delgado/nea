@@ -684,7 +684,11 @@ impl App {
             self.lock_mouse_up(x, y);
             return;
         }
-        if self.nav_mouse_up(x, y) || self.group_mouse_up() || self.bookmark_mouse_up(x, y) {
+        if self.nav_mouse_up(x, y)
+            || self.group_mouse_up()
+            || self.bookmark_mouse_up(x, y)
+            || self.side_panel_mouse_up(x, y)
+        {
             return;
         }
         if self.split.resizing {

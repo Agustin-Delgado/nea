@@ -142,7 +142,6 @@ impl App {
         match self.tabs.active.filter(|id| *id != from) {
             Some(id) => {
                 self.popups.openings.wait(id, request.id, from, request.popup);
-                self.place_panel(&url, id);
             }
             None => {
                 web::answer_new_window(request.id, None);

@@ -6,10 +6,14 @@
 //! whenever a view exists to reach the profile through.
 //!
 //! WebView2 draws no extension UI (no toolbar, no popup bubble, no side
-//! panel), so a popup, options page or side panel opens as a tab
-//! (docs/extensions.md).
+//! panel). The pop-up opens in a bubble of Nea's own (`bubble_ui`), the side
+//! panel in a panel on the right of the window (`side_panel_ui`); an options
+//! page opens as a tab (docs/extensions.md).
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use webview2_com::{
     Microsoft::Web::WebView2::Win32::{GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2},
@@ -74,17 +78,12 @@ const WEB_STORE_URL: &str = "https://chromewebstore.google.com";
 /// Used when the runtime's version can't be read.
 const FALLBACK_BROWSER_VERSION: &str = "157.0.0.0";
 
-/// A side panel asked for opens within this, or it is a plain tab.
-const PANEL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
-/// The page's share of the width beside a side panel.
-const PANEL_PAGE_SHARE: f32 = 0.7;
-
 #[derive(Default)]
 pub(super) struct Extensions {
     pub(super) registry: Registry,
     /// Whether the running engine has extension support; None until the
     /// engine starts (it starts with the first page).
-    engine_on: Option<bool>,
+    pub(super) engine_on: Option<bool>,
     /// Folders the engine is loading, so a second sync doesn't load them twice.
     adding: Vec<String>,
     /// Store ids being downloaded, waiting for a yes, or being committed.
@@ -114,17 +113,69 @@ pub(super) struct Extensions {
     button_tabs: Vec<u64>,
     /// The engine's tab id of each tab, as the extensions know them.
     engine_tabs: std::collections::HashMap<i64, u64>,
-    /// Side panels asked for and not open yet: (address, the tab they go
-    /// beside, when).
-    panels: Vec<(String, u64, std::time::Instant)>,
+    /// A tab the extension asked to show before Nea knew which tab it is:
+    /// (engine tab id, when). Shown when the tab says its id.
+    pending_show: Option<(i64, std::time::Instant)>,
     /// The last thing that happened, shown first in the menu.
     notice: Option<String>,
+    /// What each extension set on its button, by its engine id
+    /// (`action_look`). In memory only, as in Chrome.
+    pub(super) looks: std::collections::HashMap<String, crate::action_look::Look>,
+    /// What failed in each extension, by its engine id (`extension_errors`).
+    pub(super) errors: crate::extension_errors::Errors,
+    /// The commands that have a key now, by the number that
+    /// `Command::Extension` carries: the extension (its engine id) and the
+    /// name of the command. Made again by `rebuild_extension_shortcuts`.
+    commands: Vec<(String, String)>,
+    /// The icons of the buttons, decoded once: by folder and file. `None`:
+    /// a file that is not a picture Nea reads (an SVG).
+    icons: std::cell::RefCell<Icons>,
 }
 
+/// Folder and file -> the picture, or `None` for a file that is none.
+type Icons = std::collections::HashMap<(String, String), Option<Rc<crate::image::Pixels>>>;
+
+/// The side of a decoded icon: sharp at 16 DIP up to 200 %.
+const ICON_SIDE: u32 = 32;
+/// The decoded icons kept (4 KB each). An extension that sets a new file
+/// for each frame of an animation fills it; past it, all are read again.
+const MAX_ICONS: usize = 64;
+
 impl Extensions {
+    /// The place of a command that has a key in force (`Command::Extension`).
+    pub(super) fn command_slot(&self, extension: &str, name: &str) -> Option<u16> {
+        self.commands.iter().position(|(e, n)| e == extension && n == name).map(|i| i as u16)
+    }
+
+    /// The picture in `file` of the extension in `folder`, ready to draw.
+    fn icon(&self, folder: &str, file: &str) -> Option<Rc<crate::image::Pixels>> {
+        let key = (folder.to_string(), file.to_string());
+        if let Some(known) = self.icons.borrow().get(&key) {
+            return known.clone();
+        }
+        let path = crate::extension_shim::inside_path(file).map(|file| std::path::Path::new(folder).join(file));
+        let size = path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+        let icon = path
+            .filter(|_| size > 0 && size <= crate::image::MAX_ICON_BYTES as u64)
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| crate::image::decode_square(&bytes, ICON_SIDE))
+            .map(Rc::new);
+        let mut icons = self.icons.borrow_mut();
+        if icons.len() >= MAX_ICONS {
+            icons.clear();
+        }
+        icons.insert(key, icon.clone());
+        icon
+    }
+
     pub(super) fn load() -> Self {
         let registry = Registry::load();
         extensions::sweep(&registry);
+        let mut registry = registry;
+        for extension in &mut registry.extensions {
+            extensions::fill_button(extension);
+            extensions::fill_commands(extension);
+        }
         let reload = extensions::apply_shims(&registry);
         // A held list (the file could not be read) is not saved this run.
         let notice = crate::storage::is_held(&extensions::registry_path()).then(|| {
@@ -308,6 +359,43 @@ fn take_pages(pages: &mut Vec<(String, u64)>, id: &str) -> Vec<u64> {
     taken
 }
 
+/// Seconds since 1970.
+/// What the errors of an extension are kept by: the id that the engine
+/// gave it, else its folder (a load that failed the first time).
+fn errors_key(extension: &Extension) -> &str {
+    extension.engine_id.as_deref().unwrap_or(&extension.path)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// What a change of a button sets, for the trace: names, no values.
+fn look_words(change: &crate::action_look::Change) -> String {
+    let mut words = Vec::new();
+    if change.reset {
+        words.push("reset".to_string());
+    }
+    if let Some(title) = &change.title {
+        words.push(format!("title={}", title.is_some()));
+    }
+    if let Some(badge) = &change.badge {
+        words.push(format!("badge={:?}", badge.as_deref().unwrap_or("-")));
+    }
+    if change.badge_color.is_some() || change.text_color.is_some() {
+        words.push("colours".to_string());
+    }
+    if let Some(enabled) = change.enabled {
+        words.push(format!("enabled={enabled}"));
+    }
+    match &change.icon {
+        Some(crate::action_look::Icon::File(path)) => words.push(format!("icon={path}")),
+        Some(crate::action_look::Icon::Pixels(px)) => words.push(format!("icon={}x{}", px.width, px.height)),
+        None => {}
+    }
+    words.join(" ")
+}
+
 fn source_label(extension: &Extension) -> &'static str {
     if extension.unpacked() { "Unpacked" } else { "Chrome Web Store" }
 }
@@ -329,8 +417,121 @@ impl App {
         Some(self.extensions.registry.pinned().len())
     }
 
-    pub(super) fn extension_initials(&self) -> Vec<char> {
-        self.extensions.registry.pinned().into_iter().map(|(_, c)| c).collect()
+    /// The pinned extensions as the strip draws them, for the tab on screen.
+    pub(super) fn extension_marks(&self) -> Vec<crate::tabbar::ExtensionMark> {
+        let tab = self.shown_engine_tab();
+        self.extensions.registry.extensions.iter().filter(|e| e.pinned).map(|e| self.extension_mark(e, tab)).collect()
+    }
+
+    /// The engine's id of the tab on screen, when an extension told it.
+    fn shown_engine_tab(&self) -> Option<i64> {
+        self.tabs.active.and_then(|tab| self.engine_tab_of(tab))
+    }
+
+    /// The button of one extension: what it set (`action_look`), else what
+    /// its manifest says, else its initial.
+    pub(super) fn extension_mark(&self, extension: &Extension, tab: Option<i64>) -> crate::tabbar::ExtensionMark {
+        use crate::action_look::{Icon, Look};
+        let none = Look::default();
+        let look = extension.engine_id.as_ref().and_then(|id| self.extensions.looks.get(id)).unwrap_or(&none);
+        let shown = look.shown(tab);
+        let icon = match shown.icon {
+            Some(Icon::Pixels(pixels)) => Some(pixels.clone()),
+            Some(Icon::File(file)) => self.extensions.icon(&extension.path, file),
+            None => None,
+        };
+        let icon =
+            icon.or_else(|| extension.icon.as_ref().and_then(|file| self.extensions.icon(&extension.path, file)));
+        crate::tabbar::ExtensionMark {
+            initial: extension.initial(),
+            icon,
+            badge: shown.badge.to_string(),
+            badge_color: shown.badge_color,
+            text_color: shown.text_color,
+            enabled: shown.enabled,
+        }
+    }
+
+    /// The extensions as a script reads them: the list, what each button
+    /// shows for the tab on screen, and the errors kept.
+    pub(super) fn extension_states(&self) -> Vec<serde_json::Value> {
+        let tab = self.shown_engine_tab();
+        let offset = super::panel_ui::local_offset();
+        let state = |e: &Extension| {
+            let mark = self.extension_mark(e, tab);
+            let errors = self.extensions.errors.of(errors_key(e));
+            serde_json::json!({
+                "name": e.name, "id": e.engine_id, "enabled": e.enabled, "pinned": e.pinned, "popup": e.popup,
+                "button": {
+                    "title": self.extension_title(e, tab),
+                    "badge": mark.badge,
+                    "badge_color": mark.badge_color,
+                    "text_color": mark.text_color,
+                    "enabled": mark.enabled,
+                    "icon": mark.icon.as_ref().map(|i| [i.width, i.height]),
+                },
+                "errors": errors.iter().map(|entry| crate::extension_errors::line(entry, offset)).collect::<Vec<_>>(),
+            })
+        };
+        self.extensions.registry.extensions.iter().map(state).collect()
+    }
+
+    /// What the tooltip of a pinned extension says: the title it set, else
+    /// the one of its manifest, else its name.
+    pub(super) fn extension_tip(&self, nth: usize) -> Option<String> {
+        let extension = self.extensions.registry.extensions.iter().filter(|e| e.pinned).nth(nth)?;
+        Some(self.extension_title(extension, self.shown_engine_tab()))
+    }
+
+    fn extension_title(&self, extension: &Extension, tab: Option<i64>) -> String {
+        let set = extension.engine_id.as_ref().and_then(|id| self.extensions.looks.get(id));
+        let set = set.and_then(|look| look.shown(tab).title.map(str::to_string));
+        set.or_else(|| extension.title.clone())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| extension.name.clone())
+    }
+
+    /// Whether the extension turned its button off for the tab on screen
+    /// (`action.disable`): a click does nothing, as in Chrome.
+    fn extension_button_off(&self, extension: &Extension) -> bool {
+        let look = extension.engine_id.as_ref().and_then(|id| self.extensions.looks.get(id));
+        look.is_some_and(|look| !look.shown(self.shown_engine_tab()).enabled)
+    }
+
+    /// The extension loads again, stops or goes: what it set is gone, as
+    /// in Chrome. Its errors stay until the person clears them or it loads
+    /// again.
+    fn forget_extension_look(&mut self, engine_id: Option<&str>, path: &str) {
+        if let Some(id) = engine_id {
+            self.extensions.looks.remove(id);
+            self.side_panel_extension_gone(id);
+        }
+        self.extensions.icons.borrow_mut().retain(|(folder, _), _| folder != path);
+        self.invalidate();
+    }
+
+    /// A tab loads another page: what the extensions set for that tab is
+    /// gone, as in Chrome. Nea sees the load itself, so no extension has
+    /// to wake up and tell it.
+    pub(super) fn extension_tab_navigates(&mut self, tab: u64) {
+        if self.extensions.looks.is_empty() {
+            return;
+        }
+        let Some(engine) = self.engine_tab_of(tab) else { return };
+        for look in self.extensions.looks.values_mut() {
+            look.forget_tab(engine);
+        }
+    }
+
+    /// A tab closed: no extension keeps values for it.
+    pub(super) fn extension_tab_gone(&mut self, tab: u64) {
+        let Some(engine) = self.engine_tab_of(tab) else { return };
+        self.extensions.engine_tabs.remove(&engine);
+        self.side_panel_forget_tab(engine);
+        for look in self.extensions.looks.values_mut() {
+            look.forget_tab(engine);
+        }
+        self.extensions.looks.retain(|_, look| !look.is_empty());
     }
 
     /// A Web Store link in the field becomes a row that installs it.
@@ -375,6 +576,7 @@ impl App {
     /// Strip, Settings and storage after a change of the list.
     fn refresh_extension_views(&mut self) {
         self.relayout_soft();
+        self.rebuild_extension_shortcuts();
         self.sync_settings_extensions();
     }
 
@@ -439,6 +641,7 @@ impl App {
     /// An extension that goes away takes its pages with it, as in Chrome.
     fn close_extension_tabs(&mut self, engine_id: Option<&str>) {
         let Some(engine_id) = engine_id else { return };
+        self.close_popup_windows(Some(engine_id));
         for (tab, _) in self.extension_tabs(engine_id) {
             self.close_tab(tab);
         }
@@ -500,6 +703,9 @@ impl App {
                 let Some(index) = self.extensions.registry.find_path(&path) else { return };
                 match result {
                     Ok((id, _)) => {
+                        // What was kept by its folder (a load that failed
+                        // before the engine gave it an id) is of the past.
+                        self.extensions.errors.clear(&path);
                         let extension = &mut self.extensions.registry.extensions[index];
                         extension.engine_id = Some(id.clone());
                         let (enabled, name) = (extension.enabled, extension.name.clone());
@@ -512,7 +718,14 @@ impl App {
                         }
                     }
                     Err(error) => {
-                        let name = self.extensions.registry.extensions[index].name.clone();
+                        let extension = &self.extensions.registry.extensions[index];
+                        let name = extension.name.clone();
+                        // Kept by the id the engine gave it the last
+                        // time, else by its folder: the list of Settings
+                        // finds it either way.
+                        let key = errors_key(extension).to_string();
+                        self.extensions.errors.add_load(&key, &error.to_string(), unix_now());
+                        self.sync_settings_extensions();
                         self.extension_notice(format!("Cannot load '{name}': {error}"));
                     }
                 }
@@ -714,8 +927,11 @@ impl App {
         let Some(extension) = self.extensions.registry.extensions.get_mut(index) else { return };
         extension.enabled = !extension.enabled;
         let (enabled, name, engine_id) = (extension.enabled, extension.name.clone(), extension.engine_id.clone());
+        self.close_popup_bubble("an extension changed");
         if !enabled {
             self.close_extension_tabs(engine_id.as_deref());
+            let path = self.extensions.registry.extensions[index].path.clone();
+            self.forget_extension_look(engine_id.as_deref(), &path);
         }
         self.save_extensions();
         if self.extensions.engine_on == Some(true) {
@@ -740,7 +956,12 @@ impl App {
             self.extension_notice(format!("Cannot reload '{name}': {error}"));
             return;
         }
-        let (path, name) = (extension.path.clone(), extension.name.clone());
+        let (path, name, engine_id) = (extension.path.clone(), extension.name.clone(), extension.engine_id.clone());
+        self.close_popup_bubble("an extension loads again");
+        self.forget_extension_look(engine_id.as_deref(), &path);
+        if let Some(id) = &engine_id {
+            self.extensions.errors.clear(id);
+        }
         self.save_extensions();
         match (self.extensions.engine_on, self.any_webview()) {
             (Some(true), Some(webview)) => {
@@ -752,8 +973,15 @@ impl App {
     }
 
     fn remove_extension(&mut self, index: usize, name: &str) {
+        // The bubble knows its extension by its place in the list, and
+        // the places change.
+        self.close_popup_bubble("an extension is removed");
         let Some(extension) = self.extensions.registry.remove(index) else { return };
         self.close_extension_tabs(extension.engine_id.as_deref());
+        self.forget_extension_look(extension.engine_id.as_deref(), &extension.path);
+        if let Some(id) = &extension.engine_id {
+            self.extensions.errors.clear(id);
+        }
         if let (Some(true), Some(webview), Some(id)) =
             (self.extensions.engine_on, self.any_webview(), extension.engine_id.clone())
         {
@@ -770,77 +998,171 @@ impl App {
     /// the click, so a page of the extension sends it (extension_shim),
     /// out of sight, with the address of the tab on screen.
     fn click_extension_button(&mut self, index: usize) {
-        let Some(extension) = self.extensions.registry.extensions.get(index) else { return };
+        self.open_action_page(index, None);
+    }
+
+    /// Opens `nea-action.html` of the extension out of sight, with the
+    /// address of the tab on screen. Without `command` it is a click on the
+    /// button; with one, it is a shortcut that fires `commands.onCommand`.
+    /// False when the extension has no such page (an unpacked one).
+    fn open_action_page(&mut self, index: usize, command: Option<&str>) -> bool {
         let shown = self.tabs.active_tab().map(|t| t.url.clone()).unwrap_or_default();
-        let Some(page) = extension.page_url(crate::extension_shim::ACTION_PAGE) else { return };
-        let url = format!("{page}?url={}", crate::omnibox::encode_query(&shown));
+        let mut query = format!("url={}", crate::omnibox::encode_query(&shown));
+        if let Some(name) = command {
+            query.push_str(&format!("&command={}", crate::omnibox::encode_query(name)));
+        }
+        self.open_action_page_with(index, &query)
+    }
+
+    /// Opens `nea-action.html` of the extension out of sight with this
+    /// query: what the page tells the extension is in it.
+    pub(super) fn open_action_page_with(&mut self, index: usize, query: &str) -> bool {
+        let Some(extension) = self.extensions.registry.extensions.get(index) else { return false };
+        let Some(page) = extension.page_url(crate::extension_shim::ACTION_PAGE) else { return false };
+        if extension.unpacked() {
+            return false;
+        }
+        let url = format!("{page}?{query}");
         let at = self.tabs.after_active();
         let id = self.tabs.insert(&url, "", false, at);
         self.tabs.mark_test(id);
         self.extensions.button_tabs.push(id);
         self.wake(id);
         self.relayout_soft();
+        true
     }
 
-    /// A message of the extension shim, sent through the page of tab id.
-    pub(super) fn on_shim_message(&mut self, id: u64, message: crate::extension_shim::Message) {
+    /// A message of the extension shim, sent through the page of tab id
+    /// (`source`: the address of that page).
+    pub(super) fn on_shim_message(&mut self, id: u64, source: &str, message: crate::extension_shim::Message) {
         use crate::extension_shim::Message;
         match message {
             Message::Tab(engine) => {
                 crate::diag::trace(|| format!("extension tab {engine} is {id}"));
                 self.extensions.engine_tabs.retain(|_, tab| *tab != id);
                 self.extensions.engine_tabs.insert(engine, id);
+                if let Some((asked, at)) = self.extensions.pending_show
+                    && asked == engine
+                {
+                    self.extensions.pending_show = None;
+                    if crate::extension_shim::show_still_wanted(at, std::time::Instant::now())
+                        && !self.locked()
+                        && self.tabs.active != Some(id)
+                    {
+                        crate::diag::trace(|| format!("extension shows tab {id} (asked before it was known)"));
+                        self.select(id);
+                    }
+                }
             }
             Message::Show(engine) => {
                 self.extensions.engine_tabs.retain(|_, tab| self.tabs.get(*tab).is_some());
                 crate::diag::trace(|| format!("extension asks to show {engine} (from {id})"));
-                let Some(&tab) = self.extensions.engine_tabs.get(&engine) else { return };
+                let Some(&tab) = self.extensions.engine_tabs.get(&engine) else {
+                    // A new tab says its id only when its page has loaded.
+                    self.extensions.pending_show = Some((engine, std::time::Instant::now()));
+                    return;
+                };
+                self.extensions.pending_show = None;
                 if self.locked() || self.tabs.active == Some(tab) {
                     return;
                 }
                 crate::diag::trace(|| format!("extension shows tab {tab}"));
                 self.select(tab);
             }
-            Message::Panel(url) => {
-                crate::diag::trace(|| format!("extension panel {url} for {id}"));
-                let open = self.tabs.all().find(|t| t.url == url).map(|t| t.id);
-                if let Some(open) = open {
-                    self.show_panel(id, open);
-                } else {
-                    self.extensions.panels.retain(|(u, _, at)| *u != url && at.elapsed() < PANEL_WAIT);
-                    self.extensions.panels.push((url, id, std::time::Instant::now()));
+            Message::Popup(engine_id) => {
+                crate::diag::trace(|| format!("extension {engine_id} asks for its pop-up (from {id})"));
+                if !self.locked() {
+                    self.open_popup_asked(&engine_id);
+                }
+            }
+            Message::Window { extension, id: window, op } => self.on_window_message(source, extension, window, op),
+            Message::Capture(page, told) => {
+                // Sent by the page that records, or passed on by the
+                // extension through the page of another tab.
+                self.capture_told(id, source.starts_with("chrome-extension://"), &page, told);
+            }
+            Message::Look { extension, tab, via, url, change } => {
+                if !self.shim_speaks_for(source, &extension) {
+                    return;
+                }
+                // Told through the page of the tab it is about: that
+                // engine tab is this tab.
+                if via.is_some() && via == tab {
+                    self.extensions.engine_tabs.retain(|_, nea| *nea != id);
+                    self.extensions.engine_tabs.insert(via.unwrap_or_default(), id);
+                } else if let (Some(tab), Some(url)) = (tab, url)
+                    && !self.extensions.engine_tabs.contains_key(&tab)
+                {
+                    // Else by its address, when one tab only has it.
+                    let mut same = self.tabs.all().filter(|t| t.url == url).map(|t| t.id);
+                    if let (Some(nea), None) = (same.next(), same.next())
+                        && !self.extensions.engine_tabs.values().any(|known| *known == nea)
+                    {
+                        self.extensions.engine_tabs.insert(tab, nea);
+                    }
+                }
+                crate::diag::trace(|| format!("extension {extension} look tab={tab:?}: {}", look_words(&change)));
+                self.extensions.looks.entry(extension).or_default().apply(tab, change);
+                self.extension_looks_changed();
+            }
+            Message::Failed { extension, error } => {
+                if !self.shim_speaks_for(source, &extension) {
+                    return;
+                }
+                crate::diag::trace(|| format!("extension {extension} error {:?}: {}", error.kind, error.text));
+                self.extensions.errors.add(&extension, error, unix_now());
+                self.sync_settings_extensions();
+            }
+            Message::SidePanel { extension, op } => {
+                if self.shim_speaks_for(source, &extension) {
+                    self.on_side_panel_op(extension, op);
+                }
+            }
+            Message::Auth { extension, flow, op } => {
+                if self.shim_speaks_for(source, &extension) {
+                    self.on_auth_op(extension, flow, op);
                 }
             }
         }
     }
 
-    /// A tab just opened at `url`: when it is a side panel asked for, it
-    /// goes beside its page.
-    pub(super) fn place_panel(&mut self, url: &str, panel: u64) {
-        let Some(at) = self.extensions.panels.iter().position(|(u, _, when)| u == url && when.elapsed() < PANEL_WAIT)
-        else {
-            return;
-        };
-        let (_, page, _) = self.extensions.panels.remove(at);
-        self.show_panel(page, panel);
+    /// Whether a message that came through the page at `source` can be of
+    /// the extension `engine_id`: one that Nea has, and, when the page is
+    /// a page of an extension, that same one.
+    pub(super) fn shim_speaks_for(&self, source: &str, engine_id: &str) -> bool {
+        let own = source.strip_prefix("chrome-extension://").map(|rest| rest.split('/').next().unwrap_or_default());
+        self.extensions.registry.find_engine(engine_id).is_some() && own.is_none_or(|id| id == engine_id)
     }
 
-    /// The side panel `panel` on the right of `page`, narrower than it, as
-    /// in Chrome. The panel has the keyboard.
-    fn show_panel(&mut self, page: u64, panel: u64) {
-        if page == panel || self.tabs.get(page).is_none() || self.tabs.get(panel).is_none() || self.locked() {
-            return;
+    /// A message of the page in a view that is not a tab (the pop-up
+    /// bubble, a pop-up window, the side panel), read at `now`
+    /// (milliseconds since 1970). Only what is about the extension itself
+    /// is taken: its button, its errors, its windows, its panel, its
+    /// sign-in windows. The page is no tab.
+    pub(super) fn on_view_message(&mut self, source: &str, json: &str, now: u64) {
+        use crate::extension_shim::Message;
+        match crate::extension_shim::parse(json, crate::extension_shim::token(), now) {
+            Some(Message::Look { extension, tab, url, change, .. }) => {
+                self.on_shim_message(0, source, Message::Look { extension, tab, via: None, url, change });
+            }
+            Some(
+                message @ (Message::Failed { .. }
+                | Message::Window { .. }
+                | Message::SidePanel { .. }
+                | Message::Auth { .. }),
+            ) => self.on_shim_message(0, source, message),
+            _ => {}
         }
-        if self.split.splits.pair_of(page).is_some_and(|p| p.contains(panel)) {
-            self.select(panel);
-            return;
-        }
-        if self.tabs.active != Some(page) {
-            self.select(page);
-        }
-        self.split_with(panel);
-        self.split.splits.set_ratio(page, PANEL_PAGE_SHARE);
-        self.relayout();
+    }
+
+    /// A button changed: the strip draws again.
+    fn extension_looks_changed(&mut self) {
+        self.invalidate();
+    }
+
+    /// The engine's tab id of tab `tab`, when an extension told it.
+    pub(super) fn engine_tab_of(&self, tab: u64) -> Option<i64> {
+        self.extensions.engine_tabs.iter().find(|(_, nea)| **nea == tab).map(|(engine, _)| *engine)
     }
 
     /// The page that sent a button click closes itself: true for it.
@@ -861,6 +1183,9 @@ impl App {
     /// A click on a pinned extension: what a click on its button does.
     pub(super) fn open_pinned_extension(&mut self, nth: usize) {
         let Some((index, _)) = self.extensions.registry.pinned().get(nth).copied() else { return };
+        if self.extensions.registry.extensions.get(index).is_some_and(|e| self.extension_button_off(e)) {
+            return;
+        }
         if !self.open_extension(index) {
             self.extensions_menu();
         }
@@ -868,30 +1193,148 @@ impl App {
 
     /// What a click on the extension's button does in Chrome: its own code
     /// answers the click (Claude opens its panel beside the page), else its
-    /// pop-up, its side panel or its options open. False when it has
+    /// pop-up (in a bubble), its side panel or its options open. False when it has
     /// nothing to open or cannot run now.
     fn open_extension(&mut self, index: usize) -> bool {
         let Some(extension) = self.extensions.registry.extensions.get(index) else { return false };
         if self.extensions.engine_on != Some(true) || !extension.enabled || extension.engine_id.is_none() {
             return false;
         }
+        // The extension said that its button opens the panel (Claude does).
+        if self.opens_panel_on_click(extension) && self.side_panel_extensions().contains(&index) {
+            return self.toggle_side_panel(index);
+        }
         if extensions::button_without_popup(extension) {
             self.click_extension_button(index);
             return true;
         }
-        if let Some(panel) = extension.popup.is_none().then(|| extension.side_panel.clone()).flatten() {
-            if let (Some(url), Some(page)) = (extension.page_url(&panel), self.tabs.active) {
-                self.extensions.panels.push((url, page, std::time::Instant::now()));
-            }
-            self.open_extension_page(index, Some(panel));
+        if extension.popup.is_none() && extension.side_panel.is_some() {
+            return self.toggle_side_panel(index);
+        }
+        if extension.popup.is_some() {
+            self.open_extension_popup(index);
             return true;
         }
-        let page = extension.popup.clone().or_else(|| extension.options.clone());
+        let page = extension.options.clone();
         if page.is_none() {
             return false;
         }
         self.open_extension_page(index, page);
         true
+    }
+
+    /// The pop-up of the extension, in its bubble; in a tab when no bubble
+    /// can open now.
+    fn open_extension_popup(&mut self, index: usize) {
+        if !self.open_popup_bubble(index) {
+            let popup = self.extensions.registry.extensions.get(index).and_then(|e| e.popup.clone());
+            self.open_extension_page(index, popup);
+        }
+    }
+
+    /// `action.openPopup()` of the extension with this engine id. A call
+    /// while its pop-up is open changes nothing: it is not the second
+    /// click, which closes.
+    fn open_popup_asked(&mut self, engine_id: &str) {
+        let found = self
+            .extensions
+            .registry
+            .extensions
+            .iter()
+            .position(|e| e.enabled && e.popup.is_some() && e.engine_id.as_deref() == Some(engine_id));
+        if let Some(index) = found.filter(|index| !crate::bubble::second_click(*index)) {
+            self.open_popup_bubble(index);
+        }
+    }
+
+    // ---------- keyboard shortcuts ----------
+
+    /// The commands of the enabled extensions that the engine has loaded,
+    /// as their manifests declare them, in the order of the list.
+    fn declared_commands(&self) -> Vec<crate::extension_commands::Declared> {
+        let mut declared = Vec::new();
+        for extension in self.extensions.registry.extensions.iter().filter(|e| e.enabled) {
+            let (Some(id), Some(commands)) = (&extension.engine_id, &extension.commands) else { continue };
+            for command in commands {
+                declared.push(crate::extension_commands::Declared {
+                    extension: id.clone(),
+                    extension_name: extension.name.clone(),
+                    name: command.name.clone(),
+                    description: command.description.clone(),
+                    suggested: command.suggested.clone(),
+                });
+            }
+        }
+        declared
+    }
+
+    /// Makes the table of the extensions' shortcuts again, after anything
+    /// that can change it: the list of extensions, what a manifest says, the
+    /// choices of the person, and the chords of Nea (which win). It also
+    /// tells Settings, and writes what `commands.getAll()` answers
+    /// (`nea-commands.json`) into the folder of each store extension.
+    pub(super) fn rebuild_extension_shortcuts(&mut self) {
+        use crate::extension_commands::{self as commands, InForce};
+        let declared = self.declared_commands();
+        let in_force = commands::resolve(&declared, &self.settings.extension_shortcuts, &self.settings.shortcuts);
+        let mut slots = Vec::new();
+        let mut chords = Vec::new();
+        for (command, force) in declared.iter().zip(&in_force) {
+            if let Some(chord) = force.chord {
+                chords.push((chord, slots.len() as u16));
+                slots.push((command.extension.clone(), command.name.clone()));
+            }
+        }
+        self.extensions.commands = slots;
+        self.shortcuts.set_extensions(chords);
+        for extension in self.extensions.registry.extensions.iter().filter(|e| e.enabled && !e.unpacked()) {
+            let mine: Vec<(&commands::Declared, &InForce)> = declared
+                .iter()
+                .zip(&in_force)
+                .filter(|(d, _)| extension.engine_id.as_deref() == Some(d.extension.as_str()))
+                .collect();
+            let text = (!mine.is_empty()).then(|| {
+                let (named, forced): (Vec<_>, Vec<_>) = mine.iter().copied().unzip();
+                commands::file_text(&named, &forced)
+            });
+            commands::write_file(Path::new(&extension.path), text.as_deref());
+        }
+        settings_window::set_extension_commands(declared);
+    }
+
+    /// A key of an extension command was pressed. What a click on the
+    /// button of the extension does, for the three `_execute_*` commands;
+    /// any other command is `commands.onCommand(name, tab)` in the
+    /// extension, which `nea-action.html` delivers to its worker.
+    pub(super) fn run_extension_command(&mut self, slot: u16) {
+        let Some((id, name)) = self.extensions.commands.get(usize::from(slot)).cloned() else { return };
+        let Some(index) = self.extensions.registry.find_engine(&id) else { return };
+        let extension = &self.extensions.registry.extensions[index];
+        if self.extensions.engine_on != Some(true) || !extension.enabled {
+            return;
+        }
+        crate::diag::trace(|| format!("extension {id} command {name}"));
+        if crate::extension_commands::is_action(&name) {
+            // As the button: nothing when the extension turned it off.
+            if !self.extension_button_off(extension) {
+                self.open_extension(index);
+            }
+            return;
+        }
+        if !self.open_action_page(index, Some(&name)) {
+            // An unpacked extension has no script of Nea to receive it.
+            let error = crate::extension_errors::Reported {
+                kind: crate::extension_errors::Kind::Api,
+                text: "commands.onCommand: Nea cannot deliver a shortcut to an unpacked extension (it has no script of Nea)"
+                    .to_string(),
+                file: None,
+                line: None,
+                worker: true,
+                count: 1,
+            };
+            self.extensions.errors.add(&id, error, unix_now());
+            self.sync_settings_extensions();
+        }
     }
 
     /// The puzzle button's menu: every extension with what can be done with
@@ -904,6 +1347,7 @@ impl App {
             .and_then(|t| webstore::extension_id_from_link(&t.url))
             .filter(|id| self.extensions.registry.find_store(id).is_none());
         let engine_on = self.extensions.engine_on == Some(true);
+        let shown_tab = self.shown_engine_tab();
         let mut menu = Menu::new();
         if let Some(notice) = &self.extensions.notice {
             let mut short: String = notice.chars().take(90).collect();
@@ -926,7 +1370,32 @@ impl App {
                 || extension.options.is_some();
             let title =
                 if extension.enabled { extension.name.clone() } else { format!("{} (disabled)", extension.name) };
-            menu.item(MENU_BASE + i * MENU_STRIDE + ITEM_PRIMARY, &title).enabled(usable && opens);
+            // The row shows what the button shows: the icon, the badge,
+            // and a button that the extension turned off.
+            let mark = self.extension_mark(extension, shown_tab);
+            let rgb = |c: [u8; 4]| crate::design::Rgb(c[0], c[1], c[2]);
+            menu.item(MENU_BASE + i * MENU_STRIDE + ITEM_PRIMARY, &title)
+                .enabled(usable && opens && mark.enabled)
+                .icon(mark.icon, !extension.enabled || !mark.enabled)
+                .badge(if usable { &mark.badge } else { "" }, rgb(mark.badge_color), rgb(mark.text_color));
+        }
+        let with_panel = self.side_panel_extensions();
+        let open_panel = self.side_panel.wanted_extension();
+        let panel_label = |open: bool| if open { "Close side panel" } else { "Open side panel" };
+        if let [only] = with_panel[..] {
+            let extension = &self.extensions.registry.extensions[only];
+            menu.separator();
+            let open = extension.engine_id.as_deref() == open_panel;
+            menu.item(MENU_BASE + only * MENU_STRIDE + ITEM_SIDE_PANEL, panel_label(open));
+        } else if !with_panel.is_empty() {
+            menu.separator();
+            let mut sub = Menu::new();
+            for &i in &with_panel {
+                let extension = &self.extensions.registry.extensions[i];
+                let open = extension.engine_id.as_deref() == open_panel;
+                sub.check(MENU_BASE + i * MENU_STRIDE + ITEM_SIDE_PANEL, &extension.name, open);
+            }
+            menu.submenu("Open side panel", sub);
         }
         let mut manage = Menu::new();
         for (i, extension) in self.extensions.registry.extensions.iter().enumerate() {
@@ -937,17 +1406,18 @@ impl App {
             if button {
                 sub.item(base + ITEM_BUTTON, "Open").enabled(usable);
             }
-            let pages = [
-                (ITEM_POPUP, &extension.popup, "Open pop-up (in a tab)"),
-                (ITEM_OPTIONS, &extension.options, "Options"),
-                (ITEM_SIDE_PANEL, &extension.side_panel, "Side panel (in a tab)"),
-            ];
+            let pages = [(ITEM_POPUP, &extension.popup, "Open pop-up"), (ITEM_OPTIONS, &extension.options, "Options")];
             for (item, page, label) in pages {
                 if page.is_some() {
                     sub.item(base + item, label).enabled(usable);
                 }
             }
-            if button || pages.iter().any(|(_, p, _)| p.is_some()) {
+            let has_panel = with_panel.contains(&i);
+            if has_panel {
+                let open = extension.engine_id.as_deref() == open_panel;
+                sub.item(base + ITEM_SIDE_PANEL, panel_label(open)).enabled(usable);
+            }
+            if button || has_panel || pages.iter().any(|(_, p, _)| p.is_some()) {
                 sub.separator();
             }
             sub.check(base + ITEM_ENABLED, "Enabled", extension.enabled);
@@ -1011,9 +1481,11 @@ impl App {
                         self.open_extension(index);
                     }
                     ITEM_BUTTON => self.click_extension_button(index),
-                    ITEM_POPUP => self.open_extension_page(index, extension.popup.clone()),
+                    ITEM_POPUP => self.open_extension_popup(index),
                     ITEM_OPTIONS => self.open_extension_page(index, extension.options.clone()),
-                    ITEM_SIDE_PANEL => self.open_extension_page(index, extension.side_panel.clone()),
+                    ITEM_SIDE_PANEL => {
+                        self.toggle_side_panel(index);
+                    }
                     ITEM_ENABLED => self.toggle_extension(index),
                     ITEM_PINNED => self.toggle_pin(index),
                     ITEM_RELOAD => self.reload_extension(index),
@@ -1049,7 +1521,26 @@ impl App {
                     parts.push("pinned".to_string());
                 }
                 parts.push(source_label(e).to_string());
+                let errors = self.extensions.errors.count(errors_key(e));
+                if errors > 0 {
+                    parts.push(settings_window::errors_button_text(errors));
+                }
                 parts.join("  ·  ")
+            })
+            .collect();
+        let offset = super::panel_ui::local_offset();
+        let errors = self
+            .extensions
+            .registry
+            .extensions
+            .iter()
+            .map(|e| {
+                let entries = self.extensions.errors.of(errors_key(e));
+                settings_window::ExtensionErrors {
+                    name: e.name.clone(),
+                    lines: entries.iter().rev().map(|entry| crate::extension_errors::line(entry, offset)).collect(),
+                    details: entries.iter().rev().map(|entry| crate::extension_errors::detail(entry, offset)).collect(),
+                }
             })
             .collect();
         let enabled = self.extensions.registry.extensions.iter().filter(|e| e.enabled).count();
@@ -1061,7 +1552,7 @@ impl App {
         } else {
             format!("{enabled} enabled. Each one adds its own processes and memory (about 20-40 MB).")
         };
-        settings_window::set_extensions(&rows, &note);
+        settings_window::set_extensions(&rows, &note, errors);
     }
 
     fn settings_extension_command(&mut self, command: ExtensionCommand, index: Option<usize>) {
@@ -1070,6 +1561,18 @@ impl App {
             ExtensionCommand::Toggle => self.toggle_extension(index),
             ExtensionCommand::Pin => self.toggle_pin(index),
             ExtensionCommand::Reload => self.reload_extension(index),
+            ExtensionCommand::ClearErrors => {
+                let key = errors_key(&self.extensions.registry.extensions[index]).to_string();
+                self.extensions.errors.clear(&key);
+                self.sync_settings_extensions();
+            }
+            ExtensionCommand::CopyErrors => {
+                let extension = &self.extensions.registry.extensions[index];
+                let entries = self.extensions.errors.of(errors_key(extension));
+                let offset = super::panel_ui::local_offset();
+                let text = crate::extension_errors::copy_text(&extension.name, &extension.version, entries, offset);
+                super::set_clipboard(self.hwnd, &text);
+            }
             ExtensionCommand::Remove | ExtensionCommand::LoadUnpacked => {}
         }
     }

@@ -54,7 +54,9 @@ impl App {
 
     fn install_settings(&mut self, settings: Settings, save: bool) {
         let theme_changed = settings.theme != self.settings.theme;
-        let shortcuts_changed = settings.shortcuts != self.settings.shortcuts;
+        let shortcuts_changed = settings.shortcuts != self.settings.shortcuts
+            || settings.extension_shortcuts != self.settings.extension_shortcuts;
+        let nea_shortcuts_changed = settings.shortcuts != self.settings.shortcuts;
         let split_changed = settings.split_view != self.settings.split_view;
         let bar_changed = settings.show_bookmarks_bar != self.settings.show_bookmarks_bar
             || settings.show_address_bar != self.settings.show_address_bar;
@@ -79,8 +81,13 @@ impl App {
         if bench_changed {
             crate::bench::set_enabled(self.hwnd, crate::bench::wanted(self.settings.bench_enabled));
         }
-        if shortcuts_changed {
+        if nea_shortcuts_changed {
             self.shortcuts.reload(&self.settings.shortcuts);
+        }
+        // A key of Nea can take the one of an extension command, so the
+        // two lists are made again together.
+        if shortcuts_changed {
+            self.rebuild_extension_shortcuts();
         }
         if theme_changed {
             self.refresh_theme();

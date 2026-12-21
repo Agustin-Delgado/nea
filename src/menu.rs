@@ -84,6 +84,13 @@ pub struct Item {
     pub checked: Option<bool>,
     /// A dot in this colour before the label (a colour list).
     pub swatch: Option<Rgb>,
+    /// A small picture before the label (the icon of an extension), and
+    /// whether it is drawn dim (a button that is disabled).
+    pub icon: Option<std::rc::Rc<crate::image::Pixels>>,
+    pub icon_dim: bool,
+    /// A short text on a coloured ground at the right end (the badge of an
+    /// extension): the text, its ground and its ink.
+    pub badge: Option<(String, Rgb, Rgb)>,
     pub submenu: Option<Menu>,
 }
 
@@ -144,6 +151,17 @@ impl Item {
         self
     }
 
+    pub fn icon(&mut self, icon: Option<std::rc::Rc<crate::image::Pixels>>, dim: bool) -> &mut Self {
+        self.icon = icon;
+        self.icon_dim = dim;
+        self
+    }
+
+    pub fn badge(&mut self, text: &str, ground: Rgb, ink: Rgb) -> &mut Self {
+        self.badge = (!text.is_empty()).then(|| (text.to_string(), ground, ink));
+        self
+    }
+
     /// Whether the pointer and the keys can stop on it.
     pub fn selectable(&self) -> bool {
         !self.separator && !self.note && self.enabled
@@ -201,7 +219,7 @@ pub struct Layout {
 pub fn layout(items: &[Item], widths: &[(f32, f32)], scale: f32) -> Layout {
     let pad = px(PAD, scale);
     let inset = px(INSET, scale);
-    let marks = items.iter().any(|i| i.checked.is_some() || i.swatch.is_some());
+    let marks = items.iter().any(|i| i.checked.is_some() || i.swatch.is_some() || i.icon.is_some());
     let lead = if marks { px(MARK + MARK_GAP, scale) } else { 0 };
     let width_of = |pick: fn(&(f32, f32)) -> f32| widths.iter().map(pick).fold(0.0f32, f32::max).ceil() as i32;
     let (label, shortcut) = (width_of(|w| w.0), width_of(|w| w.1));
@@ -913,6 +931,18 @@ fn shortcut_font(scale: f32) -> Font {
     Font::new(size::TEXT_SMALL * scale, size::REGULAR, Align::Trailing)
 }
 
+fn badge_font(scale: f32) -> Font {
+    Font::new(size::TEXT_SMALL * scale, size::MEDIUM, Align::Center)
+}
+
+/// The width of a badge whose text is `text` pixels wide: never narrower
+/// than it is high.
+fn badge_width(text: f32, scale: f32) -> f32 {
+    (text + 10.0 * scale).max(BADGE_HEIGHT * scale)
+}
+
+const BADGE_HEIGHT: f32 = 16.0;
+
 fn text_widths(menu: &Menu, scale: f32) -> Vec<(f32, f32)> {
     menu.items
         .iter()
@@ -921,7 +951,9 @@ fn text_widths(menu: &Menu, scale: f32) -> Vec<(f32, f32)> {
             let label = if item.separator { 0.0 } else { gfx::measure(&item.label, font) };
             let shortcut =
                 if item.shortcut.is_empty() { 0.0 } else { gfx::measure(&item.shortcut, shortcut_font(scale)) };
-            (label, shortcut)
+            let badge =
+                item.badge.as_ref().map_or(0.0, |(text, ..)| badge_width(gfx::measure(text, badge_font(scale)), scale));
+            (label, shortcut.max(badge))
         })
         .collect()
 }
@@ -1231,6 +1263,9 @@ impl Session {
                             "note": item.note,
                             "checked": item.checked,
                             "swatch": item.swatch.map(|c| [c.0, c.1, c.2]),
+                            "icon": item.icon.as_ref().map(|i| [i.width, i.height]),
+                            "icon_dim": item.icon_dim,
+                            "badge": item.badge.as_ref().map(|(text, ..)| text),
                             "submenu": item.submenu.is_some(),
                             "rect": rect(l.row_on_screen(i)),
                         })
@@ -1412,8 +1447,25 @@ fn paint_row(g: &Painter, item: &Item, row: RectF, layout: &Layout, hot: bool, p
         }
     } else if item.checked == Some(true) {
         check(row.left + inset);
+    } else if let Some(icon) = &item.icon {
+        let left = (row.left + inset).round();
+        let top = (middle - mark / 2.0).round();
+        let opacity = if item.icon_dim || !item.enabled { crate::tabbar::DISABLED_MARK } else { 1.0 };
+        g.image(
+            &icon.data,
+            icon.width,
+            icon.height,
+            RectF::new(left, top, left + mark.round(), top + mark.round()),
+            opacity,
+        );
     }
-    if item.submenu.is_some() {
+    if let Some((text, ground, ink)) = &item.badge {
+        let width = badge_width(g.measure(text, badge_font(scale)), scale);
+        let half = BADGE_HEIGHT * scale / 2.0;
+        let pill = RectF::new(row.right - inset - width, middle - half, row.right - inset, middle + half);
+        g.round(pill, 4.0 * scale, *ground);
+        g.text(text, pill, badge_font(scale), *ink);
+    } else if item.submenu.is_some() {
         let left = row.right - inset - mark;
         let at = |x: f32, y: f32| (left + x * scale, middle + (y - 8.0) * scale);
         g.polyline(&[at(6.5, 4.5), at(10.0, 8.0), at(6.5, 11.5)], 1.5 * scale, quiet);

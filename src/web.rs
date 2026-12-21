@@ -112,6 +112,14 @@ pub enum Event {
     /// The engine did not trust the certificate of a server that this tab
     /// asked: tab and host (`omnibox::site_host`).
     CertificateError(u64, String),
+    /// The pop-up bubble of an extension said something (see `bubble`).
+    Bubble(crate::bubble::Event),
+    Popup(crate::popup_window::Event),
+    /// The side panel of an extension said something (see `side_panel`).
+    Panel(crate::side_panel::Event),
+    /// A hidden view answered whether its page says that it is visible
+    /// (`WebTab::ask_recorded`).
+    Recorded(u64, bool),
 }
 
 impl Event {
@@ -147,6 +155,10 @@ impl Event {
             Event::Notify(..) => &"event:Notify",
             Event::ImportPasswords => &"event:ImportPasswords",
             Event::CertificateError(..) => &"event:CertificateError",
+            Event::Bubble(_) => &"event:Bubble",
+            Event::Popup(_) => &"event:Popup",
+            Event::Panel(_) => &"event:Panel",
+            Event::Recorded(..) => &"event:Recorded",
         }
     }
 
@@ -178,6 +190,7 @@ impl Event {
             | Event::NavHistory(id, ..)
             | Event::Drawn(id)
             | Event::LookProof(id, _)
+            | Event::Recorded(id, _)
             | Event::WebMessage(id, ..)
             | Event::FullScreen(id)
             | Event::ZoomChanged(id, _)
@@ -339,6 +352,10 @@ pub struct WebTab {
     pub typing: Rc<Cell<bool>>,
     /// When a middle click or a Ctrl+click on a link started (`link_click`).
     pub link_press: Rc<Cell<Option<std::time::Instant>>>,
+    /// The page is recorded (`capture`): while its tab is out of sight the
+    /// view stays visible, out of the window and at its full size, so that
+    /// the engine draws it. It is never parked, lowered or suspended.
+    recorded: bool,
 }
 
 /// Empties the working set of each renderer process that serves only
@@ -544,7 +561,7 @@ pub fn watch_browser(env: &ICoreWebView2Environment, generation: u64) {
 /// it. Without the deferral, the page got no window back: `window.open`
 /// returned `null`, the new page had no `window.opener`, and a sign-in
 /// pop-up could not give its result to the page that opened it.
-fn hold_new_window(args: &ICoreWebView2NewWindowRequestedEventArgs, behind: bool) -> NewWindowRequest {
+pub fn hold_new_window(args: &ICoreWebView2NewWindowRequestedEventArgs, behind: bool) -> NewWindowRequest {
     let id = NEXT_NEW_WINDOW.with(|n| {
         let id = n.get();
         n.set(id + 1);
@@ -677,6 +694,7 @@ impl WebTab {
                 window: None,
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
+                recorded: false,
             };
             tab.apply_theme(theme);
             // Without it the word moves stay with the page and Ctrl+Left
@@ -847,6 +865,13 @@ impl WebTab {
                     let mut factor = 1.0;
                     if let Some(controller) = sender {
                         controller.ZoomFactor(&mut factor)?;
+                        // The controller keeps the last factor that was set
+                        // through it, and the engine puts that one back at
+                        // the next navigation, a reload included. The zoom of
+                        // the person (wheel, Ctrl+-) does not touch it, so
+                        // setting the same value here makes it the one that
+                        // comes back.
+                        let _ = controller.SetZoomFactor(factor);
                     }
                     push(Event::ZoomChanged(id, factor));
                     Ok(())
@@ -1012,7 +1037,8 @@ impl WebTab {
     /// without making it visible yet, so the renderer and bounds are ready by
     /// the time the person clicks.
     pub fn pre_resume(&mut self, bounds: RECT) {
-        if self.is_shown() {
+        // A recorded view is awake, and visible out of the window.
+        if self.is_shown() || self.recorded {
             return;
         }
         if !self.suspended && !self.lowered && self.parked.is_none() && !self.is_engine_suspended() {
@@ -1142,10 +1168,107 @@ impl WebTab {
 
     pub fn hide(&mut self) {
         self.parked = None;
-        if self.shown.take().is_some() {
+        if let Some(bounds) = self.shown.take() {
             self.hidden_at = Some(std::time::Instant::now());
             unsafe {
-                let _ = self.controller.SetIsVisible(false);
+                if self.recorded {
+                    // Out of sight, but the engine draws it on: a hidden
+                    // view gives the recording no frame.
+                    let _ = self.controller.SetBounds(crate::capture::out_of_window(bounds));
+                } else {
+                    let _ = self.controller.SetIsVisible(false);
+                }
+            }
+        }
+    }
+
+    /// Whether the view is hidden: not on screen, not parked, and not kept
+    /// visible for a recording.
+    pub fn is_hidden(&self) -> bool {
+        self.shown.is_none() && !self.recorded
+    }
+
+    /// Whether the page is recorded (`record`).
+    pub fn is_recorded(&self) -> bool {
+        self.recorded
+    }
+
+    /// Asks a hidden view whether its page says that it is visible: the
+    /// engine tells that to the page of a view that is recorded. The answer
+    /// comes as `Event::Recorded`. A suspended page answers too, and stays
+    /// suspended.
+    pub fn ask_recorded(&self, id: u64) {
+        let handler = ExecuteScriptCompletedHandler::create(Box::new(move |result, json| {
+            if result.is_ok() {
+                push(Event::Recorded(id, crate::capture::says_visible(&json)));
+            }
+            Ok(())
+        }));
+        unsafe {
+            let _ = self.webview.ExecuteScript(&HSTRING::from(crate::capture::ASK_SCRIPT), &handler);
+        }
+    }
+
+    /// The page is recorded (`capture`). A view out of sight wakes and is
+    /// made visible out of the window, as large as `bounds`: the engine
+    /// draws only a visible view, and the recording gets the frames. A view
+    /// on screen stays as it is; `hide` then keeps it visible.
+    pub fn record(&mut self, bounds: RECT) {
+        if self.recorded {
+            return;
+        }
+        self.recorded = true;
+        if self.is_shown() {
+            return;
+        }
+        unsafe {
+            self.suspend_gen.set(self.suspend_gen.get().wrapping_add(1));
+            if self.suspended || self.is_engine_suspended() {
+                if let Ok(w3) = self.webview.cast::<ICoreWebView2_3>() {
+                    crate::memory::unlimit_renderers();
+                    let _ = w3.Resume();
+                }
+                self.suspended = false;
+            }
+            if self.lowered {
+                if let Ok(w19) = self.webview.cast::<ICoreWebView2_19>() {
+                    let _ = w19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+                }
+                self.lowered = false;
+            }
+            self.parked = None;
+            self.shown = None;
+            // The bounds first: a hidden view keeps its place in the
+            // window, and visible there it would cover the page on screen.
+            let _ = self.controller.SetBounds(crate::capture::out_of_window(bounds));
+            let _ = self.controller.SetIsVisible(true);
+        }
+        self.drawn = false;
+    }
+
+    /// The recording ended: a view out of sight is hidden again, and the
+    /// tab sleeps as any other.
+    pub fn unrecord(&mut self) {
+        if !std::mem::take(&mut self.recorded) || self.shown.is_some() {
+            return;
+        }
+        self.hidden_at = Some(std::time::Instant::now());
+        unsafe {
+            let _ = self.controller.SetIsVisible(false);
+        }
+    }
+
+    /// The window has a new size: a recorded view out of sight follows it,
+    /// as a hidden tab of Chrome follows its window.
+    pub fn record_at(&self, bounds: RECT) {
+        if !self.recorded || self.shown.is_some() {
+            return;
+        }
+        let wanted = crate::capture::out_of_window(bounds);
+        let mut current = RECT::default();
+        unsafe {
+            if self.controller.Bounds(&mut current).is_ok() && current != wanted {
+                let _ = self.controller.SetBounds(wanted);
             }
         }
     }
@@ -1168,7 +1291,7 @@ impl WebTab {
     /// First stage of sleeping: the page goes on, and the engine drops what
     /// it can make again. Only `show` sets the level back.
     pub fn lower(&mut self) {
-        if self.lowered {
+        if self.lowered || self.recorded {
             return;
         }
         unsafe {
@@ -1186,7 +1309,7 @@ impl WebTab {
     /// draws one frame at the new size and lets them go. The width stays,
     /// so the text of the page keeps its lines and its scroll position.
     pub fn park(&mut self, now: std::time::Instant) {
-        if self.shown.is_some() || self.suspended {
+        if self.shown.is_some() || self.suspended || self.recorded {
             return;
         }
         let mut bounds = RECT::default();
@@ -1211,6 +1334,9 @@ impl WebTab {
     /// Second stage of sleeping: the engine stops timers and scripts and
     /// trims memory. Fails on its own if the page plays audio.
     pub fn suspend(&mut self) {
+        if self.recorded {
+            return;
+        }
         // A background tab is hidden already.
         self.hide();
         self.lower();

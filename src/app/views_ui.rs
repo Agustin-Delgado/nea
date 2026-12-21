@@ -63,6 +63,7 @@ impl App {
         // Every space: the page of the space just left is still on screen.
         let views: Vec<(u64, View)> = self.tabs.all().map(|t| (t.id, view_of(&t.live))).collect();
         let mut wake = Vec::new();
+        let mut hid = false;
         for change in plan(&views, &wanted) {
             match change {
                 Change::Show(id, bounds) => {
@@ -78,6 +79,7 @@ impl App {
                     {
                         let _doing = crate::diag::doing(&"view:hide", id);
                         web.hide();
+                        hid = true;
                     }
                 }
                 Change::Wake(id) => wake.push(id),
@@ -85,6 +87,9 @@ impl App {
         }
         for id in wake {
             self.wake(id);
+        }
+        if hid {
+            self.capture_view_hidden();
         }
         if self.tabs.active_tab().is_some() {
             self.engine.clear_private_hint();
@@ -95,6 +100,7 @@ impl App {
         self.place_vault_bar();
         self.refresh_nav();
         self.look_raise();
+        self.place_side_panel();
         self.place_corners();
     }
 
@@ -128,6 +134,14 @@ impl App {
                 (r, radii.map(|v| v.round() as i32))
             })
             .collect();
+        let mut pages = pages;
+        // The panel's header is painted with its round top; its view has
+        // square corners, so the bottom ones are put over it.
+        if let Some(frame) = self.side_panel_frame().filter(|_| self.layout.card) {
+            let radii = crate::tabbar::card_radii(frame.card, width, height, self.scale, maximized);
+            let [_, _, bl, br] = radii.map(|v| v.round() as i32);
+            pages.push((frame.card.win(), [0, 0, bl, br]));
+        }
         self.corners.place(self.hwnd, &pages, self.palette.chrome, self.palette.line);
     }
 }

@@ -3,7 +3,7 @@
 This page tells how Nea keeps the memory of its full process tree low. The
 tree is `nea.exe` and all its WebView2 processes (browser, GPU, utility,
 renderers and crashpad). The code is in `src/memory.rs` and
-`src/app/memory_ui.rs`.
+`src/app/memory_ui.rs`; the tabs of a recording are in `src/capture.rs`.
 
 Three counters appear on this page. The private working set is the part of
 the memory of a process that is in RAM now. The commit (private bytes) is
@@ -189,6 +189,48 @@ no view is parked. The rule is one function (`memory::parks_before_suspend`).
 A view that is awake costs 30 to 40 MB in its renderer, and a suspended tab
 comes back in tens of milliseconds.
 
+### A tab that is recorded, and the tab that records it
+
+An extension can record a tab (Screen Recorder, for example). The engine
+draws a view only while it is visible: a hidden view gives the recording no
+frame, and a parked one gives frames 1 pixel high. Chrome draws a hidden
+tab while it is recorded, and Nea does the same for that one tab
+(`src/capture.rs`, and "Recording a tab, a window or the screen" in
+[extensions.md](extensions.md)).
+
+While a recording is live, two tabs do not go through the stages:
+
+- The tab of the page that records. Its view is hidden as any other, and
+  it is not lowered, suspended or discarded.
+- The recorded tab. Its view wakes and stays visible at its full size,
+  1000 pixels above the client area of the window (the system clips it
+  away), so the engine draws it. It is not parked, lowered, suspended or
+  discarded. On screen, it is a view as any other.
+
+Both hold at any pressure, also High. Every other tab sleeps as always. A
+recording of a window or of the screen keeps only the first tab awake.
+
+Nea knows of a recording from the script of the extension, which says
+"start", "live" each 20 s and "end". It finds the recorded tab by a
+question to each hidden view (`document.visibilityState`: the engine says
+"visible" to the page of a recorded tab), 250 ms to 8 s after each "start"
+and after a view is hidden. The question does not wake a suspended page.
+When the recording ends, the view is hidden and the sleep pass runs 250 ms
+later. A recording that says nothing for 150 s is over, and so is one whose
+tab closed: no tab stays awake for a recording that is gone.
+
+The cost is that of one more tab on screen while the recording is live:
+the renderer of the page runs, and the GPU process keeps the surfaces of
+the view (see "Results", 2026-12-19).
+
+| Name | Value | What it is |
+|---|---|---|
+| `capture::BEAT_EVERY` | 20 s | The script says "live" this often |
+| `capture::START_AGAIN_EVERY` | 3 s | The script says "start" again this often while the call that starts the recording has no answer |
+| `capture::EXPIRES_AFTER` | 150 s | A recording that said nothing for this long is over |
+| `capture::ASK_AT` | 250 ms, 500 ms, 1 s, 2 s, 4 s, 8 s | When the hidden views are asked, after a "start" and after a view is hidden |
+| `capture::CHECK_EVERY` | 5 s | While a recording is live: the silent ones end, and the recorded view follows the size of the window |
+
 ### Commit, and the limit on live views
 
 A suspended view loses its working set, but it keeps most of its commit:
@@ -211,8 +253,8 @@ after that time out of sight. `live_tabs_limit` is a maximum number of
 live views out of sight: Nea discards the views that were seen least
 recently first, and the views that are out of sight for 5 min or more keep
 only half of the limit. These tabs are never discarded, and are not
-counted: pinned tabs, private tabs, tabs that play sound and sites that
-you keep awake.
+counted: pinned tabs, private tabs, tabs that play sound, sites that
+you keep awake, and the two tabs of a recording.
 
 Each live view out of sight costs approximately 64 MB of commit: 50 MB in
 its renderer, 8.5 MB in the GPU process and 5.5 MB in the browser process
@@ -290,7 +332,8 @@ after 5 min with no input had approximately 296 MB of working set, and have
 42 to 65 MB now (3 runs). The commit does not change with a trim.
 
 Nea does not do this while a page plays sound: a person can watch a video
-with no input, and a trim of a process that runs can drop a frame. A
+with no input, and a trim of a process that runs can drop a frame. For the
+same reason it does not do this while a page records. A
 script request counts as use, so a test that drives Nea measures it as in
 use.
 
@@ -316,7 +359,8 @@ screen. The browser process went from 125 MB to less than 10 MB. A page
 that scrolled immediately after the trim did not drop a frame (3 of 3
 runs).
 
-Nea does not do this while a page plays sound, as for the trims at rest.
+Nea does not do this while a page plays sound or records, as for the trims
+at rest.
 
 Measured on 2026-12-01 against 0.1.32 (`tools/measure.ps1`, one after the
 other): 20 heavy sites open, 396 MB before and 218 MB after (3 runs;
@@ -1414,3 +1458,26 @@ Chromium processes that the test did not start).
   to 1002 ms. Speedometer 3.1 went down in each run, whatever the version:
   17.4 (0.1.47), 17.0 (0.1.48), 16.5 (0.1.47), 16.2 (0.1.48).
 - Not measured: the 20 heavy sites, the other browsers, any pressure.
+
+### 2026-12-19: a recorded tab
+
+A development build of the tree after 0.1.48, one run, a machine at Low
+pressure (memory load 90 %). Three tabs: a light page, a page with an
+animation and a tone (1264 x 778), and the page of Screen Recorder, which
+records the second tab with its sound for 76 s. The person is 3 s on the
+recorder, 32 s on the recorded tab, 32 s on the light page, then back.
+Private working set, script control (`memory`).
+
+| When | Engine (MB) | Processes |
+|---|---:|---:|
+| Before the recording, 14 s after the loads (two tabs suspended) | 167.1 | 9 |
+| Recording live, 72 s in, both tabs of the recording out of sight | 283.3 | 9 |
+| 20 s after the stop (two tabs suspended again) | 41.1 | 9 |
+
+- The recording was a WebM of 8.1 MB (VP8 2340 x 1440, Opus), 1928 frames.
+- During the recording the recorded tab and the recorder tab stay awake;
+  the third tab was suspended while out of sight, and it was on screen at
+  the second measure. Most of the growth was one process (35 MB before,
+  165 MB live, 38 MB after).
+- Not measured: the commit, the same with many tabs, a longer recording,
+  and a machine with no pressure.

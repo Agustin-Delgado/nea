@@ -59,6 +59,10 @@ pub enum Command {
     NewSpace,
     NewWindow,
     DetachTab,
+    /// A command of an extension (`commands` of its manifest). The number
+    /// is its place in the list that the app keeps (`extension_commands`);
+    /// it is no stable name, so it is never saved.
+    Extension(u16),
 }
 
 impl Command {
@@ -73,6 +77,7 @@ impl Command {
         match self {
             Command::GoToTab(n) => format!("go_to_tab_{n}"),
             Command::GoToSpace(n) => format!("go_to_space_{n}"),
+            Command::Extension(n) => format!("extension_command_{n}"),
             other => {
                 let name = match other {
                     Command::FocusAddress => "focus_address",
@@ -123,7 +128,7 @@ impl Command {
                     Command::NewSpace => "new_space",
                     Command::NewWindow => "new_window",
                     Command::DetachTab => "detach_tab",
-                    Command::GoToTab(_) | Command::GoToSpace(_) => unreachable!(),
+                    Command::GoToTab(_) | Command::GoToSpace(_) | Command::Extension(_) => unreachable!(),
                 };
                 name.to_string()
             }
@@ -136,6 +141,7 @@ impl Command {
             Command::GoToTab(9) => return "Go to last tab".to_string(),
             Command::GoToTab(n) => return format!("Go to tab {n}"),
             Command::GoToSpace(n) => return format!("Go to space {n}"),
+            Command::Extension(_) => "Extension command",
             Command::FocusAddress => "Field",
             Command::SwitchTab => "Switch to tab by name",
             Command::NewTab => "New tab",
@@ -250,9 +256,9 @@ const NAMED_KEYS: &[(u32, &str, &[&str])] = &[
     (VK_INSERT, "Insert", &["ins"]),
     (VK_DELETE, "Del", &["delete", "supr"]),
     (VK_OEM_PLUS, "=", &[]),
-    (VK_OEM_COMMA, ",", &[]),
+    (VK_OEM_COMMA, ",", &["comma"]),
     (VK_OEM_MINUS, "-", &[]),
-    (VK_OEM_PERIOD, ".", &[]),
+    (VK_OEM_PERIOD, ".", &["period"]),
 ];
 
 const fn key(c: u8) -> u32 {
@@ -329,11 +335,14 @@ fn defaults() -> Vec<(Chord, Command)> {
 
 pub struct Shortcuts {
     map: RefCell<HashMap<Chord, Command>>,
+    /// The chords of the extensions' commands, by place in the app's list.
+    /// Looked at after `map`: a chord of Nea always wins.
+    extensions: RefCell<HashMap<Chord, u16>>,
 }
 
 impl Shortcuts {
     pub fn new(overrides: &HashMap<String, String>) -> Self {
-        Self { map: RefCell::new(table(overrides).into_iter().collect()) }
+        Self { map: RefCell::new(table(overrides).into_iter().collect()), extensions: RefCell::default() }
     }
 
     /// Replaces the table in place: every holder of this `Shortcuts` sees it.
@@ -341,8 +350,14 @@ impl Shortcuts {
         *self.map.borrow_mut() = table(overrides).into_iter().collect();
     }
 
+    /// Replaces the chords of the extensions' commands: (chord, place).
+    pub fn set_extensions(&self, chords: impl IntoIterator<Item = (Chord, u16)>) {
+        *self.extensions.borrow_mut() = chords.into_iter().collect();
+    }
+
     pub fn lookup(&self, chord: Chord) -> Option<Command> {
-        self.map.borrow().get(&chord).copied()
+        let found = self.map.borrow().get(&chord).copied();
+        found.or_else(|| self.extensions.borrow().get(&chord).map(|n| Command::Extension(*n)))
     }
 }
 
@@ -541,6 +556,15 @@ pub fn parse_chord(spec: &str) -> Option<Chord> {
     }
     result.vk = parse_key(last.trim())?;
     Some(result)
+}
+
+/// The chord that the manifest of an extension suggests (`suggested_key`),
+/// as Chrome writes it: "Ctrl+Shift+Y", "Alt+Comma", "Ctrl+PageDown". A
+/// chord that needs a Mac key (`Command`, `MacCtrl`), names a key that Nea
+/// has no code for (a media key), or would type text (no Ctrl, no Alt and
+/// not a function key) gives none.
+pub fn parse_suggested(text: &str) -> Option<Chord> {
+    parse_chord(text).filter(|c| is_usable(*c))
 }
 
 fn parse_key(token: &str) -> Option<u32> {

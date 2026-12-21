@@ -38,6 +38,26 @@ pub struct Extension {
     pub popup: Option<String>,
     pub options: Option<String>,
     pub side_panel: Option<String>,
+    /// The icon of its toolbar button, as a path in its folder, and the
+    /// title of the button (`action_look`).
+    pub icon: Option<String>,
+    pub title: Option<String>,
+    /// The `commands` of its manifest (keyboard shortcuts). `None`: an
+    /// older Nea put the extension in the list, and the manifest was not
+    /// read for them yet (`fill_commands`).
+    pub commands: Option<Vec<ManifestCommand>>,
+}
+
+/// One entry of the `commands` key of a manifest.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManifestCommand {
+    /// "_execute_action", or the name that `commands.onCommand` gets.
+    pub name: String,
+    pub description: String,
+    /// The shortcut that the manifest suggests for Windows, as Nea writes a
+    /// chord ("Ctrl+Shift+Y"); none when it suggests none that Nea can use.
+    pub suggested: Option<String>,
 }
 
 impl Extension {
@@ -61,6 +81,9 @@ impl Extension {
         self.popup = info.popup;
         self.options = info.options;
         self.side_panel = info.side_panel;
+        self.icon = info.icon;
+        self.title = info.title;
+        self.commands = Some(info.commands);
     }
 }
 
@@ -166,6 +189,9 @@ pub struct ManifestInfo {
     pub popup: Option<String>,
     pub options: Option<String>,
     pub side_panel: Option<String>,
+    pub icon: Option<String>,
+    pub title: Option<String>,
+    pub commands: Vec<ManifestCommand>,
 }
 
 fn text_at(value: &Value, path: &[&str]) -> Option<String> {
@@ -194,7 +220,54 @@ pub fn manifest_info(manifest: &str, messages: &dyn Fn(&str) -> Option<String>) 
             .or_else(|| text_at(&value, &["page_action", "default_popup"])),
         options: text_at(&value, &["options_ui", "page"]).or_else(|| text_at(&value, &["options_page"])),
         side_panel: text_at(&value, &["side_panel", "default_path"]),
+        icon: crate::action_look::manifest_icon(&value),
+        title: crate::action_look::manifest_title(&value)
+            .map(|title| localize(&title, default_locale.as_deref(), messages)),
+        commands: manifest_commands(&value, default_locale.as_deref(), messages),
     })
+}
+
+/// The most commands of one extension that Nea reads: a manifest is not
+/// trusted to be short.
+const MAX_COMMANDS: usize = 100;
+const MAX_COMMAND_NAME: usize = 100;
+const MAX_COMMAND_TEXT: usize = 200;
+
+/// The `commands` of a manifest. Each key is a command, with its
+/// `description` and its `suggested_key`: a text, or an object with one text
+/// for each system, of which Nea reads `windows`, else `default`.
+fn manifest_commands(
+    manifest: &Value,
+    default_locale: Option<&str>,
+    messages: &dyn Fn(&str) -> Option<String>,
+) -> Vec<ManifestCommand> {
+    let Some(commands) = manifest.get("commands").and_then(Value::as_object) else { return Vec::new() };
+    commands
+        .iter()
+        .filter(|(name, _)| !name.trim().is_empty() && name.chars().count() <= MAX_COMMAND_NAME)
+        .take(MAX_COMMANDS)
+        .map(|(name, command)| {
+            let description = text_at(command, &["description"])
+                .map(|text| localize(&text, default_locale, messages))
+                .unwrap_or_default();
+            let key = command.get("suggested_key");
+            let suggested = match key {
+                Some(Value::String(text)) => Some(text.as_str()),
+                Some(Value::Object(by_system)) => {
+                    ["windows", "default"].iter().find_map(|system| by_system.get(*system)?.as_str())
+                }
+                _ => None,
+            };
+            ManifestCommand {
+                name: name.clone(),
+                description: description.chars().take(MAX_COMMAND_TEXT).collect(),
+                suggested: suggested
+                    .filter(|text| text.len() <= MAX_COMMAND_TEXT)
+                    .and_then(crate::shortcuts::parse_suggested)
+                    .map(crate::shortcuts::format_chord),
+            }
+        })
+        .collect()
 }
 
 /// `__MSG_key__` replaced from the first locale that has it (keys are
@@ -418,6 +491,29 @@ pub fn refresh(extension: &mut Extension) -> Result<(), String> {
     let info = read_manifest(Path::new(&extension.path))?;
     extension.apply(info);
     Ok(())
+}
+
+/// The icon and the title of the button, for an extension that an older
+/// Nea put in the list without them. True when something was found.
+pub fn fill_button(extension: &mut Extension) -> bool {
+    if extension.icon.is_some() || extension.title.is_some() {
+        return false;
+    }
+    let Ok(info) = read_manifest(Path::new(&extension.path)) else { return false };
+    extension.icon = info.icon;
+    extension.title = info.title;
+    extension.icon.is_some() || extension.title.is_some()
+}
+
+/// The commands of an extension that an older Nea put in the list without
+/// them (`commands` is `None`). True when this changed the entry.
+pub fn fill_commands(extension: &mut Extension) -> bool {
+    if extension.commands.is_some() {
+        return false;
+    }
+    let Ok(info) = read_manifest(Path::new(&extension.path)) else { return false };
+    extension.commands = Some(info.commands);
+    true
 }
 
 /// Store folders no extension points at any more (a removal whose folder

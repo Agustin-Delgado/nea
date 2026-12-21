@@ -32,8 +32,11 @@ use windows::{
 };
 
 mod apply_settings;
+mod auth_ui;
 mod bench_ui;
 mod bookmarks_ui;
+mod bubble_ui;
+mod capture_ui;
 mod cover_ui;
 mod dock_ui;
 mod engine_ui;
@@ -48,11 +51,13 @@ mod memory_ui;
 mod nav_ui;
 mod notify_ui;
 mod panel_ui;
+mod popup_window_ui;
 mod popups_ui;
 mod power_ui;
 mod preload_ui;
 mod private_tabs;
 mod profiles_ui;
+mod side_panel_ui;
 mod spaces_ui;
 mod split_hint;
 mod split_ui;
@@ -137,6 +142,8 @@ const WM_APP_SWITCH: u32 = WM_APP + 6;
 /// The latest a tab change waits for its paint to change the views: a
 /// window that does not paint (minimized, covered) still changes them.
 const TIMER_SWITCH: usize = 0x5c;
+/// The deadlines of sign-in windows of extensions (`auth_ui`), while one waits.
+const TIMER_AUTH: usize = 0x5d;
 const SWITCH_LATEST_MS: u32 = 50;
 const MENU_PIN: usize = 10;
 const MENU_DUPLICATE: usize = 11;
@@ -240,6 +247,8 @@ struct App {
     vault: vault_ui::Vault,
     notify: notify_ui::Notify,
     extensions: extensions_ui::Extensions,
+    /// The side panel of an extension (`side_panel_ui`).
+    side_panel: side_panel_ui::SidePanel,
     popups: popups_ui::Popups,
     frame: frame_ui::FrameUi,
     nav: nav_ui::NavUi,
@@ -253,6 +262,8 @@ struct App {
     painted_sheet: Option<tabbar::Sheet>,
     engine: engine_ui::EngineUi,
     memory: memory_ui::MemoryUi,
+    /// The recordings of extensions, and the tabs they keep awake (`capture`).
+    capture: capture_ui::CaptureUi,
     cover: cover_ui::CoverUi,
     /// The round corners of the pages on screen (`corners`).
     corners: crate::corners::Corners,
@@ -653,6 +664,7 @@ pub fn run() -> windows::core::Result<()> {
         vault: Default::default(),
         notify: Default::default(),
         extensions: extensions_ui::Extensions::load(),
+        side_panel: Default::default(),
         popups: Default::default(),
         frame: Default::default(),
         nav: Default::default(),
@@ -661,6 +673,7 @@ pub fn run() -> windows::core::Result<()> {
         painted_sheet: None,
         engine: Default::default(),
         memory: Default::default(),
+        capture: Default::default(),
         cover: Default::default(),
         corners: Default::default(),
         scrolls,
@@ -703,6 +716,7 @@ pub fn run() -> windows::core::Result<()> {
     // Before the window shows: a locked profile never draws its pages.
     with_app(|app| app.lock_at_start());
     with_app(|app| app.start_preload());
+    with_app(|app| app.rebuild_extension_shortcuts());
     with_app(|app| {
         let tabs = app.tabs.all().count();
         crate::journal::event(
@@ -1186,6 +1200,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             if with_app(|app| {
                 if msg == WM_SIZE {
                     app.field_follows_maximize(kind);
+                    app.close_popup_bubble("the window changed size");
                 }
                 if app.window_sized(kind) {
                     app.relayout()
@@ -1299,6 +1314,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(|app| {
                 app.tracking_mouse = false;
                 app.lock_mouse_leave();
+                app.side_panel_mouse_leave();
                 app.set_hover(None);
             });
             LRESULT(0)
@@ -1378,7 +1394,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 }
                 return LRESULT(1);
             }
-            if own && with_app(|app| app.cursor_on_divider()).unwrap_or(false) {
+            if own && with_app(|app| app.cursor_on_divider() || app.cursor_on_side_panel_grip()).unwrap_or(false) {
                 unsafe {
                     SetCursor(LoadCursorW(None, IDC_SIZEWE).ok());
                 }
@@ -1421,6 +1437,9 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 }
                 TIMER_SWITCH => {
                     with_app(|app| app.finish_switch());
+                }
+                TIMER_AUTH => {
+                    with_app(|app| app.auth_tick());
                 }
                 TIMER_SAVE => {
                     let _doing = crate::diag::doing(&"timer:save", 0);
@@ -1507,7 +1526,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_NCACTIVATE => {
             // Keep the title bar looking active while our own popup has focus.
-            let omnibar_open = with_app(|app| app.mode.is_some()).unwrap_or(false);
+            // The pop-up bubble of an extension is one of them.
+            let omnibar_open = with_app(|app| app.mode.is_some()).unwrap_or(false) || crate::bubble::is_open();
             // The window buttons go quieter in a window in the background.
             with_app(|app| app.set_window_active(wparam.0 != 0 || omnibar_open));
             if omnibar_open && wparam.0 == 0 {
@@ -1517,6 +1537,11 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_ACTIVATE => {
             let active = (wparam.0 & 0xFFFF) as u32 != WA_INACTIVE;
+            // The front goes to, or comes from, a window that is not the
+            // pop-up bubble: the bubble closes, as on a click outside.
+            if crate::bubble::hwnd().is_some_and(|bubble| bubble.0 as isize != lparam.0) {
+                with_app(|app| app.close_popup_bubble("the window changed front"));
+            }
             if active {
                 with_app(|app| {
                     app.reload_profiles();
@@ -1587,6 +1612,8 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        self.popup_bubble_follows();
+        self.side_panel_follows();
         self.drop_look();
         self.tidy_pairs();
         self.lay_out();
@@ -1607,6 +1634,7 @@ impl App {
         let (width, height) = self.client_size();
         if self.locked() {
             self.lay_out_locked(width, height);
+            self.side_panel_hidden();
             return;
         }
         let metrics = Metrics { scale: self.scale };
@@ -1630,6 +1658,9 @@ impl App {
         if self.fullscreen.on() {
             self.layout = fullscreen_ui::fullscreen_layout(width, height, self.vertical);
         }
+        // The side panel takes the right of the page area.
+        let content = self.layout.content;
+        self.layout.content = self.reserve_side_panel(content);
     }
 
     /// The percent of the zoom chip: the zoom of the live page, when it is
@@ -1643,6 +1674,7 @@ impl App {
     /// of Ctrl+wheel is seen.
     fn zoom_changed(&mut self, id: u64, factor: f64) {
         let Some(tab) = self.tabs.get_mut(id) else { return };
+        crate::diag::trace(|| format!("zoom tab={id} engine={factor} kept={} url={}", tab.zoom, tab.url));
         if tab.zoom == factor {
             return;
         }
@@ -1706,7 +1738,7 @@ impl App {
         let palette = self.palette;
         let mut surface = std::mem::take(&mut self.surface);
         let infos = self.tab_infos();
-        let extension_initials = self.extension_initials();
+        let extension_marks = self.extension_marks();
         let pairs = self.split_pairs();
         let tab_groups = self.group_infos();
         let hint = self.hint().map(str::to_owned);
@@ -1720,7 +1752,7 @@ impl App {
             pairs: &pairs,
             tab_groups: &tab_groups,
             fills: &fills,
-            extension_initials: &extension_initials,
+            extension_marks: &extension_marks,
             motion: &self.motion,
             maximized: self.is_maximized(),
             pressed: self.frame.pressed,
@@ -1770,6 +1802,7 @@ impl App {
                         tabbar::paint(g, width, height, &paint);
                         self.paint_spaces(g, &palette, &paint);
                         self.paint_profile(g, &palette);
+                        self.paint_side_panel(g, &palette);
                         crate::bookmark_bar::paint(g, &bar);
                     });
                     if !drawn {
@@ -2069,6 +2102,7 @@ impl App {
         if self.tabs.active == Some(id) {
             return;
         }
+        self.close_popup_bubble("the tab changed");
         self.unhold(id);
         let leaving = self.tabs.active;
         // A tab of a folded group (Ctrl+K, Ctrl+1…8) unfolds it.
@@ -2108,6 +2142,9 @@ impl App {
             }
             self.fullscreen_tab_leaves(leaving);
         }
+        // The side panel follows the tab: its options for that tab may
+        // close it or swap its page (it lays out again when it does).
+        self.side_panel_follows();
         self.show_active();
         self.look_wait(id);
         self.cover_incoming(id);
@@ -2203,6 +2240,8 @@ impl App {
             self.abort_drag("its tab closed", false);
         }
         self.fullscreen_tab_leaves(id);
+        self.capture_tab_gone(id);
+        self.extension_tab_gone(id);
         self.forget_thumb(id);
         self.scrolls.forget(id);
         self.curtain.closed(id);
@@ -2243,6 +2282,7 @@ impl App {
             return;
         }
         self.fullscreen_tab_leaves(id);
+        self.capture_tab_gone(id);
         if crate::journal::enabled()
             && let Some(tab) = self.tabs.get(id)
             && !tab.private
@@ -2321,6 +2361,13 @@ impl App {
         }
     }
 
+    /// The sleep timer comes soon: tabs that were kept awake may sleep now.
+    pub(super) fn sleep_soon(&self) {
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AGAIN_MS, None);
+        }
+    }
+
     fn sleep_tick(&mut self) {
         let raw = system_pressure(self.settings.memory_pressure_percent);
         let pressure = self.filter_pressure(raw, Instant::now());
@@ -2362,7 +2409,8 @@ impl App {
         let mut capped = Vec::new();
         // Views out of sight that are not suspended and not due for it yet.
         let mut awake_views = Vec::new();
-        // A page that waits for its sign-in pop-up stays live too.
+        // A page that waits for its sign-in pop-up stays live too, and so
+        // do a page that records and the tab it records (`capture`).
         // So does a site that may notify: a sleeping page sends nothing,
         // though a hidden notification-only page can still lower its memory
         // target level without suspending scripts or notifications.
@@ -2370,7 +2418,7 @@ impl App {
             .tabs
             .all()
             .map(|t| {
-                let explicit = self.keeps_awake(&t.url) || self.waits_for_popup(t.id);
+                let explicit = self.keeps_awake(&t.url) || self.waits_for_popup(t.id) || self.capture_keeps(t.id);
                 let notifies = self.notifies(&t.url, t.private);
                 (explicit || notifies, notifies && !explicit)
             })
@@ -2641,6 +2689,7 @@ impl App {
                         // The view keeps its zoom from page to page: a page of
                         // another site gets the zoom kept for that site.
                         let zoom = (!tab.private).then(|| self.settings.zoom_for(&source));
+                        crate::diag::trace(|| format!("source tab={id} {source} site_zoom={zoom:?} kept={}", tab.zoom));
                         tab.url = source;
                         if let Some(zoom) = zoom.filter(|&z| z != tab.zoom) {
                             web.set_zoom(zoom);
@@ -2656,6 +2705,7 @@ impl App {
             }
             Event::NavigationStarting(id) => {
                 self.curtain.navigated(id);
+                self.extension_tab_navigates(id);
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.loading = true;
                     tab.loading_since = Instant::now();
@@ -2723,7 +2773,7 @@ impl App {
             Event::WebMessage(id, source, json) => {
                 let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
                 if let Some(message) = crate::extension_shim::parse(&json, crate::extension_shim::token(), now) {
-                    self.on_shim_message(id, message);
+                    self.on_shim_message(id, &source, message);
                     return;
                 }
                 if let Some(request) = crate::webstore::store_request(&source, &json) {
@@ -2736,6 +2786,10 @@ impl App {
                     self.curtain.on_message(id, &source, &json, live);
                 }
             }
+            Event::Bubble(event) => self.on_bubble_event(event),
+            Event::Popup(event) => self.on_popup_window_event(event),
+            Event::Panel(event) => self.on_side_panel_event(event),
+            Event::Recorded(id, visible) => self.capture_answer(id, visible),
             Event::Command(command) => self.run(command),
             Event::CancelTabDrag => {
                 self.cancel_tab_drag();
@@ -3046,6 +3100,7 @@ impl App {
                 self.space_command(command)
             }
             Command::NewWindow => self.open_new_window(),
+            Command::Extension(slot) => self.run_extension_command(slot),
             Command::DetachTab => {
                 if let Some(id) = self.tabs.active {
                     self.detach_tab(id);
@@ -3159,6 +3214,8 @@ impl App {
             self.abort_drag("its tab moved to another window", false);
         }
         self.fullscreen_tab_leaves(id);
+        self.capture_tab_gone(id);
+        self.extension_tab_gone(id);
         self.forget_thumb(id);
         self.scrolls.forget(id);
         self.curtain.closed(id);
@@ -3355,9 +3412,10 @@ impl App {
             self.lock_mouse_move(x, y);
             return;
         }
-        if self.divider_drag(x) {
+        if self.divider_drag(x) || self.side_panel_drag(x) {
             return;
         }
+        self.side_panel_hover(x, y);
         if self.group_mouse_move(x, y) || self.bookmark_mouse_move(x, y) {
             self.set_hover(self.layout.hit(x, y));
             return;
@@ -3381,7 +3439,7 @@ impl App {
         }
         self.hide_card();
         self.hide_tip();
-        if self.divider_mouse_down(x, y) {
+        if self.divider_mouse_down(x, y) || self.side_panel_mouse_down(x, y) {
             return;
         }
         match self.layout.hit(x, y) {
@@ -4151,6 +4209,7 @@ impl App {
             }
         }
         self.save(true);
+        self.close_popup_bubble("the window closes");
         self.release_spare();
         storage::flush_writes(Duration::from_secs(10));
         for tab in self.tabs.all_mut() {
