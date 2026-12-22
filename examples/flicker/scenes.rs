@@ -288,8 +288,15 @@ impl Bench<'_> {
     /// What the engine itself draws for the page on screen.
     fn engine_look(&self, nea: &mut Nea) -> Option<Look> {
         let file = nea.dir.join("engine.png");
-        nea.ask(json!({ "cmd": "screenshot", "path": file })).ok()?;
-        read_look(&file)
+        let asked = nea.ask(json!({ "cmd": "screenshot", "path": file })).inspect_err(|e| eprintln!("screenshot: {e}"));
+        asked.ok()?;
+        // For a moment after it is written, another process can hold the file.
+        let look =
+            (0..20).find_map(|_| read_look(&file).inspect_err(|_| std::thread::sleep(Duration::from_millis(100))).ok());
+        if look.is_none() {
+            eprintln!("cannot read {}", file.display());
+        }
+        look
     }
 
     /// `count` changes to and fro between two tabs.
@@ -756,7 +763,16 @@ impl Bench<'_> {
         for place in 0..count {
             nea.go(place)?;
             std::thread::sleep(Duration::from_secs(if place == 0 { 14 } else { 10 }));
-            looks.push(self.engine_look(&mut nea).ok_or("the engine gives no picture of the page")?);
+            // A heavy page on a busy computer can miss one capture.
+            let look = (0..5).find_map(|n| {
+                std::thread::sleep(Duration::from_secs(n * 2));
+                let look = self.engine_look(&mut nea);
+                if look.is_none() {
+                    eprintln!("no picture of {} at try {}", sites[place], n + 1);
+                }
+                look
+            });
+            looks.push(look.ok_or_else(|| format!("the engine gives no picture of {}", sites[place]))?);
         }
         nea.go(0)?;
         std::thread::sleep(Duration::from_secs(2));
@@ -837,22 +853,19 @@ fn active_page(nea: &mut Nea) -> Result<u32, String> {
 }
 
 /// The grid of a picture file.
-fn read_look(file: &Path) -> Option<Look> {
+fn read_look(file: &Path) -> windows::core::Result<Look> {
     unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let decoder = factory
-            .CreateDecoderFromFilename(
-                &HSTRING::from(file.as_os_str()),
-                None,
-                GENERIC_READ,
-                WICDecodeMetadataCacheOnLoad,
-            )
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let bgra = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).ok()?;
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = factory.CreateDecoderFromFilename(
+            &HSTRING::from(file.as_os_str()),
+            None,
+            GENERIC_READ,
+            WICDecodeMetadataCacheOnLoad,
+        )?;
+        let frame = decoder.GetFrame(0)?;
+        let bgra = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame)?;
         let (mut width, mut height) = (0, 0);
-        bgra.GetSize(&mut width, &mut height).ok()?;
+        bgra.GetSize(&mut width, &mut height)?;
         let mut look = Vec::with_capacity(GRID.0 * GRID.1);
         for row in 0..GRID.1 as i32 {
             for column in 0..GRID.0 as i32 {
@@ -861,11 +874,11 @@ fn read_look(file: &Path) -> Option<Look> {
                 let spot =
                     WICRect { X: place(column, GRID.0, width), Y: place(row, GRID.1, height), Width: 1, Height: 1 };
                 let mut pixel = [0u8; 4];
-                bgra.CopyPixels(&spot, 4, &mut pixel).ok()?;
+                bgra.CopyPixels(&spot, 4, &mut pixel)?;
                 look.push([pixel[0], pixel[1], pixel[2]]);
             }
         }
-        Some(look)
+        Ok(look)
     }
 }
 
