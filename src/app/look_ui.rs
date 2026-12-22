@@ -226,22 +226,32 @@ fn window(owner: HWND) -> Option<HWND> {
 /// px high, with the round corners of the card (`radii`, in
 /// `Corner::ALL`'s order). The pixels go to the window before it shows: a
 /// window shown first showed the pixels it had for one refresh. They are
-/// not kept: Windows has them.
-fn show_layered(owner: HWND, hwnd: HWND, x: i32, y: i32, px: &image::Pixels, height: i32, radii: [i32; 4]) {
-    let (width, height) = (px.width as i32, height.min(px.height as i32));
+/// not kept: Windows has them. `write` puts the first rows of a picture of
+/// `size` in the memory it gets. Tells whether the picture is up.
+fn show_layered(
+    owner: HWND,
+    hwnd: HWND,
+    (x, y): (i32, i32),
+    size: (u32, u32),
+    height: i32,
+    radii: [i32; 4],
+    write: impl FnOnce(&mut [u8]) -> bool,
+) -> bool {
+    let (width, height) = (size.0 as i32, height.min(size.1 as i32));
     if width <= 0 || height <= 0 {
-        return;
+        return false;
     }
     let mut at = POINT { x, y };
     unsafe {
         let _ = ClientToScreen(owner, &mut at);
     }
     let fill = |out: &mut [u8]| {
-        out.copy_from_slice(&px.data[..out.len()]);
+        let written = write(out);
         round_corners(out, width, height, radii);
+        written
     };
     if !update_layered(hwnd, Some(&at), width, height, fill) {
-        return;
+        return false;
     }
     unsafe {
         let _ =
@@ -249,12 +259,24 @@ fn show_layered(owner: HWND, hwnd: HWND, x: i32, y: i32, px: &image::Pixels, hei
     }
     PLACED.with(|p| p.set(Some((owner, x, y))));
     UP_AT.with(|u| u.set(Some(std::time::Instant::now())));
+    true
+}
+
+/// Puts decoded pixels in the memory of the window (`show_layered`).
+fn copy_rows(px: &image::Pixels, out: &mut [u8]) -> bool {
+    px.data.get(..out.len()).map(|rows| out.copy_from_slice(rows)).is_some()
 }
 
 /// Gives the window new pixels of `width` × `height` (premultiplied BGRA,
 /// written by `fill`), at `at` on the screen (`None`: where it is). Tells
-/// whether the bitmap for them was made.
-fn update_layered(hwnd: HWND, at: Option<&POINT>, width: i32, height: i32, fill: impl FnOnce(&mut [u8])) -> bool {
+/// whether it has them: `fill` can say that it has none.
+fn update_layered(
+    hwnd: HWND,
+    at: Option<&POINT>,
+    width: i32,
+    height: i32,
+    fill: impl FnOnce(&mut [u8]) -> bool,
+) -> bool {
     unsafe {
         let dc = CreateCompatibleDC(None);
         let info = BITMAPINFO {
@@ -275,7 +297,11 @@ fn update_layered(hwnd: HWND, at: Option<&POINT>, width: i32, height: i32, fill:
             return false;
         };
         let len = (width * height * 4) as usize;
-        fill(std::slice::from_raw_parts_mut(bits as *mut u8, len));
+        if !fill(std::slice::from_raw_parts_mut(bits as *mut u8, len)) {
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+            return false;
+        }
         let old = SelectObject(dc, bitmap.into());
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -345,7 +371,7 @@ fn hide() {
             // Windows keeps the last pixels of a layered window, also while
             // it is hidden: 4 bytes for each pixel, 8 MB for a picture of
             // 1492 x 1343. One clear pixel takes their place.
-            update_layered(hwnd, None, 1, 1, |_| {});
+            update_layered(hwnd, None, 1, 1, |_| true);
         }
     }
 }
@@ -433,15 +459,25 @@ impl App {
         let prepared = take_prepared(&file, width);
         crate::diag::trace(|| format!("look tab={id} prepared={}", prepared.is_some()));
         drop_prepared();
-        let Some(px) = prepared.or_else(|| std::fs::read(file).ok().and_then(|bytes| image::decode_fit(&bytes, width)))
-        else {
-            return;
-        };
         let Some(hwnd) = window(self.hwnd) else { return };
         // The picture fits the width; it never stands past the page.
+        let (at, height, radii) = ((rect.left, rect.top), rect.bottom - rect.top, self.pane_radii(rect));
+        let (size, up) = if let Some(px) = &prepared {
+            let size = (px.width, px.height);
+            (size, show_layered(self.hwnd, hwnd, at, size, height, radii, |out| copy_rows(px, out)))
+        } else {
+            // Not prepared (a key, a quick click): the person waits for the
+            // decode, so it goes straight into the memory of the window.
+            let Ok(bytes) = std::fs::read(file) else { return };
+            let Some(picture) = image::open_fit(&bytes, width) else { return };
+            let size = (picture.width, picture.height);
+            (size, show_layered(self.hwnd, hwnd, at, size, height, radii, |out| picture.write(out)))
+        };
+        if !up {
+            return;
+        }
         TAB.with(|t| *t.borrow_mut() = Some(id));
-        show_layered(self.hwnd, hwnd, rect.left, rect.top, &px, rect.bottom - rect.top, self.pane_radii(rect));
-        crate::diag::trace(|| format!("look tab={id} up {}x{}", px.width, px.height));
+        crate::diag::trace(|| format!("look tab={id} up {}x{}", size.0, size.1));
         unsafe {
             // A view being made loads its page first: as long as a torn tab's.
             let hold = if making { LAUNCH_HOLD_MS } else { look::HOLD.as_millis() as u32 };
@@ -815,7 +851,10 @@ impl App {
         };
         let Some(hwnd) = window(self.hwnd) else { return false };
         TAB.with(|t| *t.borrow_mut() = id);
-        show_layered(self.hwnd, hwnd, pane.left, pane.top, &px, pane.bottom - pane.top, self.pane_radii(pane));
+        let (at, size) = ((pane.left, pane.top), (px.width, px.height));
+        show_layered(self.hwnd, hwnd, at, size, pane.bottom - pane.top, self.pane_radii(pane), |out| {
+            copy_rows(&px, out)
+        });
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK, LAUNCH_HOLD_MS, Some(on_timer));
         }
