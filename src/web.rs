@@ -28,6 +28,7 @@ use windows::{
 };
 
 use crate::{
+    design::Rgb,
     settings::Theme,
     shortcuts::{Chord, Command, Shortcuts, altgr_is_typing, typed_a_character},
 };
@@ -350,6 +351,10 @@ pub struct WebTab {
     /// The child window the engine made for the view (found when it is first
     /// left, `view_window`), to put it over or under the new page.
     pub window: Option<isize>,
+    /// Nea asked for its first page and there is no document yet: the
+    /// controller, for the handler that hears the document. Only until then,
+    /// or the view and its handler would keep each other.
+    no_page: Rc<RefCell<Option<ICoreWebView2Controller>>>,
     /// The page's keyboard is in a text field (`text_focus`).
     pub typing: Rc<Cell<bool>>,
     /// When a middle click or a Ctrl+click on a link started (`link_click`).
@@ -695,6 +700,7 @@ impl WebTab {
                 presented: false,
                 frame_asked: std::cell::Cell::new(false),
                 window: None,
+                no_page: Rc::default(),
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
                 recorded: false,
@@ -714,6 +720,18 @@ impl WebTab {
             let _ = crate::shield::attach(&tab.webview);
 
             let mut token = 0i64;
+            // White from the first document on, before it paints.
+            let no_page = tab.no_page.clone();
+            tab.webview.add_ContentLoading(
+                &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                    crate::diag::trace(|| format!("content loading tab={id}"));
+                    if let Some(controller) = no_page.take() {
+                        set_ground(&controller, Rgb(255, 255, 255));
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
             tab.webview.add_DocumentTitleChanged(
                 &DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
                     push(Event::TitleChanged(id));
@@ -836,23 +854,16 @@ impl WebTab {
                     &mut token,
                 );
             }
-            if crate::diag::tracing() {
-                tab.webview.add_ContentLoading(
-                    &ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                        crate::diag::trace(|| format!("content loading tab={id}"));
+            if crate::diag::tracing()
+                && let Ok(w2) = tab.webview.cast::<ICoreWebView2_2>()
+            {
+                w2.add_DOMContentLoaded(
+                    &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                        crate::diag::trace(|| format!("dom content loaded tab={id}"));
                         Ok(())
                     })),
                     &mut token,
                 )?;
-                if let Ok(w2) = tab.webview.cast::<ICoreWebView2_2>() {
-                    w2.add_DOMContentLoaded(
-                        &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
-                            crate::diag::trace(|| format!("dom content loaded tab={id}"));
-                            Ok(())
-                        })),
-                        &mut token,
-                    )?;
-                }
             }
             // The app never moves focus into the page while the field is
             // open, so the page gaining focus then means the person clicked it.
@@ -922,13 +933,13 @@ impl WebTab {
     }
 
     pub fn apply_theme(&self, theme: Theme) {
+        // White, as in every browser: a page that sets no background is
+        // written for one, and over the dark chrome its black text was
+        // unreadable. A page that supports dark mode paints its own.
+        let ground =
+            if self.no_page.borrow().is_some() { crate::design::palette(theme).field } else { Rgb(255, 255, 255) };
+        set_ground(&self.controller, ground);
         unsafe {
-            if let Ok(c2) = self.controller.cast::<ICoreWebView2Controller2>() {
-                // White, as in every browser: a page that sets no background
-                // is written for one, and over the dark chrome its black text
-                // was unreadable. A page that supports dark mode paints its own.
-                let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 });
-            }
             if let Ok(profile) = self.webview.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) {
                 let scheme = match theme {
                     Theme::System => COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO,
@@ -960,6 +971,17 @@ impl WebTab {
                 let _ = profile.SetPreferredTrackingPreventionLevel(level);
             }
         }
+    }
+
+    /// The first load of a view that Nea made for an address: until there is
+    /// a document, the view has the ground of the window. It was white from
+    /// its birth, and a new tab flashed white for one to three frames, long
+    /// before its page (recorded). A view that a page opened is not told so:
+    /// it can write in its empty document, which is for a white one.
+    pub fn navigate_first(&self, url: &str, theme: Theme) {
+        self.no_page.replace(Some(self.controller.clone()));
+        set_ground(&self.controller, crate::design::palette(theme).field);
+        self.navigate(url);
     }
 
     pub fn navigate(&self, url: &str) {
@@ -1798,6 +1820,15 @@ fn tracking_level(block_trackers: bool) -> COREWEBVIEW2_TRACKING_PREVENTION_LEVE
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BALANCED
     } else {
         COREWEBVIEW2_TRACKING_PREVENTION_LEVEL_BASIC
+    }
+}
+
+/// What a view draws where its page draws nothing.
+fn set_ground(controller: &ICoreWebView2Controller, Rgb(r, g, b): Rgb) {
+    unsafe {
+        if let Ok(c2) = controller.cast::<ICoreWebView2Controller2>() {
+            let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: r, G: g, B: b });
+        }
     }
 }
 

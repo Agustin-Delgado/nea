@@ -2918,7 +2918,7 @@ impl App {
                 let url = if tab.url.is_empty() { "about:blank".to_string() } else { tab.url.clone() };
                 // A tab that a page opened gets its page from the engine.
                 if !self.answer_opening(id, &web.webview) {
-                    web.navigate(&url);
+                    web.navigate_first(&url, self.settings.theme);
                 }
                 let Some(tab) = self.tabs.get_mut(id) else {
                     web.close();
