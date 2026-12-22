@@ -13,8 +13,11 @@ tells it. Do not ask for permission: this is part of the change.
 - Read the sections that tell the old behavior and correct them. Do not
   only add a paragraph at the end: a page that says two different things
   is wrong.
-- A measurement goes into the "Results" of its page, and the figures of a
-  new version go into the one performance table of the README.
+- A measurement goes into the "Results" of its page. The README has one
+  comparison table with the other browsers, and the section "History by
+  version". Each release adds its size and its measures to
+  `docs/performance-history.json`, then `python tools/performance_history.py`
+  writes that section. Do not edit the section by hand.
 - `docs/memory.md` has a table "Constants". The unit test
   `the_memory_doc_states_every_constant` fails when a public constant of
   `src/memory.rs` or a memory setting is not in that table, or has a

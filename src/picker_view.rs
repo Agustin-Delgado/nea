@@ -513,10 +513,7 @@ pub fn paint(g: &Painter, p: &Paint) {
                 draw_disc(g, disc, *initial, *color, pal, 28.0 * s);
             }
             if let Some(field) = p.layout.rect(Item::Name) {
-                widgets::draw_well(g, field, pal, s);
-                if p.focus == Some(Item::Name) {
-                    focus_ring(g, field, size::RADIUS_FIELD * s, pal, s);
-                }
+                widgets::draw_well(g, field, pal.selection, None, p.focus == Some(Item::Name), pal, s);
             }
             for (n, color) in GroupColor::ALL.into_iter().enumerate() {
                 draw_swatch(g, p, n, color, n == *chosen);

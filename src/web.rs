@@ -1713,6 +1713,8 @@ impl WebTab {
 
     /// Destroys the view and its renderer: only the tab's metadata remains.
     pub fn close(self) {
+        // Closed before its first document: the handler still has the controller.
+        self.no_page.take();
         unsafe {
             let _ = self.controller.Close();
         }

@@ -71,7 +71,7 @@ pub(super) const TIMER_ENV_WATCH: usize = 0x55;
 /// A first view that takes longer than this shows the loading mark in its
 /// tab: the engine before this one still closes, or the start is slow.
 const SHOW_WAIT_MS: u32 = 700;
-const TIMER_SHOW_WAIT: usize = 0x61;
+const TIMER_SHOW_WAIT: usize = 0x67;
 /// How many more times that wait is given while the engine before this one
 /// is seen to end.
 const CLOSING_WAITS: u32 = 2;

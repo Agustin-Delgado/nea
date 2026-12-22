@@ -1,0 +1,354 @@
+{
+ "releases": [
+  {
+   "version": "0.1.0",
+   "date": "2026-11-21",
+   "exe_bytes": 2376192
+  },
+  {
+   "version": "0.1.1",
+   "date": "2026-11-21",
+   "exe_bytes": 2514944
+  },
+  {
+   "version": "0.1.2",
+   "date": "2026-11-21",
+   "exe_bytes": 2570240
+  },
+  {
+   "version": "0.1.3",
+   "date": "2026-11-22",
+   "exe_bytes": 2615296
+  },
+  {
+   "version": "0.1.4",
+   "date": "2026-11-22",
+   "exe_bytes": 2631680
+  },
+  {
+   "version": "0.1.5",
+   "date": "2026-11-22",
+   "exe_bytes": 2644480
+  },
+  {
+   "version": "0.1.6",
+   "date": "2026-11-22",
+   "exe_bytes": 2652160
+  },
+  {
+   "version": "0.1.7",
+   "date": "2026-11-23",
+   "exe_bytes": 2717184
+  },
+  {
+   "version": "0.1.8",
+   "date": "2026-11-23",
+   "exe_bytes": 2735104
+  },
+  {
+   "version": "0.1.9",
+   "date": "2026-11-24",
+   "exe_bytes": 2830848
+  },
+  {
+   "version": "0.1.10",
+   "date": "2026-11-24",
+   "exe_bytes": 2837504
+  },
+  {
+   "version": "0.1.11",
+   "date": "2026-11-24",
+   "exe_bytes": 2842112
+  },
+  {
+   "version": "0.1.12",
+   "date": "2026-11-25",
+   "exe_bytes": 2842112
+  },
+  {
+   "version": "0.1.13",
+   "date": "2026-11-25",
+   "exe_bytes": 2968576
+  },
+  {
+   "version": "0.1.14",
+   "date": "2026-11-25",
+   "exe_bytes": 2968576
+  },
+  {
+   "version": "0.1.15",
+   "date": "2026-11-25",
+   "exe_bytes": 3073536
+  },
+  {
+   "version": "0.1.16",
+   "date": "2026-11-28",
+   "exe_bytes": 3169792
+  },
+  {
+   "version": "0.1.17",
+   "date": "2026-11-28",
+   "exe_bytes": 3186688
+  },
+  {
+   "version": "0.1.18",
+   "date": "2026-11-28",
+   "exe_bytes": 3191808
+  },
+  {
+   "version": "0.1.19",
+   "date": "2026-11-28",
+   "exe_bytes": 3214336
+  },
+  {
+   "version": "0.1.20",
+   "date": "2026-11-28",
+   "exe_bytes": 3218432
+  },
+  {
+   "version": "0.1.21",
+   "date": "2026-11-28",
+   "exe_bytes": 3226624
+  },
+  {
+   "version": "0.1.22",
+   "date": "2026-11-29",
+   "exe_bytes": 3228672
+  },
+  {
+   "version": "0.1.23",
+   "date": "2026-11-29",
+   "exe_bytes": 3319808
+  },
+  {
+   "version": "0.1.24",
+   "date": "2026-11-30",
+   "exe_bytes": 3327488
+  },
+  {
+   "version": "0.1.25",
+   "date": "2026-11-30",
+   "exe_bytes": 3330560
+  },
+  {
+   "version": "0.1.26",
+   "date": "2026-11-30",
+   "exe_bytes": 3348992
+  },
+  {
+   "version": "0.1.27",
+   "date": "2026-11-30",
+   "exe_bytes": 3354624
+  },
+  {
+   "version": "0.1.28",
+   "date": "2026-11-30",
+   "exe_bytes": 3358208
+  },
+  {
+   "version": "0.1.29",
+   "date": "2026-12-01",
+   "exe_bytes": 3374080
+  },
+  {
+   "version": "0.1.30",
+   "date": "2026-12-01",
+   "exe_bytes": 3375104
+  },
+  {
+   "version": "0.1.31",
+   "date": "2026-12-01",
+   "exe_bytes": 3414528
+  },
+  {
+   "version": "0.1.32",
+   "date": "2026-12-01",
+   "exe_bytes": 3437568
+  },
+  {
+   "version": "0.1.33",
+   "date": "2026-12-01",
+   "exe_bytes": 3438080
+  },
+  {
+   "version": "0.1.34",
+   "date": "2026-12-02",
+   "exe_bytes": 3443200
+  },
+  {
+   "version": "0.1.35",
+   "date": "2026-12-02",
+   "exe_bytes": 3472896
+  },
+  {
+   "version": "0.1.36",
+   "date": "2026-12-02",
+   "exe_bytes": 3472896
+  },
+  {
+   "version": "0.1.37",
+   "date": "2026-12-02",
+   "exe_bytes": 3472896
+  },
+  {
+   "version": "0.1.38",
+   "date": "2026-12-04",
+   "exe_bytes": 3482624
+  },
+  {
+   "version": "0.1.39",
+   "date": "2026-12-04",
+   "exe_bytes": 3483136
+  },
+  {
+   "version": "0.1.40",
+   "date": "2026-12-04",
+   "exe_bytes": null
+  },
+  {
+   "version": "0.1.41",
+   "date": "2026-12-05",
+   "exe_bytes": 3516416
+  },
+  {
+   "version": "0.1.42",
+   "date": "2026-12-05",
+   "exe_bytes": 3517440
+  },
+  {
+   "version": "0.1.43",
+   "date": "2026-12-05",
+   "exe_bytes": 3517440
+  },
+  {
+   "version": "0.1.44",
+   "date": "2026-12-05",
+   "exe_bytes": 3519488
+  },
+  {
+   "version": "0.1.45",
+   "date": "2026-12-05",
+   "exe_bytes": 3524608
+  },
+  {
+   "version": "0.1.46",
+   "date": "2026-12-09",
+   "exe_bytes": 3783168
+  },
+  {
+   "version": "0.1.47",
+   "date": "2026-12-10",
+   "exe_bytes": 3788800
+  },
+  {
+   "version": "0.1.48",
+   "date": "2026-12-12",
+   "exe_bytes": 3807744
+  }
+ ],
+ "measurements": [
+  {
+   "day": "2026-11-27",
+   "version": "0.1.9",
+   "light_open": 225,
+   "light_idle": 151,
+   "heavy_open": 1025,
+   "heavy_idle": 442
+  },
+  {
+   "day": "2026-11-27",
+   "version": "0.1.16",
+   "note": "The build that became 0.1.16. The blank tab is of 2026-11-28.",
+   "blank": 109,
+   "light_open": 192,
+   "light_idle": 20,
+   "heavy_open": 416,
+   "heavy_idle": 47
+  },
+  {
+   "day": "2026-12-01",
+   "version": "0.1.16",
+   "light_open": 215,
+   "light_idle": 6.2,
+   "heavy_open": 1020,
+   "heavy_idle": 58
+  },
+  {
+   "day": "2026-12-01",
+   "version": "0.1.32",
+   "light_open": 209,
+   "light_idle": 5.6,
+   "heavy_open": 632,
+   "heavy_idle": 38
+  },
+  {
+   "day": "2026-12-01, later",
+   "version": "0.1.32",
+   "light_open": 202,
+   "light_idle": 18,
+   "heavy_open": 396,
+   "heavy_idle": 44
+  },
+  {
+   "day": "2026-12-01, later",
+   "version": "0.1.33",
+   "light_open": 53,
+   "light_idle": 20,
+   "heavy_open": 218,
+   "heavy_idle": 31
+  },
+  {
+   "day": "2026-12-08",
+   "version": "0.1.45+",
+   "note": "Development build after 0.1.45: 0.1.46 without its last two changes. The commit is the middle of two runs (2462 and 2563 MB), and so is the memory taken from the system (653 and 757 MB).",
+   "blank": 119,
+   "light_open": 60,
+   "light_idle": 16,
+   "heavy_open": 107,
+   "heavy_idle": 23,
+   "heavy_commit": 2513,
+   "heavy_taken": 705
+  },
+  {
+   "day": "2026-12-09",
+   "version": "0.1.46",
+   "blank": 119,
+   "light_open": 60,
+   "light_idle": 14,
+   "heavy_open": 133,
+   "heavy_idle": 33
+  },
+  {
+   "day": "2026-12-11",
+   "version": "0.1.47+",
+   "note": "Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score.",
+   "heavy_open": 459,
+   "heavy_idle": 190,
+   "start": 922,
+   "cpu_rest": 3.5,
+   "speedometer": 17.0,
+   "jetstream": 201.7,
+   "motionmark": 1366
+  },
+  {
+   "day": "2026-12-12",
+   "version": "0.1.47",
+   "note": "The start is the mean of two medians of 7 starts, and the score is the mean of two runs.",
+   "blank": 123,
+   "light_open": 81,
+   "light_idle": 14,
+   "start": 929,
+   "speedometer": 17.0
+  },
+  {
+   "day": "2026-12-12",
+   "version": "0.1.48",
+   "note": "The start is the mean of two medians of 7 starts, and the score is the mean of two runs.",
+   "blank": 119,
+   "light_open": 70,
+   "light_idle": 15,
+   "start": 941,
+   "speedometer": 16.6
+  }
+ ]
+}

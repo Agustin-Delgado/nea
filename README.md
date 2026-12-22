@@ -52,6 +52,12 @@ that the system really gives up.
 | **Other memory measures (20 heavy sites, 5 min with no input)** | | | | |
 | Commit of the process tree (private bytes) | 2462–2563 MB | 3134–3143 MB | not measured | not measured |
 | Memory taken from the system | 653–757 MB | 2717–3315 MB | not measured | not measured |
+| **Speed ⁸** | | | | |
+| Start to the first paint | 922 ms | 935 ms | 1111 ms | 1056 ms |
+| CPU at rest, 10 sites open (% of one core) | 3.5 | 11.5 | 7.5 | 6.8 |
+| Speedometer 3.1 (more is better) | 17.0 | 16.3 | 16.6 | 15.6 |
+| JetStream 2.2 (more is better) | 201.7 | 204.9 | 202.3 | 207.6 |
+| MotionMark 1.3.2 (more is better) | 1366 | 1225 | 1615 | 1487 |
 | **Size** | | | | |
 | Installed size | 3.6 MB ¹ | 1177 MB | 527 MB | 1104 MB |
 | **Features** | | | | |
@@ -66,8 +72,16 @@ that the system really gives up.
 Each browser opened the same pages with a new profile, with nothing forced,
 on the full process tree. "Heavy sites" are 10 real sites, each two times:
 Wikipedia, GitHub, MDN, YouTube, Reddit, Infobae, La Nación, Amazon, Stack
-Overflow and NYTimes. All the figures were measured on one day, 2026-12-08,
-except the installed size of Nea (see the bullet "Installed size").
+Overflow and NYTimes. All the memory figures were measured on one day,
+2026-12-08. The speed is of 2026-12-10 and 2026-12-11 (note 8), and the
+installed size of Nea has its own bullet.
+
+- **Later builds used more memory.** On 2026-12-11, development builds
+  between 0.1.47 and 0.1.48 had 459 MB with the 20 heavy sites open and
+  190 MB at rest (medians of 3 runs), against the 107 and 23 MB of this
+  table. The computer had less free RAM that day and the other browsers were
+  not measured, so the cause is not known yet. See
+  [History by version](#history-by-version).
 
 - **Private working set** (first group): the pages of the process tree that
   are in RAM and private to a process. The trims of Nea act on this counter
@@ -157,6 +171,12 @@ except the installed size of Nea (see the bullet "Installed size").
    until the next sleep tick (each 15 s). The 218 MB that this row had for
    version 0.1.33 (2026-12-01) was not reproduced, and its cause is not
    known.
+8. `tools/compare.py`, 2026-12-10, except the CPU at rest (2026-12-11), with
+   development builds of Nea between 0.1.47 and 0.1.48. Start: the median of
+   7 starts. CPU at rest: the median of 3 rounds of 120 s (Nea 2.9, 3.5 and
+   9.7; Edge 11.5, 10.2 and 14.1; Chrome 9.9, 7.5 and 6.3; Brave 6.6, 6.8
+   and 17.0). The three scores are one run each, so a small difference
+   between two browsers says nothing.
 
 The runs, the method and the limits are in
 [docs/memory.md](docs/memory.md#results). The tables of the same day are in
@@ -167,6 +187,107 @@ the tables of 2026-12-07 are in
 scenarios are in [docs/benchmarks.md](docs/benchmarks.md): they are from
 2026-11-20, with another build, and they are not the source of the figures
 above.
+
+## History by version
+
+How each measure moved from release to release. An empty cell was not
+measured: no figure is an estimate. Real sites and the load of the computer
+change from day to day, so compare only the rows of one day: a difference
+between two days is not always a difference between two versions. The runs
+are in [docs/memory.md](docs/memory.md#by-version), and the data is in
+[docs/performance-history.json](docs/performance-history.json).
+
+<!-- history:start (tools/performance_history.py writes this part) -->
+
+**Memory** (private working set in MB, less is better)
+
+| Version | Measured on | One blank tab | 20 heavy sites, open | 20 heavy sites, 5 min idle | 20 light pages, open | 20 light pages, 5 min idle | Commit ᵃ | Taken from the system ᵃ |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 0.1.9 | 2026-11-27 |  | 1025 | 442 | 225 | 151 |  |  |
+| 0.1.16 [1] | 2026-11-27 | 109 | 416 | 47 | 192 | 20 |  |  |
+| 0.1.16 | 2026-12-01 |  | 1020 | 58 | 215 | 6.2 |  |  |
+| 0.1.32 | 2026-12-01 |  | 632 | 38 | 209 | 5.6 |  |  |
+| 0.1.32 | 2026-12-01, later |  | 396 | 44 | 202 | 18 |  |  |
+| 0.1.33 | 2026-12-01, later |  | 218 | 31 | 53 | 20 |  |  |
+| 0.1.45+ [2] | 2026-12-08 | 119 | 107 | 23 | 60 | 16 | 2513 | 705 |
+| 0.1.46 | 2026-12-09 | 119 | 133 | 33 | 60 | 14 |  |  |
+| 0.1.47+ [3] | 2026-12-11 |  | 459 | 190 |  |  |  |  |
+| 0.1.47 [4] | 2026-12-12 | 123 |  |  | 81 | 14 |  |  |
+| 0.1.48 [4] | 2026-12-12 | 119 |  |  | 70 | 15 |  |  |
+
+**Speed**
+
+| Version | Measured on | Start (ms) ↓ | CPU at rest (% of one core) ↓ | Speedometer 3.1 ↑ | JetStream 2.2 ↑ | MotionMark 1.3.2 ↑ |
+|---|---|---:|---:|---:|---:|---:|
+| 0.1.47+ [3] | 2026-12-11 | 922 | 3.5 | 17.0 | 201.7 | 1366 |
+| 0.1.47 [4] | 2026-12-12 | 929 |  | 17.0 |  |  |
+| 0.1.48 [4] | 2026-12-12 | 941 |  | 16.6 |  |  |
+
+ᵃ 20 heavy sites, 5 min with no input, in MB.
+
+1. The build that became 0.1.16. The blank tab is of 2026-11-28.
+2. Development build after 0.1.45: 0.1.46 without its last two changes. The commit is the middle of two runs (2462 and 2563 MB), and so is the memory taken from the system (653 and 757 MB).
+3. Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score.
+4. The start is the mean of two medians of 7 starts, and the score is the mean of two runs.
+
+<details>
+<summary><b>Installed size of each release</b></summary>
+
+| Version | Date | `nea.exe` (MB) | Change (KB) |
+|---|---|---:|---:|
+| 0.1.0 | 2026-11-21 | 2.27 |  |
+| 0.1.1 | 2026-11-21 | 2.40 | +136 |
+| 0.1.2 | 2026-11-21 | 2.45 | +54 |
+| 0.1.3 | 2026-11-22 | 2.49 | +44 |
+| 0.1.4 | 2026-11-22 | 2.51 | +16 |
+| 0.1.5 | 2026-11-22 | 2.52 | +12 |
+| 0.1.6 | 2026-11-22 | 2.53 | +8 |
+| 0.1.7 | 2026-11-23 | 2.59 | +64 |
+| 0.1.8 | 2026-11-23 | 2.61 | +18 |
+| 0.1.9 | 2026-11-24 | 2.70 | +94 |
+| 0.1.10 | 2026-11-24 | 2.71 | +6 |
+| 0.1.11 | 2026-11-24 | 2.71 | +4 |
+| 0.1.12 | 2026-11-25 | 2.71 | +0 |
+| 0.1.13 | 2026-11-25 | 2.83 | +124 |
+| 0.1.14 | 2026-11-25 | 2.83 | +0 |
+| 0.1.15 | 2026-11-25 | 2.93 | +102 |
+| 0.1.16 | 2026-11-28 | 3.02 | +94 |
+| 0.1.17 | 2026-11-28 | 3.04 | +16 |
+| 0.1.18 | 2026-11-28 | 3.04 | +5 |
+| 0.1.19 | 2026-11-28 | 3.07 | +22 |
+| 0.1.20 | 2026-11-28 | 3.07 | +4 |
+| 0.1.21 | 2026-11-28 | 3.08 | +8 |
+| 0.1.22 | 2026-11-29 | 3.08 | +2 |
+| 0.1.23 | 2026-11-29 | 3.17 | +89 |
+| 0.1.24 | 2026-11-30 | 3.17 | +8 |
+| 0.1.25 | 2026-11-30 | 3.18 | +3 |
+| 0.1.26 | 2026-11-30 | 3.19 | +18 |
+| 0.1.27 | 2026-11-30 | 3.20 | +6 |
+| 0.1.28 | 2026-11-30 | 3.20 | +4 |
+| 0.1.29 | 2026-12-01 | 3.22 | +16 |
+| 0.1.30 | 2026-12-01 | 3.22 | +1 |
+| 0.1.31 | 2026-12-01 | 3.26 | +38 |
+| 0.1.32 | 2026-12-01 | 3.28 | +22 |
+| 0.1.33 | 2026-12-01 | 3.28 | +0 |
+| 0.1.34 | 2026-12-02 | 3.28 | +5 |
+| 0.1.35 | 2026-12-02 | 3.31 | +29 |
+| 0.1.36 | 2026-12-02 | 3.31 | +0 |
+| 0.1.37 | 2026-12-02 | 3.31 | +0 |
+| 0.1.38 | 2026-12-04 | 3.32 | +10 |
+| 0.1.39 | 2026-12-04 | 3.32 | +0 |
+| 0.1.40 | 2026-12-04 | not published |  |
+| 0.1.41 | 2026-12-05 | 3.35 | +32 |
+| 0.1.42 | 2026-12-05 | 3.35 | +1 |
+| 0.1.43 | 2026-12-05 | 3.35 | +0 |
+| 0.1.44 | 2026-12-05 | 3.36 | +2 |
+| 0.1.45 | 2026-12-05 | 3.36 | +5 |
+| 0.1.46 | 2026-12-09 | 3.61 | +252 |
+| 0.1.47 | 2026-12-10 | 3.61 | +6 |
+| 0.1.48 | 2026-12-12 | 3.63 | +18 |
+
+</details>
+
+<!-- history:end -->
 
 ## Features
 
