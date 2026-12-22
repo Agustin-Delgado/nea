@@ -426,7 +426,22 @@ impl App {
     /// again and again, that page flashed between two pictures (recorded).
     pub(super) fn show_look(&mut self, id: u64) {
         if !self.put_look(id) {
+            // Back at once to a page that did not go yet: it is under the
+            // page left in between, which may have drawn nothing. Uncovered,
+            // that one showed the empty ground (recorded).
+            if let Some(web) = self.still_on_screen(id) {
+                web.bring_to_front();
+            }
             hide();
+        }
+    }
+
+    /// The view of `id`, when it did not leave the screen since it drew: it
+    /// waits there for its picture, under another view.
+    fn still_on_screen(&self, id: u64) -> Option<&crate::web::WebTab> {
+        match self.tabs.get(id).map(|t| &t.live) {
+            Some(Live::Ready(web)) if web.is_shown() && web.drawn && web.presented => Some(web),
+            _ => None,
         }
     }
 
@@ -625,6 +640,7 @@ impl App {
             })
             .collect();
         let parent = self.hwnd;
+        let covers = self.tabs.active.is_none_or(|next| self.still_on_screen(next).is_none());
         if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
             web.held = true;
             if web.window.is_none()
@@ -632,7 +648,9 @@ impl App {
             {
                 web.window = crate::web::view_window(parent, at, &known);
             }
-            web.bring_to_front();
+            if covers {
+                web.bring_to_front();
+            }
             let known = web.window.is_some();
             crate::diag::trace(|| format!("hold tab={id} window={known}"));
         }
@@ -682,14 +700,16 @@ impl App {
         // it took the wheel until the new page drew: 42 to 234 ms after the
         // change, median 88 ms, and 300 ms in 7 of 82 changes (traced in
         // real use).
-        if shown_for() == Some(id) {
+        // The same for a page that never left the screen: the view left stood
+        // over it for 290 to 320 ms, until a capture (traced).
+        if shown_for() == Some(id) || self.still_on_screen(id).is_some() {
             INCOMING.with(|i| i.set(None));
             for tab in &held {
                 if let Some(Live::Ready(web)) = self.tabs.get(*tab).map(|t| &t.live) {
                     web.send_to_back();
                 }
             }
-            crate::diag::trace(|| format!("held views under tab={id} at once, under its picture"));
+            crate::diag::trace(|| format!("held views under tab={id} at once"));
             return;
         }
         INCOMING.with(|i| i.set(Some(id)));
