@@ -1262,7 +1262,7 @@ pub fn paint(g: &Painter, width: i32, height: i32, p: &Paint) {
 
     if let Some(hint) = p.hint {
         let font = Font::new(px(size::TEXT), size::REGULAR, Align::Center);
-        g.text(hint, p.layout.content.into(), font, pal.ink_asleep);
+        g.text(hint, p.layout.content.into(), font, pal.ink_muted);
     }
 }
 
@@ -1356,7 +1356,7 @@ fn paint_new_tab(g: &Painter, p: &Paint) {
     let plus = p.motion.rect_of_new_tab(p.layout);
     let over = p.motion.hover(HoverKey::NewTab);
     ghost_ground(g, plus, px(size::RADIUS), over, p.motion.pressed(HoverKey::NewTab), pal);
-    let ink = pal.ink_asleep.mix(pal.ink_muted, over);
+    let ink = pal.ink_muted.mix(pal.ink, over);
     if p.layout.vertical && !p.layout.compact {
         let mark_x = plus.left + px(8.0);
         let (_, cy) = plus.center();
@@ -1486,11 +1486,11 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
         }
         let ink = if shown_partner == Some(item.id) || active {
             pal.ink
-        } else if tab.asleep {
-            pal.ink_asleep
         } else {
-            // A row of the column reads as a sidebar item (ink-quiet).
-            let rest = if vertical { pal.ink_quiet } else { pal.ink_muted };
+            // Three steps: the live tab in ink, a tab awake under it, one
+            // asleep in the lightest ink that still reads (4.5:1); its dim
+            // icon says the rest.
+            let rest = if tab.asleep { pal.ink_muted } else { pal.ink_quiet };
             rest.mix(pal.ink, hover)
         };
         let ink = Color::from(ink).with_alpha(opacity);
@@ -1646,7 +1646,7 @@ fn paint_header(g: &Painter, p: &Paint, info: &GroupInfo, rect: RectF, opacity: 
     if fold > 0.0 {
         let count = info.count.to_string();
         let font = Font { align: Align::Trailing, ..font };
-        let ink = Color::from(pal.ink_asleep).with_alpha(opacity * fold);
+        let ink = Color::from(pal.ink_muted).with_alpha(opacity * fold);
         g.text(&count, RectF::new(room - px(24.0), rect.top, room, rect.bottom), font, ink);
         room -= px(28.0) * fold;
     }

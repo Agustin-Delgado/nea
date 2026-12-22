@@ -280,7 +280,7 @@ fn paint(hwnd: HWND) {
                     g.text(&card.title, layout.title.into(), text(size::TEXT, size::MEDIUM), pal.ink);
                     g.text(&card.host, layout.host.into(), text(size::TEXT_SMALL, size::REGULAR), pal.ink_muted);
                     if let Some(r) = layout.status {
-                        g.text(&card.status, r.into(), text(size::TEXT_SMALL, size::REGULAR), pal.ink_asleep);
+                        g.text(&card.status, r.into(), text(size::TEXT_SMALL, size::REGULAR), pal.ink_muted);
                     }
                     if let (Some(r), Some(thumb)) = (layout.thumb, &card.thumb) {
                         let r: RectF = r.into();
