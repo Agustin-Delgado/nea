@@ -419,12 +419,24 @@ pub(super) fn shown_for() -> Option<u64> {
 impl App {
     /// Before the view of `id` is shown: its picture, when the view has
     /// nothing to draw. Call `look_wait` after the view is shown.
+    ///
+    /// The picture of a tab that the person only went through stays up until
+    /// the new one takes its place in the same window. Taken down first, it
+    /// uncovered the page left for the time of the decode: with Ctrl+Tab
+    /// again and again, that page flashed between two pictures (recorded).
     pub(super) fn show_look(&mut self, id: u64) {
-        hide();
-        let Some(tab) = self.tabs.get(id) else { return };
+        if !self.put_look(id) {
+            hide();
+        }
+    }
+
+    /// Puts the picture of `id` up, in the place of one that is up. Tells
+    /// whether it did.
+    fn put_look(&mut self, id: u64) -> bool {
+        let Some(tab) = self.tabs.get(id) else { return false };
         // A private tab has no picture, and nothing of it is traced.
         if tab.private {
-            return;
+            return false;
         }
         // A suspended view also has nothing to draw until the engine wakes it,
         // and a tab with no view has to make one: going back to either showed
@@ -445,12 +457,12 @@ impl App {
         };
         crate::diag::trace(|| format!("look tab={id} cold={cold} url={}", tab.url));
         if !cold || !look::wanted(&tab.url) {
-            return;
+            return false;
         }
         let panes = self.shown_panes();
-        let [(pane_id, pane)] = panes.as_slice() else { return };
+        let [(pane_id, pane)] = panes.as_slice() else { return false };
         if *pane_id != id {
-            return;
+            return false;
         }
         crate::diag::trace(|| format!("look tab={id} file={}", look::key(&tab.url)));
         let rect = RECT { left: pane.left, top: pane.top, right: pane.right, bottom: pane.bottom };
@@ -459,7 +471,7 @@ impl App {
         let prepared = take_prepared(&file, width);
         crate::diag::trace(|| format!("look tab={id} prepared={}", prepared.is_some()));
         drop_prepared();
-        let Some(hwnd) = window(self.hwnd) else { return };
+        let Some(hwnd) = window(self.hwnd) else { return false };
         // The picture fits the width; it never stands past the page.
         let (at, height, radii) = ((rect.left, rect.top), rect.bottom - rect.top, self.pane_radii(rect));
         let (size, up) = if let Some(px) = &prepared {
@@ -468,21 +480,25 @@ impl App {
         } else {
             // Not prepared (a key, a quick click): the person waits for the
             // decode, so it goes straight into the memory of the window.
-            let Ok(bytes) = std::fs::read(file) else { return };
-            let Some(picture) = image::open_fit(&bytes, width) else { return };
+            let Ok(bytes) = std::fs::read(file) else { return false };
+            let Some(picture) = image::open_fit(&bytes, width) else { return false };
             let size = (picture.width, picture.height);
             (size, show_layered(self.hwnd, hwnd, at, size, height, radii, |out| picture.write(out)))
         };
         if !up {
-            return;
+            return false;
         }
-        TAB.with(|t| *t.borrow_mut() = Some(id));
+        if let Some(before) = TAB.with(|t| t.borrow_mut().replace(id)) {
+            crate::diag::trace(|| format!("look tab={before} replaced"));
+        }
+        delete_launch_file();
         crate::diag::trace(|| format!("look tab={id} up {}x{}", size.0, size.1));
         unsafe {
             // A view being made loads its page first: as long as a torn tab's.
             let hold = if making { LAUNCH_HOLD_MS } else { look::HOLD.as_millis() as u32 };
             SetTimer(Some(self.hwnd), TIMER_LOOK, hold, Some(on_timer));
         }
+        true
     }
 
     /// The pointer rests on the tab `id`, which is not on screen: its picture
