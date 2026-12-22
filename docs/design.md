@@ -173,6 +173,70 @@ all items move to their final position immediately.
 - `NEA_BENCH=1` adds the `anim` key to the pipe's `state`. It contains the
   frame count, the worst frame and the number of frames over 16 ms.
 
+## Test of the tab change
+
+`tools/flicker.ps1` changes tabs as a person does and tells what the screen
+showed in each frame. It gives one JSON file, a table and an exit code:
+
+    tools\flicker.ps1 -Exe path\to\nea.exe -Out result.json -Keep C:\Temp\bad
+
+The frames come from the compositor (DXGI desktop duplication), at the rate of
+the screen. PrintWindow asks a window to draw again, thus it hides a flash.
+The test starts its own Nea with a temporary data folder and drives it through
+the test pipe. It does not use the mouse or the keyboard, except with
+`-RealInput`. The window of the test stays above the other windows. When somebody uses
+the computer, the window goes away until there is no input for a minute. The screen
+must be on and unlocked: a screen that is off composes no frames.
+
+The pages of the test come from 127.0.0.1. Each one shows three bar codes with
+its number and a counter that goes up in each animation frame. A picture of a
+page has a counter that stands still. Thus one frame tells which page is on
+screen, and two frames tell if the page is alive.
+
+| Frame | What it shows | Bad |
+|---|---|---|
+| `old` | The page that the person leaves | No |
+| `between` | A page that the person goes through, in the correct order | No |
+| `picture` | The new page, and its counter stands still | No |
+| `live` | The new page, and its counter goes up | No |
+| `part` | Only a part of the codes of the page | Yes |
+| `empty`, `black`, `white` | One plain color | Yes |
+| `wrong` | A page that nobody selected | Yes |
+| `mixed` | Two pages at the same time | Yes |
+| `back` | A page that already went away, again | Yes |
+| `strip` | A black strip from side to side, with a page in the rest | Yes |
+| `unknown` | Something that the test cannot read | Yes |
+
+A page that is not alive in 8 s counts as dead. While a page loads for the
+first time, or while the window changes its size, an empty frame is not an
+error, because there is nothing else to show.
+
+| Case | What the test does |
+|---|---|
+| `two_dark`, `dark_light` | Goes to and fro between two heavy pages |
+| `hovered` | The same, with the pointer on the tab before the change |
+| `burst` | The next tab 3 to 5 times, one each 60 ms (Ctrl+Tab again and again) |
+| `quick` | There and back, 150 to 330 ms later |
+| `away_35s`, `away_5min` | Comes back to a tab after that time (`away_5min` only with `-Long`) |
+| `loading`, `close` | A new tab that loads slowly; closes the tab on screen |
+| `discarded` | A tab whose view Nea closed |
+| `fresh` | A new tab, left one time soon after its page came, and shown again |
+| `minimize`, `maximize`, `resize` | Changes the window, then looks at the page |
+| `split`, `panel` | Two pages side by side; a side panel that is open |
+| `start` | Starts Nea again and waits for the page |
+
+The exit code is 0 with no error, 1 with a bad frame or a dead page, 2 for
+wrong arguments and 3 when the test cannot see the screen. When a window of
+a different program comes over Nea, that change does not count (`disturbed`
+in the result). When Windows asks the person something and dims the screen, the
+case stops and the result tells it (`skipped`). With `-Sites`, the
+test uses real pages. Those have no codes: the test compares each frame with
+how the page looked, thus read the saved frames before you believe an error.
+The test does not lock the computer: that case has no test.
+
+The test also compares the trace of Nea with the frames. See "Trace points of
+a tab change" in [building.md](building.md).
+
 ## Logo
 
 The logo is a white feather on a graphite square with round corners. The
