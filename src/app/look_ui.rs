@@ -751,6 +751,7 @@ impl App {
     /// `Event::Drawn`: the page ran its frames; a capture tells whether
     /// they are on screen.
     pub(super) fn look_drawn(&mut self, id: u64) {
+        crate::diag::trace(|| format!("frames tab={id}: the page ran two, the screen may not have them"));
         if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
             && web.shown_at().is_some()
         {

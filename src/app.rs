@@ -2105,6 +2105,7 @@ impl App {
         self.close_popup_bubble("the tab changed");
         self.unhold(id);
         let leaving = self.tabs.active;
+        crate::diag::trace(|| format!("change tab={id} from={leaving:?}"));
         // A tab of a folded group (Ctrl+K, Ctrl+1…8) unfolds it.
         let unfolds = self.tabs.is_hidden(id);
         if self.tabs.select(id) {
@@ -2135,6 +2136,7 @@ impl App {
         }
         let Some(leaving) = self.switch_pending.take() else { return };
         let Some(id) = self.tabs.active else { return };
+        crate::diag::trace(|| format!("change tab={id}: the window painted, the views change"));
         if let Some(leaving) = leaving.filter(|&l| l != id && self.tabs.get(l).is_some()) {
             self.leave_view(leaving);
             if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
@@ -2146,6 +2148,7 @@ impl App {
         // close it or swap its page (it lays out again when it does).
         self.side_panel_follows();
         self.show_active();
+        crate::diag::trace(|| format!("change tab={id}: the engine was told to show it"));
         self.look_wait(id);
         self.cover_incoming(id);
         self.warm_up_if_asleep();

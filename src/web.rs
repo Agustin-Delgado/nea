@@ -1452,9 +1452,6 @@ impl WebTab {
         (back.as_bool(), forward.as_bool())
     }
 
-    /// Sends `Event::Drawn` when the page has drawn its next frame: two
-    /// animation frames, and the first runs only when the view is on
-    /// screen again. WebView2 has no event of its own for it.
     /// Captures the page as the engine has it now and sends
     /// `Event::LookProof` with whether the page is in it. Returns whether
     /// the capture started.
@@ -1495,6 +1492,11 @@ impl WebTab {
             .is_ok()
     }
 
+    /// Sends `Event::Drawn` when the page has drawn its next frame: two
+    /// animation frames, and the first runs only when the view is on
+    /// screen again. WebView2 has no event of its own for it.
+    /// The page ran them; the screen may not have them yet
+    /// (`capture_proof`).
     pub fn after_frame(&self, id: u64) {
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
             push(Event::Drawn(id));
