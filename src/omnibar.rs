@@ -147,6 +147,8 @@ thread_local! {
     /// Whether the edit was empty at its last change: the placeholder comes
     /// and goes with a whole repaint when that flips.
     static WAS_EMPTY: Cell<bool> = const { Cell::new(true) };
+    /// Where the rows draw their mark and their text (`Metrics::row_columns`).
+    static COLUMNS: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
     /// The list's rows in the order of the list on screen.
     static ROWS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -164,6 +166,8 @@ const FIELD_HEIGHT: f32 = 48.0;
 const ROW_HEIGHT: f32 = 36.0;
 /// Space around the list inside the panel.
 const LIST_PAD: f32 = 6.0;
+/// The same under the toolbar's pill, whose icon is nearer the edge.
+const LIST_PAD_INLINE: f32 = 4.0;
 /// The glass's column at the field's left.
 const GLASS_COLUMN: f32 = 44.0;
 /// The list's end of the panel: the dialog's corner (brand.css
@@ -252,9 +256,24 @@ impl Metrics {
     fn for_frame(scale: f32, frame: Frame) -> Self {
         let m = Self::at(scale);
         match frame.field {
-            Some(field) => Self { field, glass: field + (6.0 * scale).round() as i32, inline: true, ..m },
+            Some(field) => Self {
+                field,
+                glass: field + (6.0 * scale).round() as i32,
+                pad: (LIST_PAD_INLINE * scale).round() as i32,
+                inline: true,
+                ..m
+            },
             None => m,
         }
+    }
+
+    /// Where a row draws its mark and its text, from the list's left edge:
+    /// under the field's own icon and text, so the panel has one column of
+    /// icons and one of text.
+    fn row_columns(&self, scale: f32) -> (f32, f32) {
+        let icon = if self.inline { self.field as f32 / 2.0 + 4.0 * scale } else { self.glass as f32 * 0.55 };
+        let mark = (icon - size::MARK * scale / 2.0).round();
+        (mark - self.pad as f32, (self.glass - self.pad) as f32)
     }
 }
 
@@ -1171,7 +1190,6 @@ impl Omnibar {
                 w!("LISTBOX"),
                 PCWSTR::null(),
                 WS_CHILD
-                    | WS_VSCROLL
                     // No data in the list: it only counts the rows, and
                     // each one is drawn from `ROWS`. Adding 200 strings
                     // one by one held the history panel for 24 ms.
@@ -1203,10 +1221,15 @@ impl Omnibar {
     /// the one other controls use; this one is the field's own).
     pub fn set_font(&mut self, font: HFONT, scale: f32) {
         self.ui_font = font;
-        self.metrics.set(Metrics::at(scale));
         self.scale = scale;
+        self.set_metrics(Metrics::at(scale));
         LOOK.with(|l| l.set(l.get().map(|(p, _)| (p, scale))));
         self.apply_font();
+    }
+
+    fn set_metrics(&self, m: Metrics) {
+        self.metrics.set(m);
+        COLUMNS.with(|c| c.set(m.row_columns(self.scale)));
     }
 
     fn apply_font(&mut self) {
@@ -1317,7 +1340,7 @@ impl Omnibar {
             self.drawn.set(None);
         }
         // The motion asks whether the field is the toolbar's pill.
-        self.metrics.set(Metrics::for_frame(self.scale, frame));
+        self.set_metrics(Metrics::for_frame(self.scale, frame));
         // In the pill it keeps the pill's ground under the pointer.
         if let Some(base) = BASE.with(|b| b.get()) {
             let ground = ground_for(&base, inline);
@@ -1387,7 +1410,7 @@ impl Omnibar {
 
     pub fn place(&self, frame: Frame) {
         let m = Metrics::for_frame(self.scale, frame);
-        self.metrics.set(m);
+        self.set_metrics(m);
         let layout = layout(self.position, frame, m, self.rows, self.visible_rows);
         let before = self.layout.replace(Some(layout));
         let glass = m.glass;
@@ -2134,7 +2157,8 @@ fn paint_row(g: &Painter, rect: RectF, text: &str, picked: f32, hovered: f32, pa
         g.round(ground, size::RADIUS * scale, Color::from(pal.selection).with_alpha(picked));
     }
     let parts = RowParts::of(text);
-    let x = rect.left + 10.0 * scale;
+    let (mark_x, text_x) = COLUMNS.with(Cell::get);
+    let x = rect.left + mark_x;
     let (_, cy) = rect.center();
     if let Some(initial) = parts.mark {
         let m = size::MARK * scale;
@@ -2149,7 +2173,7 @@ fn paint_row(g: &Painter, rect: RectF, text: &str, picked: f32, hovered: f32, pa
             None => crate::tabbar::draw_mark(g, mark, initial, false, false, pal, scale),
         }
     }
-    let x = x + (size::MARK + 10.0) * scale;
+    let x = rect.left + text_x;
     let right = rect.right - 12.0 * scale;
     let title_font = Font::new(size::TEXT * scale, size::REGULAR, Align::Leading);
     let detail_font = Font::new(size::TEXT_SMALL * scale, size::REGULAR, Align::Leading);
@@ -2226,6 +2250,10 @@ unsafe extern "system" fn list_proc(
     _: usize,
     _: usize,
 ) -> LRESULT {
+    let scale = LOOK.with(|l| l.get()).map_or(1.0, |(_, scale)| scale);
+    if let Some(result) = crate::list_scroll::message(hwnd, msg, wparam, lparam, scale) {
+        return result;
+    }
     match msg {
         WM_MOUSEMOVE => {
             let mut tme = TRACKMOUSEEVENT {
@@ -2242,7 +2270,10 @@ unsafe extern "system" fn list_proc(
             }
             set_hovered(hwnd, row);
         }
-        WM_MOUSELEAVE => set_hovered(hwnd, None),
+        WM_MOUSELEAVE => {
+            set_hovered(hwnd, None);
+            crate::list_scroll::left(hwnd);
+        }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -2319,6 +2350,9 @@ fn paint_rows(list: HWND, hdc: HDC, dirty: RECT) {
                 if still_moving {
                     moving.push(rect);
                 }
+            }
+            if crate::list_scroll::paint(g, list, &palette, scale) {
+                moving.push(crate::list_scroll::band(list, scale));
             }
         });
     });

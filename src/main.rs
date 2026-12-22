@@ -41,6 +41,7 @@ mod installer;
 mod journal;
 mod legacy;
 mod link_click;
+mod list_scroll;
 mod lock_screen;
 mod look;
 mod memory;
