@@ -503,7 +503,7 @@ impl Bench<'_> {
                 // Away while it loads, and back before it is there.
                 std::thread::sleep(Duration::from_millis(300));
                 let place = place_of(nea, tab)?;
-                let back = Change { old: vec![number], new: vec![home], loading: false, ..Default::default() };
+                let back = Change { old: vec![number], new: vec![home], old_is_empty: true, ..Default::default() };
                 self.change(nea, &mut case, &back, |nea| nea.go(0))?;
                 self.change(nea, &mut case, &coming, |nea| nea.go(place))?;
             }

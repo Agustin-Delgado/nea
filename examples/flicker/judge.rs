@@ -72,6 +72,9 @@ pub struct Change {
     /// Nothing of the new page exists yet: an area with no page is right
     /// until it draws, unless it is black or white.
     pub loading: bool,
+    /// The page that the person leaves did not come yet: one plain colour is
+    /// what it looks like, until the new page is there.
+    pub old_is_empty: bool,
     /// The window itself moves or changes size: only frames after the first
     /// good one count, and a part of a page is no error while it does.
     pub window_moves: bool,
@@ -198,13 +201,14 @@ pub fn judge(at: i64, frames: &[Frame], change: &Change) -> Verdict {
         if verdict.timeline.last().is_none_or(|(last, _)| *last != kind) {
             verdict.timeline.push((kind, ms(frame.at)));
         }
+        let left = change.old_is_empty && !seen_new && matches!(kind, Kind::Empty | Kind::White);
         let waits = !seen_new && change.loading && matches!(kind, Kind::Empty | Kind::Part | Kind::Unknown);
         // Windows grows a window that is maximized out of a small picture of
         // it, over the old one: no page can be read in those frames.
         // The two sizes over each other can also read as a code of no page.
         let grows = matches!(kind, Kind::Unknown | Kind::Wrong) && ms(frame.at) < WINDOW_MOTION_MS;
         let moves = change.window_moves && kind != Kind::Strip && (!seen_new || kind == Kind::Part || grows);
-        if kind.bad() && !waits && !moves {
+        if kind.bad() && !waits && !moves && !left {
             // It stayed on screen until the next one.
             let long = after.get(n + 1).map_or(0.0, |next| (next.at - frame.at) as f64 / 1000.0);
             verdict.bad.push((kind, ms(frame.at), long, frame.at));
