@@ -141,9 +141,9 @@ const WM_APP_PAINTED: u32 = WM_APP + 5;
 const WM_APP_SWITCH: u32 = WM_APP + 6;
 /// The latest a tab change waits for its paint to change the views: a
 /// window that does not paint (minimized, covered) still changes them.
-const TIMER_SWITCH: usize = 0x5c;
+const TIMER_SWITCH: usize = 0x61;
 /// The deadlines of sign-in windows of extensions (`auth_ui`), while one waits.
-const TIMER_AUTH: usize = 0x5d;
+const TIMER_AUTH: usize = 0x62;
 const SWITCH_LATEST_MS: u32 = 50;
 const MENU_PIN: usize = 10;
 const MENU_DUPLICATE: usize = 11;
@@ -1203,6 +1203,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     app.close_popup_bubble("the window changed size");
                 }
                 if app.window_sized(kind) {
+                    app.ground_where_it_grew();
                     app.relayout()
                 }
                 app.space_name_follow();
@@ -1254,6 +1255,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(|app| app.finish_switch());
             LRESULT(0)
         }
+        crate::web::WM_APP_SEEN => {
+            look_ui::on_seen(wparam.0 as u64);
+            LRESULT(0)
+        }
         crate::web::WM_APP_PROOF => {
             with_app(|app| app.look_proof(wparam.0 as u64, lparam.0 == 1));
             LRESULT(0)
@@ -1274,7 +1279,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         crate::favicon::WM_APP_FAVICON => {
             if crate::favicon::take_arrived() {
-                with_app(|app| app.invalidate_strip());
+                with_app(|app| app.icons_arrived());
             }
             LRESULT(0)
         }
@@ -1612,12 +1617,27 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        self.relayout_over(None, Vec::new());
+    }
+
+    /// Lays out again, with the picture of `next` over the page area while
+    /// the views change, and closes the views in `gone` under it.
+    fn relayout_over(&mut self, next: Option<u64>, gone: Vec<(WebTab, bool)>) {
         self.popup_bubble_follows();
         self.side_panel_follows();
         self.drop_look();
         self.tidy_pairs();
         self.lay_out();
+        if let Some(id) = next {
+            self.show_look(id);
+        }
+        for (web, private) in gone {
+            if private { self.close_private_view(web) } else { web.close() }
+        }
         self.show_active();
+        if let Some(id) = next {
+            self.look_wait(id);
+        }
         self.place_omnibar();
         self.invalidate();
     }
@@ -1879,6 +1899,19 @@ impl App {
         }
     }
 
+    /// Everything that draws site icons. An icon can come seconds after its
+    /// page (7 s for a tab left while it loaded): the bookmarks bar and the
+    /// open list kept the letter until something else repainted them.
+    fn icons_arrived(&self) {
+        self.invalidate_strip();
+        for item in &self.layout.bookmarks.items {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), Some(&item.win()), false);
+            }
+        }
+        self.omnibar.icons_arrived();
+    }
+
     fn invalidate_strip(&self) {
         let strip = self.layout.strip;
         if strip.width() == 0 {
@@ -2108,6 +2141,7 @@ impl App {
         self.close_popup_bubble("the tab changed");
         self.unhold(id);
         let leaving = self.tabs.active;
+        crate::diag::trace(|| format!("change tab={id} from={leaving:?}"));
         // A tab of a folded group (Ctrl+K, Ctrl+1…8) unfolds it.
         let unfolds = self.tabs.is_hidden(id);
         if self.tabs.select(id) {
@@ -2138,6 +2172,7 @@ impl App {
         }
         let Some(leaving) = self.switch_pending.take() else { return };
         let Some(id) = self.tabs.active else { return };
+        crate::diag::trace(|| format!("change tab={id}: the window painted, the views change"));
         if let Some(leaving) = leaving.filter(|&l| l != id && self.tabs.get(l).is_some()) {
             self.leave_view(leaving);
             if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
@@ -2149,6 +2184,7 @@ impl App {
         // close it or swap its page (it lays out again when it does).
         self.side_panel_follows();
         self.show_active();
+        crate::diag::trace(|| format!("change tab={id}: the engine was told to show it"));
         self.look_wait(id);
         self.cover_incoming(id);
         self.warm_up_if_asleep();
@@ -2228,15 +2264,20 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        for &id in ids {
-            self.close_one(id);
-        }
-        self.relayout();
+        let before = self.tabs.active;
+        let gone = ids.iter().filter_map(|&id| self.close_one(id)).collect();
+        // The view of the page on screen goes last, under the picture of the
+        // next one: gone first, the empty ground showed until the engine woke
+        // the next page, about 200 ms at each close (recorded).
+        let next = self.tabs.active.filter(|_| self.tabs.active != before);
+        self.relayout_over(next, gone);
         self.focus_page();
         self.session_dirty = true;
     }
 
-    fn close_one(&mut self, id: u64) {
+    /// Takes the tab out of the list. Gives its view, still open, and
+    /// whether the tab was private.
+    fn close_one(&mut self, id: u64) -> Option<(WebTab, bool)> {
         // The tab that is held closes (its page closed itself, the engine died,
         // a key): the drag ends with it, and nothing follows a tab that is gone.
         if self.drag == Some(id) {
@@ -2251,14 +2292,14 @@ impl App {
         self.notify_tab_closed(id);
         let heir = self.unpair_closing(id);
         self.opening_closed(id);
-        if let Some(tab) = self.tabs.close(id)
-            && let Live::Ready(web) = tab.live
-        {
-            if tab.private { self.close_private_view(web) } else { web.close() }
-        }
+        let closed = self.tabs.close(id);
         if let Some(partner) = heir {
             self.tabs.select(partner);
         }
+        closed.and_then(|tab| match tab.live {
+            Live::Ready(web) => Some((web, tab.private)),
+            _ => None,
+        })
     }
 
     fn navigate_active(&mut self, url: &str) {
@@ -2746,8 +2787,10 @@ impl App {
                 }
                 if ok && self.visible_tabs().contains(&id) {
                     self.capture_thumb(id, true);
+                    self.save_look_soon();
                 }
                 self.launch_look_navigated(id);
+                self.ask_first_frame(id);
                 if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live)
                     && let Some((x, y)) = self.scrolls.arrived(id, &web.source(), ok)
                 {
@@ -2896,7 +2939,7 @@ impl App {
                 let url = if tab.url.is_empty() { "about:blank".to_string() } else { tab.url.clone() };
                 // A tab that a page opened gets its page from the engine.
                 if !self.answer_opening(id, &web.webview) {
-                    web.navigate(&url);
+                    web.navigate_first(&url, self.settings.theme);
                 }
                 let Some(tab) = self.tabs.get_mut(id) else {
                     web.close();

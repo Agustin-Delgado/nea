@@ -1281,6 +1281,15 @@ impl Omnibar {
         self.apply_palette(palette);
     }
 
+    /// The rows draw the icons that came meanwhile.
+    pub fn icons_arrived(&self) {
+        if self.realized() {
+            unsafe {
+                let _ = InvalidateRect(Some(self.list), None, false);
+            }
+        }
+    }
+
     fn apply_palette(&self, palette: &Palette) {
         dwm::set(self.popup, dwm::DARK_MODE, palette.dark as u32);
         unsafe {

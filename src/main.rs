@@ -73,6 +73,7 @@ mod side_panel;
 mod space_card;
 mod spaces;
 mod split;
+mod spots;
 mod sqlite;
 mod storage;
 mod stray_engine;

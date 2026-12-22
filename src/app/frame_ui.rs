@@ -433,7 +433,7 @@ impl App {
 /// How long Windows animates a window to or from maximized (about 250 ms
 /// measured); the field comes back after it.
 const MAXIMIZE_ANIMATION_MS: u32 = 300;
-const TIMER_FIELD_AFTER_MAXIMIZE: usize = 0x5b;
+const TIMER_FIELD_AFTER_MAXIMIZE: usize = 0x66;
 
 thread_local! {
     /// The window was maximized at its last `WM_SIZE`.

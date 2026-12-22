@@ -291,6 +291,27 @@ measure the latency of the field: cold, warm and with a sleeping tab. With
 `-Usage`, it does a heavy-use run with 30 real tabs and a history of 20,000
 entries. Then it shows the slow handlers and the contents of `hang.log`.
 
+### Trace points of a tab change
+
+A line of the trace tells what Nea did, not what the screen showed. The screen
+follows one or more frames later. `tools\flicker.ps1` measures that
+difference (`trace` in its result).
+
+| Line | What it means |
+|---|---|
+| `change tab=N from=M` | The selection changed. The strip did not paint yet |
+| `look tab=N up WxH` | Windows has the picture. The screen shows it in one or two frames |
+| `look tab=N replaced` | A picture took the place of the picture of `N`, in the same window |
+| `change tab=N: the window painted, the views change` | The strip shows the new tab. The work on the views starts |
+| `change tab=N: the engine was told to show it` | The view got `Resume`, its size and its visibility. The page did not draw yet |
+| `frames tab=N: the page ran two, the screen may not have them` | The page ran two animation frames. This does not prove that they are on screen: a picture that went away here left empty frames |
+| `look tab=N proof=true` | A capture by the engine contains the page. `false`: the capture was empty, and Nea asks again |
+| `look: the screen shows the page under it` | Two reads of the screen, through some clear pixels of the picture, had the page |
+| `look tab=N clear pixels=P` | The picture has `P` clear pixels. `0`: too little contrast, and only a capture can take the picture away |
+| `look: under the picture the screen has: S` | What a read of the screen found there: `Page`, `Empty` (one plain color) or `Other` |
+| `look stays: the engine has the page, the screen is empty` | A capture had the page 50 ms ago, but the screen still has one plain color there |
+| `look tab=N down after T ms` | Nea takes the picture away, `T` ms after it came. The live page shows in the next frame |
+
 ## Updates
 
 Nea reads a manifest (`latest.json`) in the background, on its own thread.

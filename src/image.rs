@@ -10,7 +10,7 @@ use windows::{
             StructuredStorage::CreateStreamOnHGlobal,
         },
     },
-    core::Result,
+    core::{Interface, Result},
 };
 
 /// Pixels ready to draw: premultiplied BGRA, `width` × `height`.
@@ -64,25 +64,107 @@ fn buffer_len(width: u32, height: u32) -> Option<usize> {
     (pixels <= MAX_PIXELS).then(|| usize::try_from(pixels * 4).ok()).flatten()
 }
 
-fn read(f: &IWICImagingFactory, from: &IWICBitmapSource, width: u32, height: u32) -> Result<Pixels> {
+/// `from` as premultiplied BGRA of `width` × `height`. The scaler goes in only
+/// when it has work: at 1:1 it took a third of the time of a picture of a
+/// page and gave the same pixels.
+fn converted(f: &IWICImagingFactory, from: &IWICBitmapSource, width: u32, height: u32) -> Result<IWICFormatConverter> {
     unsafe {
-        let scaler = f.CreateBitmapScaler()?;
-        scaler.Initialize(from, width, height, WICBitmapInterpolationModeHighQualityCubic)?;
+        let (mut w, mut h) = (0, 0);
+        from.GetSize(&mut w, &mut h)?;
+        let from = if (w, h) == (width, height) {
+            from.clone()
+        } else {
+            let scaler = f.CreateBitmapScaler()?;
+            scaler.Initialize(from, width, height, WICBitmapInterpolationModeHighQualityCubic)?;
+            scaler.into()
+        };
         let converter = f.CreateFormatConverter()?;
         converter.Initialize(
-            &scaler,
+            &from,
             &GUID_WICPixelFormat32bppPBGRA,
             WICBitmapDitherTypeNone,
             None,
             0.0,
             WICBitmapPaletteTypeCustom,
         )?;
-        let len = buffer_len(width, height)
-            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
-        let mut data = vec![0u8; len];
-        converter.CopyPixels(std::ptr::null(), width * 4, &mut data)?;
-        Ok(Pixels { width, height, data })
+        Ok(converter)
     }
+}
+
+fn read(f: &IWICImagingFactory, from: &IWICBitmapSource, width: u32, height: u32) -> Result<Pixels> {
+    let converter = converted(f, from, width, height)?;
+    let len = buffer_len(width, height)
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+    let mut data = vec![0u8; len];
+    unsafe { converter.CopyPixels(std::ptr::null(), width * 4, &mut data)? };
+    Ok(Pixels { width, height, data })
+}
+
+/// The part of the full size that a JPEG of `w` px is decoded at, for a
+/// picture of `target` px: the smallest that is at least two times as wide,
+/// so that the scaler after it still has the detail.
+fn reduction(w: u32, target: u32) -> u32 {
+    [8, 4, 2].into_iter().find(|part| u64::from(w / part) >= u64::from(target) * 2).unwrap_or(1)
+}
+
+/// A source for a picture `target` px wide. The decoder makes a JPEG at a
+/// half, a quarter or an eighth of its size for much less work than at full
+/// size (15 ms -> 3 ms for a page to 64 px), but the WIC scaler does not ask
+/// for it. Any other image, or a decoder that does not do it: the frame.
+fn reduced(f: &IWICImagingFactory, frame: IWICBitmapFrameDecode, w: u32, h: u32, target: u32) -> IWICBitmapSource {
+    let part = reduction(w, target);
+    let small = || unsafe {
+        let transform: IWICBitmapSourceTransform = frame.cast().ok()?;
+        let (mut width, mut height) = (w.div_ceil(part), h.div_ceil(part));
+        transform.GetClosestSize(&mut width, &mut height).ok()?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        transform.GetClosestPixelFormat(&mut format).ok()?;
+        if format != GUID_WICPixelFormat24bppBGR || width < target || width >= w || height == 0 {
+            return None;
+        }
+        let stride = width * 3;
+        let mut data = vec![0u8; buffer_len(width, height)? / 4 * 3];
+        transform
+            .CopyPixels(std::ptr::null(), width, height, &format, WICBitmapTransformRotate0, stride, &mut data)
+            .ok()?;
+        f.CreateBitmapFromMemory(width, height, &format, stride, &data).ok()
+    };
+    match (part > 1).then(small).flatten() {
+        Some(bitmap) => bitmap.into(),
+        None => frame.into(),
+    }
+}
+
+/// A picture that is ready to decode, into memory that the caller has: a
+/// page is 4 to 14 MB of pixels, and the window that shows it has its own.
+pub struct Undecoded<'a> {
+    pub width: u32,
+    pub height: u32,
+    source: IWICFormatConverter,
+    /// The stream reads from the encoded bytes: they stay.
+    encoded: std::marker::PhantomData<&'a [u8]>,
+}
+
+impl Undecoded<'_> {
+    /// Decodes the first rows, as many as `out` holds. Tells whether it did.
+    pub fn write(&self, out: &mut [u8]) -> bool {
+        let stride = self.width * 4;
+        let rows = (out.len() / stride as usize).min(self.height as usize) as i32;
+        let part = WICRect { X: 0, Y: 0, Width: self.width as i32, Height: rows };
+        rows > 0 && unsafe { self.source.CopyPixels(&part, stride, out) }.is_ok()
+    }
+}
+
+/// As `decode_fit`, but nothing is decoded until `Undecoded::write`.
+pub fn open_fit(encoded: &[u8], max_w: u32) -> Option<Undecoded<'_>> {
+    let f = factory()?;
+    let (frame, w, h) = source(&f, encoded).ok()?;
+    let (width, height) = fit_width(w, h, max_w);
+    if width == 0 || buffer_len(width, height).is_none() {
+        return None;
+    }
+    let source = converted(&f, &reduced(&f, frame, w, h, width), width, height).ok()?;
+    Some(Undecoded { width, height, source, encoded: std::marker::PhantomData })
 }
 
 /// A site icon whose file is larger than this is refused (512 KB).
@@ -121,7 +203,7 @@ pub fn decode_fit(encoded: &[u8], max_w: u32) -> Option<Pixels> {
     if width == 0 {
         return None;
     }
-    read(&f, &frame.into(), width, height).ok()
+    read(&f, &reduced(&f, frame, w, h, width), width, height).ok()
 }
 
 /// Where `w` Ã `h` goes when it fills exactly `width` px, up or down.
@@ -155,7 +237,8 @@ pub fn shrink_to_jpeg(encoded: &[u8], max_w: u32, quality: f32) -> Option<Vec<u8
     }
     unsafe {
         let scaler = f.CreateBitmapScaler().ok()?;
-        scaler.Initialize(&frame, width, height, WICBitmapInterpolationModeHighQualityCubic).ok()?;
+        let from = reduced(&f, frame, w, h, width);
+        scaler.Initialize(&from, width, height, WICBitmapInterpolationModeHighQualityCubic).ok()?;
         let stream = CreateStreamOnHGlobal(Default::default(), true).ok()?;
         let encoder = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).ok()?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache).ok()?;
