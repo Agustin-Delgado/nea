@@ -78,6 +78,7 @@ impl Frame {
     }
 
     /// Where the buttons end.
+    #[cfg(all(test, nea_tests))]
     pub fn right(&self) -> i32 {
         self.buttons[2].right
     }
@@ -179,17 +180,35 @@ pub fn paint(
     pressed: Option<WindowButton>,
     hover: impl Fn(WindowButton) -> f32,
 ) {
-    if frame.buttons[0].width() <= 0 {
+    let buttons = WindowButton::ALL.map(|b| (b, frame.rect_of(b)));
+    paint_buttons(g, &buttons, pal, scale, maximized, active, pressed, hover);
+}
+
+/// The same for the buttons a window has, left to right: Settings has no
+/// maximize.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_buttons(
+    g: &Painter,
+    buttons: &[(WindowButton, Rect)],
+    pal: &Palette,
+    scale: f32,
+    maximized: bool,
+    active: bool,
+    pressed: Option<WindowButton>,
+    hover: impl Fn(WindowButton) -> f32,
+) {
+    let (Some(first), Some(last)) = (buttons.first(), buttons.last()) else { return };
+    if first.1.width() <= 0 {
         return;
     }
     let rest = if active { pal.ink_muted } else { pal.ink_asleep };
     let s = |v: f32| (v * scale).round();
     let stroke = s(1.0).max(1.0);
     let radius = s(CAPSULE_RADIUS);
-    let capsule = capsule(frame, scale);
+    let capsule = capsule(first.1, last.1, scale);
     g.round(capsule, radius, tint(pal, CAPSULE_TINT));
-    for (i, button) in WindowButton::ALL.into_iter().enumerate() {
-        let area: RectF = frame.rect_of(button).into();
+    for (i, &(button, rect)) in buttons.iter().enumerate() {
+        let area: RectF = rect.into();
         let segment = RectF::new(area.left, capsule.top, area.right, capsule.bottom);
         let over = hover(button);
         if over > 0.0 {
@@ -202,12 +221,14 @@ pub fn paint(
             };
             // The end segments keep the capsule's rounded end: a rounded
             // shape running past the inner edge, cut there.
-            let shape = match i {
-                0 => RectF::new(segment.left, segment.top, segment.right + radius, segment.bottom),
-                2 => RectF::new(segment.left - radius, segment.top, segment.right, segment.bottom),
-                _ => segment,
-            };
-            let corner = if i == 1 { 0.0 } else { radius };
+            let (starts, ends) = (i == 0, i + 1 == buttons.len());
+            let shape = RectF::new(
+                if starts { segment.left } else { segment.left - radius },
+                segment.top,
+                if ends { segment.right } else { segment.right + radius },
+                segment.bottom,
+            );
+            let corner = if starts || ends { radius } else { 0.0 };
             g.clip(segment, |g| g.round(shape, corner, Color::from(fill).with_alpha(over)));
         }
         let lit = if button == WindowButton::Close { CLOSE_INK } else { pal.ink };
@@ -216,13 +237,13 @@ pub fn paint(
     }
 }
 
-/// The capsule: the three buttons' width, a tab's height, centred in the
-/// caption on whole pixels.
-fn capsule(frame: &Frame, scale: f32) -> RectF {
-    let first: RectF = frame.buttons[0].into();
+/// The capsule: the buttons' width, a tab's height, centred in the caption
+/// on whole pixels.
+fn capsule(first: Rect, last: Rect, scale: f32) -> RectF {
+    let first: RectF = first.into();
     let h = (CAPSULE_H * scale).round().min(first.height() - (4.0 * scale).round());
     let top = (first.center().1 - h / 2.0).round();
-    RectF::new(first.left, top, frame.right() as f32, top + h)
+    RectF::new(first.left, top, last.right as f32, top + h)
 }
 
 /// A step of the ink over the strip.

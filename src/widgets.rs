@@ -1,16 +1,14 @@
 //! The few controls the app draws itself, so they look the same in every
-//! window and in both themes: buttons (owner-drawn, with Direct2D), check
-//! boxes (native, drawn by us through custom draw) and the soft "well" a
-//! native edit or list sits in instead of a sunken 3D edge.
+//! window and in both themes: buttons (owner-drawn, with Direct2D), switches
+//! (native check boxes, drawn by us through custom draw), the rows of a list
+//! and the soft "well" a native edit sits in instead of a sunken 3D edge.
 //!
-//! They follow the design system's recipes: the primary button is the brand's (`default`
-//! variant), the rest are `outline` (a surface standing off the page on a
-//! 1 px ring), a check box is a 4 px-cornered box that fills with the brand
-//! when checked. Hover and press fade in 150 ms on ease-out, a check fills
-//! in 75 ms, as their transitions say.
+//! The primary button is the ink's, the rest are a surface standing off the
+//! page on a 1 px ring. A switch fills with the ink when it is on. Hover and
+//! press fade in 150 ms on ease-out; a switch's knob slides in 160 ms.
 //!
 //! Native controls are kept wherever they bring behaviour for free (edits,
-//! combo boxes, check boxes, list boxes); only how they are framed changes.
+//! check boxes, list boxes); only how they are framed changes.
 
 use std::{
     cell::{Cell, RefCell},
@@ -34,7 +32,7 @@ use windows::Win32::{
 
 use crate::{
     anim::{self, Levels, specs},
-    design::{Palette, lift, size},
+    design::{Palette, Rgb, lift, size},
     gfx::{Align, Color, Font, Painter, RectF, Surface},
 };
 
@@ -176,7 +174,8 @@ pub fn draw_button(
         ButtonKind::Secondary => {
             // The surface, a step into the hover grey while pressed.
             let fill = pal.field.mix(pal.tab_hover, state.pressed);
-            (fill, pal.ink_muted.mix(pal.ink, state.hot.max(state.pressed)))
+            // Not the muted ink: a button in it reads as disabled.
+            (fill, pal.ink_quiet.mix(pal.ink, state.hot.max(state.pressed)))
         }
     };
     if kind == ButtonKind::Secondary {
@@ -236,43 +235,59 @@ pub fn draw_select(g: &Painter, rect: RectF, text: &str, state: ButtonState, pal
     g.text(text, text_rect, font, Color::from(pal.ink).with_alpha(alpha));
 }
 
-/// One entry of a window's side list of sections: the picked one on the
-/// card ground, the rest on the shell with a hover.
+/// One entry of a window's side list of sections: the picked one on the live
+/// tab's card, the rest on the side list's own ground with a hover.
 pub fn draw_nav(g: &Painter, rect: RectF, text: &str, picked: bool, state: ButtonState, pal: &Palette, scale: f32) {
-    let radius = size::RADIUS_CONTROL * scale;
+    let radius = size::RADIUS_FIELD * scale;
+    // A pixel in: the card's ring and drop are drawn outside it.
+    let row = rect.inset(scale.round(), scale.round());
     if picked {
-        g.round(rect, radius, pal.field);
-        g.outline(rect, radius, 1.0, pal.line);
-    } else if state.hot > 0.0 || state.pressed > 0.0 {
-        let fill = pal.chrome.mix(pal.tab_hover, state.hot.max(state.pressed));
-        g.round(rect, radius, fill);
+        g.ring_card(row, radius, pal.tab_active, pal.dark, 1.0, scale);
+    } else {
+        let over = state.hot.max(state.pressed);
+        if over > 0.0 {
+            g.round(row, radius, Color::from(pal.pin_live).with_alpha(over));
+        }
     }
     if state.focused {
-        focus_ring(g, rect, radius, pal, scale);
+        focus_ring(g, row.inset(scale, scale), radius, pal, scale);
     }
-    let weight = if picked { size::MEDIUM } else { size::REGULAR };
-    let ink = if picked { pal.ink } else { pal.ink_muted.mix(pal.ink, state.hot) };
-    let font = Font::new(size::TEXT * scale, weight, Align::Leading);
+    // One weight for all: a heavier picked name moves as the choice does.
+    let ink = if picked { pal.ink } else { pal.ink_quiet.mix(pal.ink, state.hot) };
+    let font = Font::new(size::TEXT * scale, size::REGULAR, Align::Leading);
     g.text(text, rect.inset(12.0 * scale, 0.0), font, ink);
 }
 
-/// One row of an owner-drawn list: the text at the left and, after a tab
-/// character, a quieter text at the right; the picked row on a soft
-/// rounded ground. `alert` is a third text, in the one non-grey ink.
-pub fn draw_row(g: &Painter, rect: RectF, text: &str, alert: Option<&str>, picked: bool, pal: &Palette, scale: f32) {
-    g.fill(rect, pal.selection);
+/// One row of an owner-drawn list: its name at the left and a quieter text
+/// at the right; the picked row, and more faintly the one under the pointer
+/// (`over`, 0..1), on a rounded ground. `alert` is a third text, in the one
+/// non-grey ink.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_row(
+    g: &Painter,
+    rect: RectF,
+    (label, meta): (&str, &str),
+    alert: Option<&str>,
+    picked: bool,
+    over: f32,
+    pal: &Palette,
+    scale: f32,
+) {
+    // Its corner and the card's around it have one centre.
+    let radius = size::RADIUS_FIELD * scale;
     if picked {
-        g.round(rect.inset(0.0, 1.0), size::RADIUS * scale * 0.75, pal.tab_active);
+        g.round(rect, radius, pal.selection);
+    } else if over > 0.0 {
+        g.round(rect, radius, Color::from(pal.row_hover).with_alpha(over));
     }
-    let (label, meta) = text.split_once('\t').unwrap_or((text, ""));
     let inner = rect.inset(10.0 * scale, 0.0);
     let small = Font::new(size::TEXT_SMALL * scale, size::REGULAR, Align::Leading);
     let mut meta_rect = RectF::new(inner.right, inner.top, inner.right, inner.bottom);
     if let Some(alert) = alert {
         let alert_w = g.measure(alert, small);
         let alert_rect = RectF::new(inner.right - alert_w - 1.0, inner.top, inner.right, inner.bottom);
-        g.text(alert, alert_rect, small, pal.private_mark);
-        meta_rect.right = alert_rect.left - 6.0 * scale;
+        g.text(alert, alert_rect, small, pal.ink);
+        meta_rect.right = alert_rect.left - 10.0 * scale;
     }
     let meta_w = g.measure(meta, small).min(inner.width() * 0.5);
     meta_rect.left = meta_rect.right - meta_w - 1.0;
@@ -292,11 +307,17 @@ fn focus_ring(g: &Painter, rect: RectF, radius: f32, pal: &Palette, scale: f32) 
     g.outline(rect, radius, 1.0, pal.accent);
 }
 
-/// Draws a native check box (BS_AUTOCHECKBOX) from its parent's
+/// A switch: its size, and the room its control leaves at the right of it
+/// for the focus ring.
+const SWITCH_W: f32 = 30.0;
+const SWITCH_H: f32 = 18.0;
+pub const SWITCH_MARGIN: f32 = 4.0;
+
+/// Draws a native check box (BS_AUTOCHECKBOX) as a switch from its parent's
 /// NM_CUSTOMDRAW: the control keeps its behaviour (click, Space, its state),
 /// only how it looks is ours. `ground` is what it sits on. Returns the
 /// value WM_NOTIFY answers with.
-pub fn draw_check(nm: &NMCUSTOMDRAW, ground: Color, pal: &Palette, scale: f32) -> LRESULT {
+pub fn draw_switch(nm: &NMCUSTOMDRAW, ground: Color, pal: &Palette, scale: f32) -> LRESULT {
     if nm.dwDrawStage != CDDS_PREPAINT {
         return LRESULT(CDRF_DODEFAULT as isize);
     }
@@ -306,9 +327,13 @@ pub fn draw_check(nm: &NMCUSTOMDRAW, ground: Color, pal: &Palette, scale: f32) -
     let (hot, pressed) = follow(hwnd, state & CDIS_HOT.0 != 0, state & CDIS_SELECTED.0 != 0);
     let key = hwnd.0 as isize;
     let now = Instant::now();
+    // A page that comes on screen shows its switches where they are: only a
+    // change the person sees slides.
     let (on, moving) = LEVELS.with(|l| {
         let checks = &mut l.borrow_mut().2;
-        checks.set(key, if checked { 1.0 } else { 0.0 }, now, specs::CHECK);
+        let target = if checked { 1.0 } else { 0.0 };
+        checks.start_at(key, target);
+        checks.set(key, target, now, specs::SHIFT);
         (checks.get(key, now), checks.moving(now))
     });
     if moving {
@@ -320,48 +345,47 @@ pub fn draw_check(nm: &NMCUSTOMDRAW, ground: Color, pal: &Palette, scale: f32) -
     CHECK_SURFACE.with(|s| {
         s.borrow_mut().paint(nm.hdc, nm.rc, |g| {
             g.fill(full, ground);
-            let side = (16.0 * scale).min(full.width()).min(full.height()).round();
-            let (cx, cy) = full.center();
-            let box_ = RectF::new(
-                (cx - side / 2.0).round(),
-                (cy - side / 2.0).round(),
-                (cx - side / 2.0).round() + side,
-                (cy - side / 2.0).round() + side,
-            );
-            let radius = size::RADIUS_CHIP * scale;
-            let alpha = if disabled { 0.5 } else { 1.0 };
-            let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-            // shadow-chip under the box.
-            let drop = RectF::new(box_.left, box_.top + scale, box_.right, box_.bottom + scale);
-            g.round(drop, radius, black.with_alpha(0.08 * alpha * (1.0 - on)));
-            let surface = pal.field.mix(pal.tab_hover, pressed);
-            g.round(box_, radius, Color::from(surface.mix(pal.accent, on)).with_alpha(alpha));
-            // The border: the line, toward brand/40 under the pointer, brand when checked.
-            let edge = pal.line_strong.mix(pal.line_strong.mix(pal.accent, 0.4), hot).mix(pal.accent, on);
-            g.outline(box_, radius, 1.0, Color::from(edge).with_alpha(alpha));
-            if on > 0.0 {
-                let s = |v: f32| v * side / 16.0;
-                let tick = [
-                    (box_.left + s(4.0), box_.top + s(8.3)),
-                    (box_.left + s(6.8), box_.top + s(11.0)),
-                    (box_.left + s(12.0), box_.top + s(5.2)),
-                ];
-                g.polyline(&tick, 1.6 * scale, Color::from(pal.on_accent).with_alpha(on.clamp(0.0, 1.0) * alpha));
-            }
+            let px = |v: f32| (v * scale).round();
+            let (w, h) = (px(SWITCH_W), px(SWITCH_H));
+            let (right, top) = (full.right - px(SWITCH_MARGIN), (full.center().1 - h / 2.0).round());
+            let track = RectF::new(right - w, top, right, top + h);
+            let radius = h / 2.0;
+            let alpha = if disabled { 0.45 } else { 1.0 };
+            let over = hot.max(pressed);
+            let off = pal.line_strong.mix(pal.ink, 0.12 + 0.12 * over);
+            let fill = off.mix(pal.accent.mix(pal.accent_hover, over), on);
+            g.round(track, radius, Color::from(fill).with_alpha(alpha));
+            // The knob stretches a little toward the middle while held.
+            let edge = 2.0 * scale;
+            let d = h - 2.0 * edge;
+            let stretch = 3.0 * scale * pressed;
+            let x = track.left + edge + (w - 2.0 * edge - d - stretch) * on;
+            let knob = RectF::new(x, top + edge, x + d + stretch, top + edge + d);
+            let resting = if pal.dark { pal.ink } else { pal.on_accent };
+            g.round(knob, d / 2.0, Color::from(resting.mix(pal.on_accent, on)).with_alpha(alpha));
             if focused {
-                focus_ring(g, box_, radius, pal, scale);
+                // Apart from the track: around one that is on, in the ink
+                // too, a ring that touches it only looks like a wider track.
+                let gap = 3.0 * scale;
+                g.outline(track.inset(-gap, -gap), radius + gap, 1.5 * scale, pal.accent);
             }
         })
     });
     LRESULT(CDRF_SKIPDEFAULT as isize)
 }
 
-/// The soft rounded ground a native edit or list sits in, drawn by its
-/// parent around the child (which is placed `inset` inside it): the
-/// hover grey with a field's corner (the design system's filled field).
-pub fn draw_well(g: &Painter, rect: RectF, pal: &Palette, scale: f32) {
+/// The rounded ground a native edit sits in, drawn by its parent around the
+/// child (which is placed inside it), with an edge where the ground alone
+/// would not show, and the focus ring while the edit has the keyboard.
+pub fn draw_well(g: &Painter, rect: RectF, fill: Rgb, edge: Option<Rgb>, focused: bool, pal: &Palette, scale: f32) {
     let radius = size::RADIUS_FIELD * scale;
-    g.round(rect, radius, pal.selection);
+    g.round(rect, radius, fill);
+    if let Some(edge) = edge {
+        g.outline(rect, radius, 1.0, edge);
+    }
+    if focused {
+        focus_ring(g, rect, radius, pal, scale);
+    }
 }
 
 pub fn window_text(hwnd: HWND) -> String {

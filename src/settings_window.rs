@@ -1,13 +1,17 @@
 //! Settings (Ctrl+,): one small native window with plain controls — no web
-//! view for the interface. A side list of sections on the shell's ground
-//! shows one page at a time on the page's ground. The controls are the
-//! system's where they bring behaviour (edits, lists, check boxes), framed
-//! in the app's look: edits and lists sit in soft grey wells instead of a
-//! sunken edge, the lists' rows, the buttons, the check boxes and the
-//! selects (`select`, which open the app's own menu) are drawn by
-//! `widgets`. It edits a copy of the settings and hands every committed
-//! change to the app, which applies it at once and writes settings.json.
-//! Everything it holds (window, fonts, brushes) is freed when it closes.
+//! view for the interface. A side list of sections shows one page at a time.
+//! It has no title bar: its top is a band with the page's name and the
+//! window's buttons, the ones of the main window (`frame`). A page is cards
+//! on the shell's ground, one row for each setting: its name at the left and
+//! its control at the right.
+//!
+//! The controls are the system's where they bring behaviour (edits, lists,
+//! check boxes) and Nea draws all of them: the switches, the buttons, the
+//! selects (`select`, which open the app's own menu) with `widgets`, and the
+//! lists here (`paint_list`), with the thumb of `list_scroll`. The window
+//! edits a copy of the settings and hands every committed change to the app,
+//! which applies it at once and writes settings.json. Everything it holds
+//! (window, fonts, brushes) is freed when it closes.
 
 use std::cell::{Cell, RefCell};
 
@@ -15,21 +19,25 @@ use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
-            BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, HBRUSH, HDC, HFONT, MapWindowPoints, PAINTSTRUCT,
-            RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SetBkColor,
-            SetTextColor,
+            BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateSolidBrush, DT_LEFT, DT_NOPREFIX,
+            DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, EndPaint, GetDC, HBRUSH, HDC, HFONT, HGDIOBJ,
+            InvalidateRect, MapWindowPoints, PAINTSTRUCT, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+            RDW_NOCHILDREN, RDW_NOERASE, RDW_UPDATENOW, RDW_VALIDATE, RedrawWindow, ReleaseDC, SRCCOPY, ScreenToClient,
+            SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::{
             Controls::{
-                BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_SELECTED,
-                ODT_BUTTON, ODT_LISTBOX, SetWindowTheme,
+                BST_CHECKED, BST_UNCHECKED, DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODT_BUTTON,
+                ODT_LISTBOX, SetWindowTheme, WM_MOUSELEAVE,
             },
-            HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow},
+            HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 EnableWindow, GetFocus, HOT_KEY_MODIFIERS, IsWindowEnabled, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-                MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey,
+                MOD_SHIFT, RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TRACKMOUSEEVENT,
+                TrackMouseEvent, UnregisterHotKey,
             },
+            Shell::{DefSubclassProc, SetWindowSubclass},
             WindowsAndMessaging::*,
         },
     },
@@ -37,17 +45,22 @@ use windows::{
 };
 
 use crate::{
-    design::{Palette, dwm, size},
+    anim::{self, Levels, specs},
+    design::{Palette, Rgb, dwm, size},
     extension_commands::{self, Declared},
-    gfx::{Color, RectF, Surface},
+    frame::{self, WindowButton},
+    gfx::{Align, Color, Font, Painter, RectF, Surface},
+    list_scroll,
     profile_lock::{self, LOCK_AFTER_CHOICES, LockOptions},
     select,
     settings::{self, FieldPosition, Settings, Theme},
     shortcuts::{self, Command},
+    tabbar::Rect,
     updater,
     widgets::{self, ButtonKind},
 };
 
+const EM_GETRECT: u32 = 0x00B2;
 const ID_THEME: i32 = 101;
 const ID_SEARCH: i32 = 102;
 const ID_SUSPEND: i32 = 103;
@@ -61,7 +74,6 @@ const ID_KEYS_LIST: i32 = 110;
 const ID_KEY_EDIT: i32 = 111;
 const ID_KEY_ASSIGN: i32 = 112;
 const ID_KEY_RESET: i32 = 113;
-const ID_CLOSE: i32 = 114;
 const ID_SPLIT: i32 = 115;
 const ID_SPLIT_LABEL: i32 = 116;
 const ID_UPDATES: i32 = 117;
@@ -132,21 +144,25 @@ const ID_KEY_SEARCH: i32 = 191;
 const ID_NAV: i32 = 160;
 
 const BN_CLICKED_CODE: u32 = 0;
-const EM_SETCUEBANNER: u32 = 0x1501;
 // Static control styles (their constants live behind another `windows` feature).
 const SS_NOTIFY: u32 = 0x0100;
 const SS_ENDELLIPSIS: u32 = 0x4000;
 const CLIENT_WIDTH: i32 = 760;
 const CLIENT_HEIGHT: i32 = 512;
-/// The width of the side list of sections, on the shell's ground.
+/// The width of the side list of sections.
 const RAIL: i32 = 184;
 /// Where a page's content starts, and its width.
-const PAGE_X: i32 = 212;
-const PAGE_W: i32 = 524;
+const PAGE_X: i32 = 208;
+const PAGE_W: i32 = 528;
+/// Where the controls of a card's rows end.
+const RIGHT: i32 = PAGE_X + PAGE_W - PAD;
+/// The line of what Nea did last, at the foot of every page.
+const STATUS_Y: i32 = CLIENT_HEIGHT - 32;
+/// A row of a list, and the air around the rows in their card.
+const LIST_ROW: i32 = 28;
+const LIST_PAD: i32 = 4;
 /// The pages, in the order of the side list.
 const PAGES: [&str; 7] = ["General", "Memory", "Shortcuts", "Privacy", "Extensions", "Profiles", "About"];
-/// Hairlines between the groups of a page: (page, y).
-const DIVIDERS: [(usize, i32); 6] = [(0, 196), (0, 278), (1, 204), (3, 156), (5, 326), (6, 140)];
 /// Where the tabs go: the first thing in Settings, since the shortcut alone
 /// went unnoticed (and another program may hold it).
 /// On the side, icons only, and the name.
@@ -172,11 +188,14 @@ pub enum ExtensionCommand {
     CopyErrors,
 }
 
-/// The errors of one extension, as the Extensions page shows them: one
-/// line for each (the newest first) and its whole text.
+/// One extension, as the Extensions page shows it: its state, and its
+/// errors, one line for each (the newest first) and its whole text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtensionErrors {
     pub name: String,
+    /// What the buttons of the page turn: on or off, on the toolbar or not.
+    pub enabled: bool,
+    pub pinned: bool,
     pub lines: Vec<String>,
     pub details: Vec<String>,
 }
@@ -227,6 +246,27 @@ enum Kind {
     Select,
     List,
     Button,
+}
+
+/// What a control stands on: its corners and its text show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum On {
+    /// The side list.
+    Rail,
+    /// The window's own ground.
+    Shell,
+    Card,
+}
+
+/// The ground around an edit or a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Well {
+    /// An edit in a card's row: a soft grey.
+    Soft,
+    /// An edit on the window's ground: white, with an edge.
+    Field,
+    /// A list, or a box of text: a card.
+    Sheet,
 }
 
 /// How a label reads.
@@ -313,8 +353,8 @@ impl Fonts {
     fn new(scale: f32) -> Self {
         Self {
             body: make_font(size::TEXT, 400, scale),
-            heading: make_font(size::TEXT_FIELD, 500, scale),
-            title: make_font(20.0, 500, scale),
+            heading: make_font(size::TEXT, 500, scale),
+            title: make_font(16.0, 500, scale),
         }
     }
 
@@ -350,11 +390,9 @@ impl Fonts {
 /// so painting never needs the state borrowed.
 #[derive(Clone, Copy, Default)]
 struct Colors {
-    background: isize,
-    field: isize,
-    selection: isize,
-    background_color: u32,
-    field_color: u32,
+    shell: (isize, u32),
+    card: (isize, u32),
+    soft: (isize, u32),
     ink: u32,
     muted: u32,
 }
@@ -369,6 +407,8 @@ type ProfileHandler = fn(ProfileCommand);
 type ProfileRow = (u32, String, LockOptions);
 
 thread_local! {
+    /// The whole window in a picture, for its next paint (`draw_at_once`).
+    static PICTURE: Cell<Option<HDC>> = const { Cell::new(None) };
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static HANDLER: Cell<Option<fn(Settings)>> = const { Cell::new(None) };
     static CLOSED: Cell<Option<fn()>> = const { Cell::new(None) };
@@ -396,14 +436,51 @@ thread_local! {
     /// The palette and scale, and the wells: read while painting, which can
     /// happen while the state is borrowed.
     static LOOK: Cell<Option<(Palette, f32)>> = const { Cell::new(None) };
-    /// Each well and its page (none: on every page).
-    static WELLS: RefCell<Vec<(RECT, Option<usize>)>> = const { RefCell::new(Vec::new()) };
+    static WELLS: RefCell<Vec<Ground>> = const { RefCell::new(Vec::new()) };
+    /// The cards of the pages, in DIPs.
+    static CARDS: RefCell<Vec<Card>> = const { RefCell::new(Vec::new()) };
+    /// The controls that stand on a card, by their handle.
+    static ON_CARD: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// The row of a list under the pointer: (list, row), and how far each
+    /// row's ground came in.
+    static HOVERED: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
+    static ROW_LEVELS: RefCell<Levels<(isize, usize)>> = RefCell::new(Levels::default());
+    static CAPTION: RefCell<Caption> = RefCell::new(Caption::default());
     /// The labels that only inform (`Look::Note`), drawn in a quieter ink.
     static NOTES: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// The page shown.
     static PAGE: Cell<usize> = const { Cell::new(0) };
     /// The window's ground, its buttons, and the lists' rows.
     static SURFACES: RefCell<(Surface, Surface, Surface)> = RefCell::new(Default::default());
+}
+
+/// A well of the window: where it is, on which page, and the control in it.
+#[derive(Clone, Copy, Debug)]
+struct Ground {
+    rect: RECT,
+    page: Option<usize>,
+    id: i32,
+    well: Well,
+}
+
+/// The window's own buttons: minimize and close.
+#[derive(Default)]
+struct Caption {
+    over: Option<WindowButton>,
+    pressed: Option<WindowButton>,
+    inactive: bool,
+    hover: Levels<WindowButton>,
+}
+
+const CAPTION_BUTTONS: [WindowButton; 2] = [WindowButton::Minimize, WindowButton::Close];
+
+/// Where the window's buttons are, in a window `width` wide, in pixels.
+fn caption_buttons(width: i32, scale: f32) -> [(WindowButton, Rect); 2] {
+    let (w, h) = (frame::px(frame::BUTTON_W, scale), frame::px(CAPTION_H, scale));
+    // As far from the edge as from the top.
+    let right = width - frame::px((CAPTION_H - 28) / 2, scale);
+    let left = right - 2 * w;
+    [(CAPTION_BUTTONS[0], Rect::new(left, 0, left + w, h)), (CAPTION_BUTTONS[1], Rect::new(left + w, 0, right, h))]
 }
 
 enum Outcome {
@@ -547,7 +624,11 @@ fn first_focus(st: &State) -> HWND {
 /// Shows page `page` and hides the controls of the others.
 fn show_page(page: usize) {
     let page = page.min(PAGES.len() - 1);
-    PAGE.with(|p| p.set(page));
+    let before = PAGE.with(|p| p.replace(page));
+    if before != page {
+        // What it says is of the page it was done on.
+        with_state(|st| status(st, ""));
+    }
     let Some((hwnd, children, pages)) = STATE.with(|s| {
         s.try_borrow().ok().and_then(|g| g.as_ref().map(|st| (st.hwnd, st.children.clone(), st.pages.clone())))
     }) else {
@@ -565,20 +646,65 @@ fn show_page(page: usize) {
             let _ = ShowWindow(*child, if shown { SW_SHOWNA } else { SW_HIDE });
         }
         SendMessageW(hwnd, WM_SETREDRAW, Some(WPARAM(1)), None);
-        // Drawn control by control, the page came together over 100 ms on
-        // screen: empty boxes, and the last page's buttons still in place
-        // (recorded). Composited, the window and its controls are drawn
-        // off screen and shown at once; only for this paint, as a hover
-        // composited would redraw every control.
-        // WS_CLIPCHILDREN is off for it: with it, the controls skip the
-        // off-screen pass.
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let clip = GetWindowLongPtrW(hwnd, GWL_STYLE);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, clip & !(WS_CLIPCHILDREN.0 as isize));
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_COMPOSITED.0 as isize);
-        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
-        SetWindowLongPtrW(hwnd, GWL_STYLE, clip);
+    }
+    draw_at_once(hwnd);
+}
+
+/// Draws the window and every control in it in one frame. Each control draws
+/// itself in a paint of its own, 20 to 40 of them, and the compositor took
+/// frames of the page half drawn, also with `WS_EX_COMPOSITED` (recorded).
+/// So all of it goes to a picture, and the picture to the window.
+fn draw_at_once(hwnd: HWND) {
+    unsafe {
+        let mut client = RECT::default();
+        if !IsWindowVisible(hwnd).as_bool() || GetClientRect(hwnd, &mut client).is_err() {
+            return;
+        }
+        let (width, height) = (client.right, client.bottom);
+        let screen = GetDC(None);
+        let page = CreateCompatibleDC(Some(screen));
+        let one = CreateCompatibleDC(Some(screen));
+        let pictures = [page, one].map(|dc| {
+            let bitmap = CreateCompatibleBitmap(screen, width, height);
+            (dc, bitmap, SelectObject(dc, bitmap.into()))
+        });
+        ReleaseDC(None, screen);
+        let print = |target: HWND, dc: HDC, flags: i32| {
+            SendMessageW(target, WM_PRINT, Some(WPARAM(dc.0 as usize)), Some(LPARAM(flags as isize)));
+        };
+        print(hwnd, page, PRF_CLIENT | PRF_ERASEBKGND);
+        // One at a time at the origin of its own DC, and not with
+        // `PRF_CHILDREN`: that moves the origin of the DC for each control,
+        // and Direct2D does not follow it. From the bottom one up.
+        let mut next = GetWindow(hwnd, GW_CHILD).and_then(|first| GetWindow(first, GW_HWNDLAST));
+        while let Ok(child) = next {
+            next = GetWindow(child, GW_HWNDPREV);
+            let mut rect = RECT::default();
+            if !IsWindowVisible(child).as_bool() || GetWindowRect(child, &mut rect).is_err() {
+                continue;
+            }
+            let mut at = [POINT { x: rect.left, y: rect.top }];
+            MapWindowPoints(None, Some(hwnd), &mut at);
+            print(child, one, PRF_CLIENT | PRF_NONCLIENT | PRF_ERASEBKGND);
+            let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+            let _ = BitBlt(page, at[0].x, at[0].y, w, h, Some(one), 0, 0, SRCCOPY);
+        }
+        // In a paint of the window, with no clip around its controls: a DC
+        // from `GetDCEx` had, at times, the clip of the page before.
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_CLIPCHILDREN.0 as isize));
+        PICTURE.with(|p| p.set(Some(page)));
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_NOERASE | RDW_NOCHILDREN | RDW_UPDATENOW);
+        let drawn = PICTURE.with(|p| p.take()).is_none();
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        for (dc, bitmap, before) in pictures {
+            SelectObject(dc, before);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(dc);
+        }
+        // On screen already: the paints that wait would only do it again.
+        let then = if drawn { RDW_VALIDATE | RDW_NOERASE } else { RDW_INVALIDATE | RDW_ERASE };
+        let _ = RedrawWindow(Some(hwnd), None, None, then | RDW_ALLCHILDREN);
     }
 }
 
@@ -654,6 +780,7 @@ fn show(hwnd: HWND, first: HWND) {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
     }
+    draw_at_once(hwnd);
 }
 
 /// The app changed a setting itself ("Keep site awake" from a tab):
@@ -769,11 +896,18 @@ fn fill_extension_errors(st: &State) {
         let count = picked.and_then(|i| errors.get(i)).map_or(0, |e| e.lines.len());
         let button = unsafe { GetDlgItem(Some(st.hwnd), ID_EXT_ERRORS).unwrap_or_default() };
         set_text(button, &errors_button_text(count));
+        let one = picked.and_then(|i| errors.get(i));
+        let item = |id| unsafe { GetDlgItem(Some(st.hwnd), id).unwrap_or_default() };
+        // Each button says what it does to the one picked.
+        set_text(item(ID_EXT_TOGGLE), if one.is_some_and(|e| e.enabled) { "Disable" } else { "Enable" });
+        set_text(item(ID_EXT_PIN), if one.is_some_and(|e| e.pinned) { "Unpin" } else { "Pin" });
         unsafe {
             let _ = EnableWindow(button, count > 0);
+            for id in [ID_EXT_TOGGLE, ID_EXT_PIN, ID_EXT_RELOAD, ID_EXT_REMOVE] {
+                let _ = EnableWindow(item(id), one.is_some());
+            }
         }
         let Some(of) = open.and_then(|i| errors.get(i)) else { return };
-        let item = |id| unsafe { GetDlgItem(Some(st.hwnd), id).unwrap_or_default() };
         let list = item(ID_EXT_ERR_LIST);
         let selected = list_selection(list).filter(|i| *i < of.lines.len());
         list_fill(list, &of.lines, selected.or(if of.lines.is_empty() { None } else { Some(0) }));
@@ -816,7 +950,7 @@ pub fn pre_translate(msg: &MSG) -> bool {
 
 /// The height of a row of the lists, which `widgets::draw_row` draws.
 fn set_row_heights(st: &State, scale: f32) {
-    let row = (28.0 * scale).round() as isize;
+    let row = (LIST_ROW as f32 * scale).round() as isize;
     let errors = unsafe { GetDlgItem(Some(st.hwnd), ID_EXT_ERR_LIST).unwrap_or_default() };
     for list in [st.keys_list, st.awake_list, st.ext_list, st.profiles_list, errors] {
         unsafe {
@@ -882,7 +1016,7 @@ fn rescale(dpi: u32, suggested: Option<RECT>) {
             );
         }
     }
-    WELLS.with(|w| w.borrow_mut().iter_mut().for_each(|(well, _)| *well = scale_rect(*well)));
+    WELLS.with(|w| w.borrow_mut().iter_mut().for_each(|well| well.rect = scale_rect(well.rect)));
     with_state(|st| {
         st.fonts = fonts;
         st.scale = to;
@@ -908,6 +1042,7 @@ pub fn set_palette(palette: &Palette) {
     unsafe {
         let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
+    draw_at_once(hwnd);
 }
 
 /// The brushes and the colours of the window and its caption.
@@ -919,18 +1054,17 @@ fn set_colors(palette: &Palette) {
     };
     let old = COLORS.with(|c| c.get());
     unsafe {
-        for brush in [old.background, old.field, old.selection] {
+        for (brush, _) in [old.shell, old.card, old.soft] {
             if brush != 0 {
                 let _ = DeleteObject(HBRUSH(brush as _).into());
             }
         }
+        let ground = |color: Rgb| (CreateSolidBrush(color.colorref()).0 as isize, color.colorref().0);
         COLORS.with(|c| {
             c.set(Colors {
-                background: CreateSolidBrush(palette.field.colorref()).0 as isize,
-                field: CreateSolidBrush(palette.selection.colorref()).0 as isize,
-                selection: CreateSolidBrush(palette.selection.colorref()).0 as isize,
-                background_color: palette.field.colorref().0,
-                field_color: palette.selection.colorref().0,
+                shell: ground(palette.chrome),
+                card: ground(palette.field),
+                soft: ground(palette.selection),
                 ink: palette.ink.colorref().0,
                 muted: palette.ink_muted.colorref().0,
             })
@@ -938,9 +1072,7 @@ fn set_colors(palette: &Palette) {
         LOOK.with(|l| l.set(Some((*palette, scale))));
         dwm::set(hwnd, dwm::DARK_MODE, palette.dark as u32);
         dwm::set(hwnd, dwm::CORNERS, dwm::ROUND);
-        dwm::set(hwnd, dwm::CAPTION_COLOR, palette.field.colorref().0);
-        dwm::set(hwnd, dwm::TEXT_COLOR, palette.ink_muted.colorref().0);
-        dwm::set(hwnd, dwm::BORDER_COLOR, palette.line.colorref().0);
+        dwm::set(hwnd, dwm::BORDER_COLOR, palette.line_strong.colorref().0);
     }
 }
 
@@ -968,267 +1100,357 @@ struct Spec {
     class: PCWSTR,
     text: String,
     style: u32,
-    ex: WINDOW_EX_STYLE,
+    /// The soft ground around an edit or a list, which the window draws.
+    well: Option<Well>,
     rect: (i32, i32, i32, i32),
     id: i32,
     kind: Kind,
     look: Look,
+    on: On,
     /// The page it is on; none: on every page (the side list, the status
-    /// line, Close).
+    /// line).
     page: Option<usize>,
 }
 
-/// Collects the controls of `controls`, each on the page being laid out.
-struct Specs {
+/// A group of rows on one white card, with a hairline between two rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Card {
+    page: usize,
+    y: i32,
+    rows: i32,
+}
+
+impl Card {
+    /// The top of its row `index`.
+    fn row(&self, index: i32) -> i32 {
+        self.y + ROW * index
+    }
+
+    fn bottom(&self) -> i32 {
+        self.row(self.rows)
+    }
+}
+
+/// The controls and the cards of the window, each on the page being laid
+/// out.
+struct Sheet {
     list: Vec<Spec>,
+    cards: Vec<Card>,
     page: Option<usize>,
+    on: On,
 }
 
-/// A row's label and its control share a line: the label is set lower so
-/// its text sits on the control's middle.
-const ROW_LABEL_DY: i32 = 6;
-/// Where a control at the right end of a row starts, and its width.
-const ROW_CONTROL_W: i32 = 220;
-const ROW_CONTROL_X: i32 = PAGE_X + PAGE_W - ROW_CONTROL_W;
+/// The band at the window's top: the page's name and the window's buttons,
+/// on one centre line. It moves the window.
+const CAPTION_H: i32 = 44;
+/// Where the content of a page starts.
+const TOP: i32 = 52;
+/// A row of a card, and the air at its two ends.
+const ROW: i32 = 38;
+const PAD: i32 = 14;
+/// Between two cards.
+const GAP: i32 = 14;
+/// The height of a control in a card's row, and of a field on the page.
+const CONTROL_H: i32 = 26;
+const FIELD_H: i32 = 30;
+/// A select's width: one for the whole window, so their left edges line up.
+const SELECT_W: i32 = 176;
+/// The place of a switch: larger than what is drawn, for the focus ring.
+const SWITCH: (i32, i32) = (38, 26);
+/// One line of text, centred in the height of its control.
+const SS_CENTERIMAGE: u32 = 0x0200;
 
-impl Specs {
+impl Sheet {
     #[allow(clippy::too_many_arguments)]
     fn add(
         &mut self,
         class: PCWSTR,
         text: &str,
         style: u32,
-        ex: WINDOW_EX_STYLE,
+        well: Option<Well>,
         rect: (i32, i32, i32, i32),
         id: i32,
         kind: Kind,
         look: Look,
     ) {
-        let page = self.page;
-        self.list.push(Spec { class, text: text.to_string(), style, ex, rect, id, kind, look, page });
+        let (page, on) = (self.page, self.on);
+        self.list.push(Spec { class, text: text.to_string(), style, well, rect, id, kind, look, on, page });
+    }
+
+    fn page(&mut self, index: usize) {
+        self.page = Some(index);
+        self.on = On::Shell;
+        self.text(PAGES[index], (PAGE_X, 8, PAGE_W - 80, 28), -1, SS_CENTERIMAGE, Look::Title);
+    }
+
+    /// A card of `rows` rows at `y`: what is added next stands on it, until
+    /// `shell`.
+    fn card(&mut self, y: i32, rows: i32) -> Card {
+        let card = Card { page: self.page.unwrap_or(0), y, rows };
+        self.cards.push(card);
+        self.on = On::Card;
+        card
+    }
+
+    /// What is added next stands on the window's own ground.
+    fn shell(&mut self) {
+        self.on = On::Shell;
     }
 
     fn text(&mut self, text: &str, rect: (i32, i32, i32, i32), id: i32, style: u32, look: Look) {
-        self.add(w!("STATIC"), text, style, WINDOW_EX_STYLE::default(), rect, id, Kind::Label, look);
+        self.add(w!("STATIC"), text, style, None, rect, id, Kind::Label, look);
     }
 
-    fn label(&mut self, text: &str, rect: (i32, i32, i32, i32)) {
-        self.text(text, rect, -1, 0, Look::Body);
-    }
-
-    /// The page's name at its top.
-    fn title(&mut self, text: &str) {
-        self.text(text, (PAGE_X, 22, PAGE_W, 30), -1, 0, Look::Title);
+    /// The name of the row at `y`, up to `right` (its control).
+    fn label(&mut self, text: &str, y: i32, id: i32, right: i32, style: u32, look: Look) {
+        // A pixel short of the row on each side: the hairlines are there.
+        let rect = (PAGE_X + PAD, y + 1, right - 8 - PAGE_X - PAD, ROW - 2);
+        self.text(text, rect, id, SS_CENTERIMAGE | style, look);
     }
 
     fn heading(&mut self, text: &str, y: i32) {
-        self.text(text, (PAGE_X, y, PAGE_W, 22), -1, 0, Look::Heading);
+        self.text(text, (PAGE_X, y, PAGE_W, 20), -1, SS_CENTERIMAGE, Look::Heading);
     }
 
-    fn note(&mut self, text: &str, rect: (i32, i32, i32, i32), id: i32, style: u32) {
-        self.text(text, rect, id, style, Look::Note);
+    /// A line on the window's ground that only informs.
+    fn note(&mut self, text: &str, y: i32, lines: i32, id: i32) {
+        let style = if lines == 1 { SS_ENDELLIPSIS | SS_CENTERIMAGE } else { 0 };
+        self.text(text, (PAGE_X, y, PAGE_W, 18 * lines), id, style, Look::Note);
     }
 
-    /// A check box and its label, which toggles it too. The box carries no
-    /// text of its own: a themed check box ignores the dark palette's ink.
-    fn check(&mut self, id: i32, label_id: i32, text: &str, x: i32, y: i32, w: i32) {
+    /// A row that is on or off: its name, which toggles it too, and a
+    /// switch at the right end. The switch is a check box (Space, Tab and
+    /// what a screen reader says come with it), drawn by `widgets`.
+    fn switch_row(&mut self, id: i32, label_id: i32, text: &str, y: i32) {
+        let (w, h) = SWITCH;
         let style = WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32;
-        let none = WINDOW_EX_STYLE::default();
-        self.add(w!("BUTTON"), "", style, none, (x, y + 2, 18, 18), id, Kind::Button, Look::Body);
-        self.text(text, (x + 26, y, w - 26, 22), label_id, SS_NOTIFY, Look::Body);
+        // The switch ends where the other controls do; its ring goes past it.
+        let x = RIGHT + widgets::SWITCH_MARGIN as i32 - w;
+        self.add(w!("BUTTON"), text, style, None, (x, y + (ROW - h) / 2, w, h), id, Kind::Button, Look::Body);
+        self.label(text, y, label_id, x, SS_NOTIFY, Look::Body);
     }
 
-    fn select(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
+    /// A row with a select at its right end.
+    fn select_row(&mut self, text: &str, id: i32, label_id: i32, y: i32) {
+        let x = RIGHT - SELECT_W;
         let style = WS_TABSTOP.0 | BS_OWNERDRAW as u32;
-        self.add(w!("BUTTON"), "", style, WINDOW_EX_STYLE::default(), rect, id, Kind::Select, Look::Body);
+        self.label(text, y, label_id, x, 0, Look::Body);
+        let rect = (x, y + (ROW - CONTROL_H) / 2, SELECT_W, CONTROL_H);
+        self.add(w!("BUTTON"), "", style, None, rect, id, Kind::Select, Look::Body);
     }
 
-    /// A label at the left of a row and a select at its right end.
-    fn select_row(&mut self, text: &str, id: i32, y: i32) {
-        self.label(text, (PAGE_X, y + ROW_LABEL_DY, PAGE_W - ROW_CONTROL_W - 8, 22));
-        self.select(id, (ROW_CONTROL_X, y, ROW_CONTROL_W, 32));
-    }
-
-    /// A label at the left of a row and a short number field at its right end.
+    /// A row with a short number field at its right end.
     fn number_row(&mut self, text: &str, id: i32, y: i32) {
-        let style = WS_TABSTOP.0 | (ES_AUTOHSCROLL | ES_NUMBER) as u32;
-        self.label(text, (PAGE_X, y + ROW_LABEL_DY, PAGE_W - 96 - 8, 22));
-        self.add(
-            w!("EDIT"),
-            "",
-            style,
-            WS_EX_CLIENTEDGE,
-            (PAGE_X + PAGE_W - 96, y, 96, 32),
-            id,
-            Kind::Edit,
-            Look::Body,
-        );
+        let x = RIGHT - 72;
+        self.label(text, y, -1, x, 0, Look::Body);
+        self.edit_with(id, (x, y + (ROW - CONTROL_H) / 2, 72, CONTROL_H), ES_NUMBER | ES_RIGHT);
     }
 
     fn edit(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
-        let style = WS_TABSTOP.0 | ES_AUTOHSCROLL as u32;
-        self.add(w!("EDIT"), "", style, WS_EX_CLIENTEDGE, rect, id, Kind::Edit, Look::Body);
+        self.edit_with(id, rect, 0);
+    }
+
+    fn edit_with(&mut self, id: i32, rect: (i32, i32, i32, i32), more: i32) {
+        let style = WS_TABSTOP.0 | (ES_AUTOHSCROLL | more) as u32;
+        let well = if self.on == On::Card { Well::Soft } else { Well::Field };
+        self.add(w!("EDIT"), "", style, Some(well), rect, id, Kind::Edit, Look::Body);
     }
 
     /// A box of text that wraps and scrolls, and the person can select and
     /// copy but not change.
     fn read_only(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
         let style = WS_TABSTOP.0 | WS_VSCROLL.0 | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32;
-        self.add(w!("EDIT"), "", style, WS_EX_CLIENTEDGE, rect, id, Kind::Edit, Look::Body);
+        self.add(w!("EDIT"), "", style, Some(Well::Sheet), rect, id, Kind::Edit, Look::Body);
     }
 
-    /// An owner-drawn list: `widgets::draw_row` draws its rows.
-    fn list(&mut self, id: i32, rect: (i32, i32, i32, i32)) {
-        let style = WS_TABSTOP.0
-            | WS_VSCROLL.0
-            | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32;
-        self.add(w!("LISTBOX"), "", style, WS_EX_CLIENTEDGE, rect, id, Kind::List, Look::Body);
+    /// A list on a card of its own: `paint_list` draws its rows and
+    /// `list_scroll` scrolls it.
+    fn rows(&mut self, id: i32, y: i32, count: i32) {
+        let style = WS_TABSTOP.0 | (LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS) as u32;
+        let rect = (PAGE_X, y, PAGE_W, list_height(count));
+        self.add(w!("LISTBOX"), "", style, Some(Well::Sheet), rect, id, Kind::List, Look::Body);
     }
 
-    fn button(&mut self, text: &str, id: i32, rect: (i32, i32, i32, i32)) {
+    /// Buttons `h` high side by side from `x`, 6 px apart.
+    fn buttons(&mut self, x: i32, y: i32, h: i32, all: &[(&str, i32, i32)]) {
         let style = WS_TABSTOP.0 | BS_OWNERDRAW as u32;
-        self.add(w!("BUTTON"), text, style, WINDOW_EX_STYLE::default(), rect, id, Kind::Button, Look::Body);
+        let mut x = x;
+        for (text, id, w) in all {
+            self.add(w!("BUTTON"), text, style, None, (x, y, *w, h), *id, Kind::Button, Look::Body);
+            x += w + 6;
+        }
+    }
+
+    /// The same, ending at `right`.
+    fn buttons_to(&mut self, right: i32, y: i32, h: i32, all: &[(&str, i32, i32)]) {
+        let width: i32 = all.iter().map(|(_, _, w)| w + 6).sum::<i32>() - 6;
+        self.buttons(right - width, y, h, all);
     }
 }
 
-/// The controls of the window, in DIPs, in the order they are made (the
-/// order of the Tab key): the side list, each page, then what every page
-/// shares.
-fn controls() -> Vec<Spec> {
-    let mut s = Specs { list: Vec::new(), page: None };
-    let (x, w) = (PAGE_X, PAGE_W);
+/// The height of a card around a list of `count` rows.
+const fn list_height(count: i32) -> i32 {
+    LIST_ROW * count + 2 * LIST_PAD
+}
+
+/// Everything of the window, in DIPs, in the order it is made (the order of
+/// the Tab key): the side list, each page, then what every page shares.
+fn sheet() -> Sheet {
+    let mut s = Sheet { list: Vec::new(), cards: Vec::new(), page: None, on: On::Rail };
+    let (x, w, end) = (PAGE_X, PAGE_W, PAGE_X + PAGE_W);
+    let mid = (ROW - CONTROL_H) / 2;
 
     for (i, name) in PAGES.iter().enumerate() {
-        s.button(name, ID_NAV + i as i32, (12, 16 + 36 * i as i32, RAIL - 24, 32));
+        let rect = (12, TOP - 2 + 32 * i as i32, RAIL - 24, 30);
+        let style = WS_TABSTOP.0 | BS_OWNERDRAW as u32;
+        s.add(w!("BUTTON"), name, style, None, rect, ID_NAV + i as i32, Kind::Button, Look::Body);
     }
 
-    // General: how it looks, where the tabs and the field go.
-    s.page = Some(0);
-    s.title("General");
-    s.select_row("Theme", ID_THEME, 72);
-    s.select_row("Tabs", ID_TAB_LAYOUT, 112);
-    s.select_row("Field position", ID_FIELD_POSITION, 152);
-    s.check(ID_COLLAPSED, ID_COLLAPSED_LABEL, "Hide tabs", x, 210, 250);
-    s.check(ID_SPLIT, ID_SPLIT_LABEL, "Split view", x + 262, 210, 262);
-    s.check(ID_PREVIEW, ID_PREVIEW_LABEL, "Page preview on hover", x, 246, 250);
-    s.check(ID_BOOKMARKS_BAR, ID_BOOKMARKS_BAR_LABEL, "Show bookmarks bar", x + 262, 246, 262);
-    s.check(ID_ADDRESS_BAR, ID_ADDRESS_BAR_LABEL, "Toolbar with the address at the top", x, 282, 250);
-    s.label("Default search engine (address with {q})", (x, 324, w, 22));
-    s.edit(ID_SEARCH, (x, 348, w, 32));
-    s.note("Open links from other apps in Nea.", (x, 405, w - 188 - 12, 22), -1, 0);
-    s.button("Make Nea the default…", ID_DEFAULT_BROWSER, (x + w - 188, 400, 188, 30));
+    // General: how it looks and where things go; what shows; the web.
+    s.page(0);
+    let card = s.card(TOP, 3);
+    s.select_row("Theme", ID_THEME, -1, card.row(0));
+    s.select_row("Tabs", ID_TAB_LAYOUT, -1, card.row(1));
+    s.select_row("Field position", ID_FIELD_POSITION, -1, card.row(2));
+    let card = s.card(card.bottom() + GAP, 5);
+    s.switch_row(ID_ADDRESS_BAR, ID_ADDRESS_BAR_LABEL, "Toolbar with the address at the top", card.row(0));
+    s.switch_row(ID_BOOKMARKS_BAR, ID_BOOKMARKS_BAR_LABEL, "Show bookmarks bar", card.row(1));
+    s.switch_row(ID_COLLAPSED, ID_COLLAPSED_LABEL, "Hide tabs", card.row(2));
+    s.switch_row(ID_PREVIEW, ID_PREVIEW_LABEL, "Page preview on hover", card.row(3));
+    s.switch_row(ID_SPLIT, ID_SPLIT_LABEL, "Split view", card.row(4));
+    let card = s.card(card.bottom() + GAP, 2);
+    s.label("Search engine, with {q}", card.row(0), -1, x + 200, 0, Look::Body);
+    s.edit(ID_SEARCH, (x + 200, card.row(0) + mid, RIGHT - x - 200, CONTROL_H));
+    s.label("Open links from other apps in Nea", card.row(1), -1, RIGHT - 160, 0, Look::Body);
+    s.buttons_to(RIGHT, card.row(1) + mid, CONTROL_H, &[("Make Nea the default…", ID_DEFAULT_BROWSER, 160)]);
 
     // Memory: when tabs sleep, and the sites that never do.
-    s.page = Some(1);
-    s.title("Memory");
-    s.number_row("Put tabs to sleep after (seconds)", ID_SUSPEND, 72);
-    s.number_row("Discard them after (minutes, 0 = never)", ID_DISCARD, 112);
-    s.number_row("Sleep all tabs at memory use (%)", ID_PRESSURE, 152);
-    s.check(ID_LOAD_ALL, ID_LOAD_ALL_LABEL, "Load every tab at start (they sleep once loaded)", x, 192, w);
-    s.label("Sites that never sleep (they use more memory)", (x, 236, w, 22));
-    s.list(ID_AWAKE_LIST, (x, 264, w, 120));
-    s.edit(ID_AWAKE_EDIT, (x, 396, w - 8 - 96 - 6 - 96, 32));
-    s.button("Add", ID_AWAKE_ADD, (x + w - 96 - 6 - 96, 397, 96, 30));
-    s.button("Remove", ID_AWAKE_REMOVE, (x + w - 96, 397, 96, 30));
+    s.page(1);
+    let card = s.card(TOP, 4);
+    s.number_row("Put tabs to sleep after (seconds)", ID_SUSPEND, card.row(0));
+    s.number_row("Discard them after (minutes, 0 = never)", ID_DISCARD, card.row(1));
+    s.number_row("Sleep all tabs at memory use (%)", ID_PRESSURE, card.row(2));
+    s.switch_row(ID_LOAD_ALL, ID_LOAD_ALL_LABEL, "Load every tab at start, then sleep them", card.row(3));
+    s.shell();
+    let y = card.bottom() + GAP + 4;
+    s.heading("Sites that never sleep", y);
+    s.rows(ID_AWAKE_LIST, y + 26, 4);
+    let y = y + 26 + list_height(4) + 10;
+    s.edit(ID_AWAKE_EDIT, (x, y, w - 2 * (80 + 6), FIELD_H));
+    s.buttons_to(end, y, FIELD_H, &[("Add", ID_AWAKE_ADD, 80), ("Remove", ID_AWAKE_REMOVE, 80)]);
+    s.note("They use more memory than the others.", y + FIELD_H + 8, 1, -1);
 
     // Shortcuts.
-    s.page = Some(2);
-    s.title("Shortcuts");
-    s.edit(ID_KEY_SEARCH, (x, 62, w, 32));
-    s.list(ID_KEYS_LIST, (x, 102, w, 270));
-    s.edit(ID_KEY_EDIT, (x, 384, w - 8 - 96 - 6 - 96, 32));
-    s.button("Assign", ID_KEY_ASSIGN, (x + w - 96 - 6 - 96, 385, 96, 30));
-    s.button("Reset", ID_KEY_RESET, (x + w - 96, 385, 96, 30));
-    s.note("Example: Ctrl+Shift+O or F6, F7. Empty: none.", (x, 424, w, 22), -1, 0);
+    s.page(2);
+    s.edit(ID_KEY_SEARCH, (x, TOP, w, FIELD_H));
+    let y = TOP + FIELD_H + 10;
+    s.rows(ID_KEYS_LIST, y, 10);
+    let y = y + list_height(10) + 10;
+    s.edit(ID_KEY_EDIT, (x, y, w - 2 * (80 + 6), FIELD_H));
+    s.buttons_to(end, y, FIELD_H, &[("Assign", ID_KEY_ASSIGN, 80), ("Reset", ID_KEY_RESET, 80)]);
+    s.note("Example: Ctrl+Shift+O or F6, F7. Empty: none.", y + FIELD_H + 8, 1, -1);
 
     // Privacy: trackers, notifications, passwords.
-    s.page = Some(3);
-    s.title("Privacy");
-    s.check(ID_TRACKERS, ID_TRACKERS_LABEL, "Block third-party cookies and trackers", x, 74, w);
+    s.page(3);
+    let card = s.card(TOP, 2);
+    s.switch_row(ID_TRACKERS, ID_TRACKERS_LABEL, "Block third-party cookies and trackers", card.row(0));
     // The sites that asked to notify: Nea asks each one once.
-    s.note("", (x, 117, w - 96 - 12, 22), ID_NOTIFY_NOTE, SS_ENDELLIPSIS);
-    s.button("Forget", ID_NOTIFY_FORGET, (x + w - 96, 112, 96, 30));
-    s.heading("Passwords", 172);
-    s.select_row("Offer to save", ID_PASSWORDS_OFFER, 204);
-    s.button("Import…", ID_PASSWORDS_IMPORT, (x, 252, 120, 30));
-    s.button("Show saved…", ID_PASSWORDS_LIST, (x + 128, 252, 140, 30));
+    s.label("", card.row(1), ID_NOTIFY_NOTE, RIGHT - 72, SS_ENDELLIPSIS, Look::Body);
+    s.buttons_to(RIGHT, card.row(1) + mid, CONTROL_H, &[("Forget", ID_NOTIFY_FORGET, 72)]);
+    s.shell();
+    let y = card.bottom() + GAP + 4;
+    s.heading("Passwords", y);
+    let card = s.card(y + 26, 2);
+    s.select_row("Offer to save", ID_PASSWORDS_OFFER, -1, card.row(0));
+    s.label("Saved passwords", card.row(1), -1, RIGHT - 190, 0, Look::Body);
+    let all = [("Show saved…", ID_PASSWORDS_LIST, 100), ("Import…", ID_PASSWORDS_IMPORT, 80)];
+    s.buttons_to(RIGHT, card.row(1) + mid, CONTROL_H, &all);
 
     // Extensions.
-    s.page = Some(4);
-    s.title("Extensions");
-    s.note("", (x, 62, w, 40), ID_EXT_NOTE, 0);
-    s.list(ID_EXT_LIST, (x, 108, w, 224));
-    s.button("Enable / disable", ID_EXT_TOGGLE, (x, 344, 124, 30));
-    s.button("Pin / unpin", ID_EXT_PIN, (x + 130, 344, 96, 30));
-    s.button("Reload", ID_EXT_RELOAD, (x + 232, 344, 76, 30));
-    s.button("Remove…", ID_EXT_REMOVE, (x + 314, 344, 84, 30));
-    s.button("Load unpacked…", ID_EXT_LOAD, (x + 404, 344, 120, 30));
-    s.button("Errors", ID_EXT_ERRORS, (x, 382, 124, 30));
+    s.page(EXT_PAGE);
+    s.note("", TOP, 2, ID_EXT_NOTE);
+    let y = TOP + 36 + 10;
+    s.rows(ID_EXT_LIST, y, 11);
+    let y = y + list_height(11) + 10;
+    let all = [
+        ("Enable", ID_EXT_TOGGLE, 72),
+        ("Pin", ID_EXT_PIN, 60),
+        ("Reload", ID_EXT_RELOAD, 68),
+        ("Errors", ID_EXT_ERRORS, 84),
+        ("Remove…", ID_EXT_REMOVE, 80),
+    ];
+    s.buttons(x, y, FIELD_H, &all);
+    s.buttons_to(end, y, FIELD_H, &[("Load unpacked…", ID_EXT_LOAD, 116)]);
     // The errors of the extension picked, in place of the list: the lines,
     // and the whole text of the picked one in a box of its own.
-    s.note("", (x, 62, w, 40), ID_EXT_ERR_TITLE, 0);
-    s.list(ID_EXT_ERR_LIST, (x, 108, w, 148));
-    s.read_only(ID_EXT_ERR_DETAIL, (x, 264, w, 108));
-    s.button("Back", ID_EXT_ERR_BACK, (x, 384, 76, 30));
-    s.button("Clear", ID_EXT_ERR_CLEAR, (x + 82, 384, 76, 30));
-    s.button("Copy", ID_EXT_ERR_COPY, (x + 164, 384, 76, 30));
+    s.note("", TOP, 2, ID_EXT_ERR_TITLE);
+    let y = TOP + 36 + 10;
+    s.rows(ID_EXT_ERR_LIST, y, 6);
+    let y = y + list_height(6) + 10;
+    s.read_only(ID_EXT_ERR_DETAIL, (x, y, w, 130));
+    let y = y + 130 + 10;
+    s.buttons(x, y, FIELD_H, &[("Back", ID_EXT_ERR_BACK, 72)]);
+    s.buttons_to(end, y, FIELD_H, &[("Clear", ID_EXT_ERR_CLEAR, 72), ("Copy", ID_EXT_ERR_COPY, 72)]);
 
     // Profiles: the list, what acts on it, and the lock of the one picked.
     // A name typed in the field makes a new profile or renames the one
     // picked.
-    s.page = Some(5);
-    s.title("Profiles");
+    s.page(5);
     s.note(
         "A profile keeps its own tabs, spaces, bookmarks, history, passwords and site sign-ins, in its own window.",
-        (x, 62, w, 40),
+        TOP,
+        2,
         -1,
-        0,
     );
-    s.list(ID_PROFILES_LIST, (x, 108, w, 116));
-    s.edit(ID_PROFILE_NAME, (x, 236, 232, 32));
-    s.button("New profile", ID_PROFILE_NEW, (x + 240, 237, 112, 30));
-    s.button("Rename", ID_PROFILE_RENAME, (x + 358, 237, 80, 30));
-    s.button("Open", ID_PROFILE_OPEN, (x + 444, 237, 80, 30));
-    s.check(ID_PROFILE_SHORTCUT, ID_PROFILE_SHORTCUT_LABEL, "Add a desktop shortcut", x, 284, 300);
+    let y = TOP + 36 + 10;
+    s.rows(ID_PROFILES_LIST, y, 4);
+    let y = y + list_height(4) + 10;
+    let all = [("New profile", ID_PROFILE_NEW, 92), ("Rename", ID_PROFILE_RENAME, 72), ("Open", ID_PROFILE_OPEN, 64)];
+    s.edit(ID_PROFILE_NAME, (x, y, w - 92 - 72 - 64 - 3 * 6, FIELD_H));
+    s.buttons_to(end, y, FIELD_H, &all);
+    let card = s.card(y + FIELD_H + GAP, 1);
+    s.switch_row(
+        ID_PROFILE_SHORTCUT,
+        ID_PROFILE_SHORTCUT_LABEL,
+        "Add a desktop shortcut for a new profile",
+        card.row(0),
+    );
     // The lock of the profile picked in the list (`profile_lock`).
-    s.check(ID_PROFILE_LOCK, ID_PROFILE_LOCK_LABEL, "Ask for Windows Hello to open it", x, 344, w);
-    s.text(
-        "Lock after",
-        (x, 378 + ROW_LABEL_DY, w - ROW_CONTROL_W - 8, 22),
-        ID_PROFILE_LOCK_AFTER_LABEL,
-        0,
-        Look::Body,
-    );
-    s.select(ID_PROFILE_LOCK_AFTER, (ROW_CONTROL_X, 378, ROW_CONTROL_W, 32));
-    s.note("", (x, 422, w, 22), ID_PROFILE_LOCK_NOTE, SS_ENDELLIPSIS);
+    let card = s.card(card.bottom() + GAP, 2);
+    s.switch_row(ID_PROFILE_LOCK, ID_PROFILE_LOCK_LABEL, "Ask for Windows Hello to open it", card.row(0));
+    s.select_row("Lock after", ID_PROFILE_LOCK_AFTER, ID_PROFILE_LOCK_AFTER_LABEL, card.row(1));
+    s.shell();
+    s.note("", card.bottom() + 8, 1, ID_PROFILE_LOCK_NOTE);
 
     // About: the version, updates, and what tests use.
-    s.page = Some(6);
-    s.title("About");
-    s.text("", (x, 64, w - 128, 22), ID_VERSION, SS_ENDELLIPSIS, Look::Body);
-    s.button(check_button_text(updater::ready_version().is_some()), ID_CHECK_NOW, (x + w - 120, 59, 120, 30));
-    s.check(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version every 4 hours", x, 100, w);
-    s.heading("Testing", 156);
-    s.check(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", x, 190, w);
-    s.check(ID_USAGE_LOG, ID_USAGE_LOG_LABEL, "Keep a usage log on this computer", x, 226, w);
+    s.page(6);
+    let card = s.card(TOP, 2);
+    s.label("", card.row(0), ID_VERSION, RIGHT - 92, SS_ENDELLIPSIS, Look::Body);
+    let text = check_button_text(updater::ready_version().is_some());
+    s.buttons_to(RIGHT, card.row(0) + mid, CONTROL_H, &[(text, ID_CHECK_NOW, 92)]);
+    s.switch_row(ID_UPDATES, ID_UPDATES_LABEL, "Check for a new version every 4 hours", card.row(1));
+    s.shell();
+    let y = card.bottom() + GAP + 4;
+    s.heading("Testing", y);
+    let card = s.card(y + 26, 2);
+    s.switch_row(ID_BENCH, ID_BENCH_LABEL, "Script control (local pipe)", card.row(0));
+    s.switch_row(ID_USAGE_LOG, ID_USAGE_LOG_LABEL, "Keep a usage log on this computer", card.row(1));
+    s.shell();
     s.note(
-        "Memory, processor time, tabs and errors, once a minute, in usage.log in the data folder. Nea does not send it.",
-        (x + 28, 254, w - 28, 40),
+        "The log has memory, processor time, tabs and errors, once a minute, in usage.log in the data folder. \
+         Nea does not send it.",
+        card.bottom() + 8,
+        2,
         -1,
-        0,
     );
 
-    // On every page: what Nea did last, and Close.
+    // On every page: what Nea did last. Empty until it does something: a
+    // change here applies at once, so there is nothing to confirm.
     s.page = None;
-    s.note(
-        "Nea applies and saves changes immediately.",
-        (x, CLIENT_HEIGHT - 42, w - 96 - 12, 22),
-        ID_STATUS,
-        SS_ENDELLIPSIS,
-    );
-    s.button("Close", ID_CLOSE, (x + w - 96, CLIENT_HEIGHT - 46, 96, 30));
+    s.shell();
+    s.note("", STATUS_Y, 1, ID_STATUS);
 
-    s.list
+    s
 }
 
 /// How long one step of the window made ahead may hold the UI thread.
@@ -1298,7 +1520,7 @@ struct Build {
     fonts: Fonts,
     specs: Vec<Spec>,
     children: Vec<(HWND, Kind)>,
-    wells: Vec<(RECT, Option<usize>)>,
+    wells: Vec<Ground>,
     /// The next piece of the controls (two for each: made, then its font);
     /// past the last one, `finish` runs.
     next: usize,
@@ -1327,6 +1549,9 @@ fn warm_themes() {
 fn begin(owner: HWND) -> windows::core::Result<Build> {
     warm_themes();
     NOTES.with(|n| n.borrow_mut().clear());
+    ON_CARD.with(|n| n.borrow_mut().clear());
+    let sheet = sheet();
+    CARDS.with(|c| *c.borrow_mut() = sheet.cards);
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
         let class = WNDCLASSW {
@@ -1343,9 +1568,8 @@ fn begin(owner: HWND) -> windows::core::Result<Build> {
         let px = |v: i32| (v as f32 * scale).round() as i32;
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
         let ex_style = WS_EX_CONTROLPARENT;
-        let mut outer = RECT { left: 0, top: 0, right: px(CLIENT_WIDTH), bottom: px(CLIENT_HEIGHT) };
-        let _ = AdjustWindowRectExForDpi(&mut outer, style, false, ex_style, dpi);
-        let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
+        // No frame: the client area is the whole window (`WM_NCCALCSIZE`).
+        let (width, height) = (px(CLIENT_WIDTH), px(CLIENT_HEIGHT));
         let mut owner_rect = RECT::default();
         let _ = GetWindowRect(owner, &mut owner_rect);
         let x = owner_rect.left + ((owner_rect.right - owner_rect.left) - width) / 2;
@@ -1365,12 +1589,15 @@ fn begin(owner: HWND) -> windows::core::Result<Build> {
             None,
         )?;
         crate::app_icon::apply(hwnd);
+        // The frame goes with the next WM_NCCALCSIZE.
+        let keep = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, keep);
         Ok(Build {
             hwnd,
             instance,
             scale,
             fonts: Fonts::new(scale),
-            specs: controls(),
+            specs: sheet.list,
             children: Vec::new(),
             wells: Vec::new(),
             next: 0,
@@ -1388,23 +1615,25 @@ impl Build {
     fn make(&mut self, index: usize) {
         let spec = &self.specs[index];
         let (mut x, mut y, mut w, mut h) = spec.rect;
-        let mut ex = spec.ex;
-        if ex == WS_EX_CLIENTEDGE {
-            // No sunken edge: the control sits inside a grey well the
-            // window draws, a little smaller than the place it was given.
-            let well = RECT { left: self.px(x), top: self.px(y), right: self.px(x + w), bottom: self.px(y + h) };
-            self.wells.push((well, spec.page));
+        if let Some(well) = spec.well {
+            // The window draws the ground; the control sits a little inside
+            // it, with no edge of its own.
+            let rect = RECT { left: self.px(x), top: self.px(y), right: self.px(x + w), bottom: self.px(y + h) };
+            self.wells.push(Ground { rect, page: spec.page, id: spec.id, well });
             // An edit's one line sits in the middle of its well.
-            let (dx, dy) = if matches!(spec.kind, Kind::Edit) { (10, 7) } else { (4, 4) };
+            let (dx, dy) = match spec.kind {
+                Kind::Edit if well == Well::Sheet => (10, 8),
+                Kind::Edit => (9, (h - 18) / 2),
+                _ => (LIST_PAD, LIST_PAD),
+            };
             (x, y, w, h) = (x + dx, y + dy, w - 2 * dx, h - 2 * dy);
-            ex = WINDOW_EX_STYLE::default();
         }
         let spec = &self.specs[index];
         let shown = spec.page.is_none_or(|p| p == PAGE.with(Cell::get));
         let visible = if shown { WS_VISIBLE } else { WINDOW_STYLE::default() };
         unsafe {
             let child = CreateWindowExW(
-                ex,
+                WINDOW_EX_STYLE::default(),
                 spec.class,
                 &wide(&spec.text),
                 WS_CHILD | visible | WINDOW_STYLE(spec.style),
@@ -1423,6 +1652,15 @@ impl Build {
             }
             if spec.kind == Kind::Edit {
                 crate::edit_keys::attach(child);
+                if cue_of(spec.id).is_some() {
+                    let _ = SetWindowSubclass(child, Some(edit_proc), 0x4C58, 0);
+                }
+            }
+            if spec.kind == Kind::List {
+                let _ = SetWindowSubclass(child, Some(list_proc), 0x4C57, 0);
+            }
+            if spec.on == On::Card {
+                ON_CARD.with(|c| c.borrow_mut().push(child.0 as isize));
             }
             if spec.look == Look::Note {
                 NOTES.with(|n| n.borrow_mut().push(child.0 as isize));
@@ -1462,17 +1700,10 @@ impl Build {
                     }
                 }
                 Finish::Details => {
-                    let row = self.px(28) as isize;
+                    let row = self.px(LIST_ROW) as isize;
                     for id in [ID_KEYS_LIST, ID_AWAKE_LIST, ID_EXT_LIST, ID_PROFILES_LIST, ID_EXT_ERR_LIST] {
                         SendMessageW(self.item(id), LB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(row)));
                     }
-                    let cue = wide("Search shortcuts…");
-                    SendMessageW(
-                        self.item(ID_KEY_SEARCH),
-                        EM_SETCUEBANNER,
-                        Some(WPARAM(1)),
-                        Some(LPARAM(cue.as_ptr() as isize)),
-                    );
                     WELLS.with(|w| *w.borrow_mut() = std::mem::take(&mut self.wells));
                     for (child, kind) in &self.children {
                         if matches!(kind, Kind::Button)
@@ -2584,7 +2815,6 @@ fn on_command(st: &mut State, id: i32, code: u32) -> Outcome {
         (ID_BENCH_LABEL, STN_CLICKED) => toggle_bench(st, true),
         (ID_USAGE_LOG, BN_CLICKED_CODE) => toggle_usage_log(st, false),
         (ID_USAGE_LOG_LABEL, STN_CLICKED) => toggle_usage_log(st, true),
-        (ID_CLOSE, BN_CLICKED_CODE) => Outcome::Close,
         (ID_TRACKERS, BN_CLICKED_CODE) => toggle_trackers(st, false),
         (ID_TRACKERS_LABEL, STN_CLICKED) => toggle_trackers(st, true),
         (ID_UPDATES, BN_CLICKED_CODE) => toggle_updates(st, false),
@@ -2706,78 +2936,424 @@ pub fn set_closed_handler(handler: fn()) {
     CLOSED.with(|c| c.set(Some(handler)));
 }
 
-/// Owner-drawn row of a list (`widgets::draw_row`). A row of the shortcuts
-/// list carries a third field when another program holds its chord.
-fn draw_list_row(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) {
-    if item.itemID == u32::MAX {
-        return;
+/// What an empty edit says it takes.
+fn cue_of(id: i32) -> Option<&'static str> {
+    Some(match id {
+        ID_KEY_SEARCH => "Search shortcuts…",
+        ID_KEY_EDIT => "New shortcut",
+        ID_AWAKE_EDIT => "example.com",
+        ID_PROFILE_NAME => "Profile name",
+        _ => return None,
+    })
+}
+
+/// An edit with a cue. Windows' own cue (`EM_SETCUEBANNER`) is in the
+/// system's grey, which does not read on the dark ground.
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let empty = || unsafe { GetWindowTextLengthW(hwnd) == 0 };
+    let edits = matches!(msg, WM_CHAR | WM_KEYDOWN | WM_SETTEXT | WM_PASTE | WM_CUT | WM_CLEAR | WM_UNDO);
+    let was = edits && empty();
+    let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if edits && was != empty() {
+        // The edit draws only its new text: the cue goes, or comes, whole.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, true);
+        }
     }
-    let text = unsafe {
-        let len = SendMessageW(item.hwndItem, LB_GETTEXTLEN, Some(WPARAM(item.itemID as usize)), None).0;
+    if matches!(msg, WM_PAINT | WM_PRINTCLIENT) && empty() {
+        let print = msg == WM_PRINTCLIENT;
+        unsafe {
+            let dc = if print { HDC(wparam.0 as _) } else { GetDC(Some(hwnd)) };
+            paint_cue(hwnd, dc);
+            if !print {
+                ReleaseDC(Some(hwnd), dc);
+            }
+        }
+    }
+    result
+}
+
+fn paint_cue(edit: HWND, dc: HDC) {
+    let (Some(cue), Some((palette, _))) = (cue_of(unsafe { GetDlgCtrlID(edit) }), LOOK.with(|l| l.get())) else {
+        return;
+    };
+    let mut text: Vec<u16> = cue.encode_utf16().collect();
+    let mut rect = RECT::default();
+    unsafe {
+        SendMessageW(edit, EM_GETRECT, None, Some(LPARAM(&mut rect as *mut RECT as isize)));
+        let font = HGDIOBJ(SendMessageW(edit, WM_GETFONT, None, None).0 as _);
+        let before = SelectObject(dc, font);
+        SetTextColor(dc, palette.ink_muted.colorref());
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, &mut text, &mut rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        SelectObject(dc, before);
+    }
+}
+
+/// The text of row `index` of a list.
+fn row_text(list: HWND, index: usize) -> String {
+    unsafe {
+        let len = SendMessageW(list, LB_GETTEXTLEN, Some(WPARAM(index)), None).0;
         if len < 0 {
-            return;
+            return String::new();
         }
         let mut buffer = vec![0u16; len as usize + 1];
-        SendMessageW(
-            item.hwndItem,
-            LB_GETTEXT,
-            Some(WPARAM(item.itemID as usize)),
-            Some(LPARAM(buffer.as_mut_ptr() as isize)),
-        );
+        SendMessageW(list, LB_GETTEXT, Some(WPARAM(index)), Some(LPARAM(buffer.as_mut_ptr() as isize)));
         String::from_utf16_lossy(&buffer[..len as usize])
-    };
-    let mut fields = text.splitn(3, '\t');
-    let label = fields.next().unwrap_or_default();
-    let meta = fields.next();
-    // The chord never reaches us: said in the row, in the private violet
-    // (the one non-grey ink the interface has).
-    let alert = fields.next().map(|_| "Used by another program");
-    let shown = match meta {
-        Some(meta) => format!("{label}\t{meta}"),
-        None => label.to_string(),
-    };
-    let picked = item.itemState.0 & ODS_SELECTED.0 != 0;
+    }
+}
+
+/// The rows of a list in `dirty`, in one pass of one target, then the thumb
+/// over them: nothing of it is on screen half drawn.
+fn paint_list(list: HWND, hdc: HDC, dirty: RECT) {
+    let Some((palette, scale)) = LOOK.with(|l| l.get()) else { return };
+    let ask = |msg| unsafe { SendMessageW(list, msg, Some(WPARAM(0)), None).0 };
+    let (view, height, picked) = (list_scroll::view(list), ask(LB_GETITEMHEIGHT).max(1) as i32, ask(LB_GETCURSEL));
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(list, &mut client);
+    }
+    let key = list.0 as isize;
+    let now = std::time::Instant::now();
+    let hovered = HOVERED.with(Cell::get);
+    let mut moving = Vec::new();
     SURFACES.with(|s| {
-        s.borrow_mut().2.paint(item.hDC, item.rcItem, |g| {
-            widgets::draw_row(g, item.rcItem.into(), &shown, alert, picked, palette, scale);
-        })
+        s.borrow_mut().2.paint(hdc, dirty, |g| {
+            g.fill(client.into(), palette.field);
+            for (i, row) in (view.top..view.count).enumerate() {
+                let top = client.top + i as i32 * height;
+                if top >= client.bottom {
+                    break;
+                }
+                let rect = RECT { left: client.left, top, right: client.right, bottom: top + height };
+                if rect.bottom <= dirty.top || rect.top >= dirty.bottom {
+                    continue;
+                }
+                let over = ROW_LEVELS.with(|l| {
+                    let l = &mut *l.borrow_mut();
+                    let on = hovered == Some((key, row));
+                    l.set((key, row), if on { 1.0 } else { 0.0 }, now, specs::HOVER);
+                    let level = l.get((key, row), now);
+                    if l.moving(now) && (on || level > 0.0) {
+                        moving.push(rect);
+                    }
+                    level
+                });
+                let text = row_text(list, row);
+                let mut fields = text.splitn(3, '\t');
+                let (label, meta) = (fields.next().unwrap_or_default(), fields.next().unwrap_or_default());
+                // The chord never reaches us: said in the row, in the private
+                // violet (the one non-grey ink the interface has).
+                let alert = fields.next().map(|_| "Used by another program");
+                widgets::draw_row(g, rect.into(), (label, meta), alert, picked == row as isize, over, &palette, scale);
+            }
+            if list_scroll::paint(g, list, &palette, scale) {
+                moving.push(list_scroll::band(list, scale));
+            }
+        });
     });
+    for rect in moving {
+        anim::repaint(list, Some(rect));
+    }
+}
+
+fn set_hovered_row(list: HWND, row: Option<usize>) {
+    let next = row.map(|row| (list.0 as isize, row));
+    let before = HOVERED.with(|h| h.replace(next));
+    if before == next {
+        return;
+    }
+    for (of, index) in [before, next].into_iter().flatten() {
+        let list = HWND(of as _);
+        let mut rect = RECT::default();
+        unsafe {
+            SendMessageW(list, LB_GETITEMRECT, Some(WPARAM(index)), Some(LPARAM(&mut rect as *mut RECT as isize)));
+            let _ = InvalidateRect(Some(list), Some(&rect), false);
+        }
+    }
+}
+
+/// Asks for `WM_MOUSELEAVE` when the pointer leaves `hwnd`.
+fn track_leave(hwnd: HWND) {
+    let mut tme = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut tme);
+    }
+}
+
+/// A list of the window: Nea draws and scrolls it, Windows does the rest.
+unsafe extern "system" fn list_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let scale = LOOK.with(|l| l.get()).map_or(1.0, |(_, scale)| scale);
+    if let Some(result) = list_scroll::message(hwnd, msg, wparam, lparam, scale) {
+        return result;
+    }
+    match msg {
+        WM_MOUSEMOVE => {
+            let found = unsafe { SendMessageW(hwnd, LB_ITEMFROMPOINT, None, Some(lparam)).0 as u32 };
+            track_leave(hwnd);
+            // The high word says the point is past every row.
+            set_hovered_row(hwnd, ((found >> 16) == 0).then_some((found & 0xFFFF) as usize));
+        }
+        WM_MOUSELEAVE => {
+            set_hovered_row(hwnd, None);
+            list_scroll::left(hwnd);
+        }
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            unsafe {
+                let hdc = BeginPaint(hwnd, &mut ps);
+                paint_list(hwnd, hdc, ps.rcPaint);
+                let _ = EndPaint(hwnd, &ps);
+            }
+            return LRESULT(0);
+        }
+        WM_PRINTCLIENT => {
+            let mut client = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut client);
+            }
+            paint_list(hwnd, HDC(wparam.0 as _), client);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// The colour of the side list: a step from the page's ground.
+fn rail_ground(palette: &Palette) -> Rgb {
+    palette.tab_tile
 }
 
 /// Draws an owner-drawn button of the window: an entry of the side list, a
-/// select, or a button (Close is the primary one).
+/// select, or a button.
 fn draw_button(item: &DRAWITEMSTRUCT, palette: &Palette, scale: f32) {
     let id = item.CtlID as i32;
-    let state = widgets::item_state(item);
-    let text = widgets::window_text(item.hwndItem);
+    let on_card = ON_CARD.with(|c| c.borrow().contains(&(item.hwndItem.0 as isize)));
+    let ground = if on_card { palette.field } else { palette.chrome };
     SURFACES.with(|s| {
         let surfaces = &mut *s.borrow_mut();
         if (ID_NAV..ID_NAV + PAGES.len() as i32).contains(&id) {
-            let picked = (id - ID_NAV) as usize == PAGE.with(Cell::get);
+            let picked = PAGE.with(Cell::get) as i32 == id - ID_NAV;
+            let (state, text) = (widgets::item_state(item), widgets::window_text(item.hwndItem));
             surfaces.1.paint(item.hDC, item.rcItem, |g| {
-                g.fill(item.rcItem.into(), palette.chrome);
+                g.fill(item.rcItem.into(), rail_ground(palette));
                 widgets::draw_nav(g, item.rcItem.into(), &text, picked, state, palette, scale);
             });
         } else if select::is_select(item.hwndItem) {
+            let (state, text) = (widgets::item_state(item), widgets::window_text(item.hwndItem));
             surfaces.1.paint(item.hDC, item.rcItem, |g| {
-                g.fill(item.rcItem.into(), palette.field);
+                g.fill(item.rcItem.into(), ground);
                 widgets::draw_select(g, item.rcItem.into(), &text, state, palette, scale);
             });
         } else {
-            let kind = if id == ID_CLOSE { ButtonKind::Primary } else { ButtonKind::Secondary };
-            widgets::draw_button_item(&mut surfaces.1, item, kind, Color::from(palette.field), palette, scale);
+            let ground = Color::from(ground);
+            widgets::draw_button_item(&mut surfaces.1, item, ButtonKind::Secondary, ground, palette, scale);
         }
     });
+}
+
+/// What the window draws under its controls: the side list, the cards, the
+/// wells and its own buttons.
+fn paint_ground(g: &Painter, hwnd: HWND, client: RECT, palette: &Palette, scale: f32) {
+    let px = |v: i32| (v as f32 * scale).round();
+    let page = PAGE.with(Cell::get);
+    let radius = size::RADIUS_PANEL * scale;
+    g.fill(client.into(), palette.chrome);
+    let rail = RectF::new(0.0, 0.0, px(RAIL), client.bottom as f32);
+    g.fill(rail, rail_ground(palette));
+    g.fill(RectF::new(rail.right - 1.0, 0.0, rail.right, rail.bottom), palette.line);
+    let name = RectF::new(px(24), 0.0, px(RAIL - 12), px(CAPTION_H));
+    g.text("Settings", name, Font::new(size::TEXT * scale, size::MEDIUM, Align::Leading), palette.ink_muted);
+
+    let sheet = |rect: RectF| g.ring_card(rect, radius, palette.field, palette.dark, 1.0, scale);
+    CARDS.with(|cards| {
+        for card in cards.borrow().iter().filter(|c| c.page == page) {
+            let (left, right) = (px(PAGE_X), px(PAGE_X + PAGE_W));
+            sheet(RectF::new(left, px(card.y), right, px(card.bottom())));
+            for row in 1..card.rows {
+                let y = px(card.row(row));
+                g.fill(RectF::new(px(PAGE_X + PAD), y, right, y + 1.0), palette.line);
+            }
+        }
+    });
+    let errors_open = ERRORS_OPEN.with(Cell::get).is_some();
+    let focus = unsafe { GetFocus() };
+    for well in WELLS.with(|w| w.borrow().clone()) {
+        // The two views of the Extensions page have wells in one place:
+        // only those of the view on screen.
+        if well.page.is_some_and(|p| p != page) || !extension_control_shown(well.id, errors_open) {
+            continue;
+        }
+        let focused = !focus.is_invalid() && unsafe { GetDlgCtrlID(focus) } == well.id;
+        match well.well {
+            Well::Sheet => sheet(well.rect.into()),
+            Well::Soft => widgets::draw_well(g, well.rect.into(), palette.selection, None, focused, palette, scale),
+            Well::Field => {
+                let edge = Some(palette.line_strong);
+                widgets::draw_well(g, well.rect.into(), palette.field, edge, focused, palette, scale)
+            }
+        }
+    }
+
+    CAPTION.with(|c| {
+        let caption = &mut *c.borrow_mut();
+        let now = std::time::Instant::now();
+        for button in CAPTION_BUTTONS {
+            let on = caption.over == Some(button);
+            caption.hover.set(button, if on { 1.0 } else { 0.0 }, now, specs::HOVER);
+        }
+        let buttons = caption_buttons(client.right, scale);
+        let hover = |b| caption.hover.get(b, now);
+        frame::paint_buttons(g, &buttons, palette, scale, false, !caption.inactive, caption.pressed, hover);
+        if caption.hover.moving(now) {
+            anim::repaint(hwnd, Some(caption_area(client.right, scale)));
+        }
+    });
+}
+
+/// The part of the window its buttons are drawn in.
+fn caption_area(width: i32, scale: f32) -> RECT {
+    let [(_, first), (_, last)] = caption_buttons(width, scale);
+    RECT { left: first.left, top: first.top, right: last.right, bottom: last.bottom }
+}
+
+fn invalidate_caption(hwnd: HWND) {
+    let Some((_, scale)) = LOOK.with(|l| l.get()) else { return };
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+        let _ = InvalidateRect(Some(hwnd), Some(&caption_area(client.right, scale)), false);
+    }
+}
+
+/// An edit got or lost the keyboard: its ground shows it.
+fn invalidate_well(hwnd: HWND, id: i32) {
+    let scale = LOOK.with(|l| l.get()).map_or(1.0, |(_, scale)| scale);
+    // The ring goes past the edge of the ground.
+    let out = (4.0 * scale).ceil() as i32;
+    let Some(r) = WELLS.with(|w| w.borrow().iter().find(|w| w.id == id).map(|w| w.rect)) else { return };
+    let area = RECT { left: r.left - out, top: r.top - out, right: r.right + out, bottom: r.bottom + out };
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), Some(&area), false);
+    }
+}
+
+fn button_at(hwnd: HWND, x: i32, y: i32) -> Option<WindowButton> {
+    let (_, scale) = LOOK.with(|l| l.get())?;
+    let mut client = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut client);
+    }
+    caption_buttons(client.right, scale).into_iter().find(|(_, r)| r.contains(x, y)).map(|(button, _)| button)
+}
+
+fn point_of(lparam: LPARAM) -> (i32, i32) {
+    ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
+}
+
+/// The band at the top moves the window, except on its buttons.
+fn caption_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
+    let (x, y) = point_of(lparam);
+    let mut point = POINT { x, y };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut point);
+    }
+    let scale = LOOK.with(|l| l.get()).map_or(1.0, |(_, scale)| scale);
+    let band = point.y >= 0 && point.y < frame::px(CAPTION_H, scale);
+    let moves = band && button_at(hwnd, point.x, point.y).is_none();
+    LRESULT(if moves { HTCAPTION } else { HTCLIENT } as isize)
+}
+
+/// The pointer on the window's own buttons.
+fn caption_mouse(hwnd: HWND, msg: u32, lparam: LPARAM) {
+    let (x, y) = point_of(lparam);
+    let at = if msg == WM_MOUSELEAVE { None } else { button_at(hwnd, x, y) };
+    let mut act = None;
+    let changed = CAPTION.with(|c| {
+        let caption = &mut *c.borrow_mut();
+        let before = (caption.over, caption.pressed);
+        caption.over = at;
+        match msg {
+            WM_LBUTTONDOWN => caption.pressed = at,
+            WM_LBUTTONUP => act = caption.pressed.take().filter(|b| at == Some(*b)),
+            WM_CAPTURECHANGED => caption.pressed = None,
+            _ => {}
+        }
+        before != (caption.over, caption.pressed)
+    });
+    if changed {
+        invalidate_caption(hwnd);
+    }
+    unsafe {
+        match msg {
+            WM_MOUSEMOVE if at.is_some() => track_leave(hwnd),
+            WM_LBUTTONDOWN if at.is_some() => {
+                SetCapture(hwnd);
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+            }
+            _ => {}
+        }
+        match act {
+            Some(WindowButton::Minimize) => {
+                let _ = ShowWindow(hwnd, SW_MINIMIZE);
+            }
+            Some(_) => {
+                // Closed under the pointer, the window opens again at rest.
+                CAPTION.with(|c| c.borrow_mut().over = None);
+                close();
+            }
+            None => {}
+        }
+    }
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let default = || unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     match msg {
         // A lone Alt or F10: there is no menu bar, so no menu mode.
-        WM_SYSCOMMAND if crate::frame::is_lone_menu_key(wparam.0, lparam.0) => LRESULT(0),
+        WM_SYSCOMMAND if frame::is_lone_menu_key(wparam.0, lparam.0) => LRESULT(0),
+        // No frame: the page's name and the window's buttons take its place.
+        // Windows keeps the shadow and the round corners.
+        WM_NCCALCSIZE if wparam.0 != 0 => LRESULT(0),
+        WM_NCHITTEST => caption_hit(hwnd, lparam),
+        WM_ACTIVATE => {
+            CAPTION.with(|c| c.borrow_mut().inactive = wparam.0 & 0xFFFF == WA_INACTIVE as usize);
+            invalidate_caption(hwnd);
+            default()
+        }
+        WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            caption_mouse(hwnd, msg, lparam);
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = (wparam.0 & 0xFFFF) as u16 as i32;
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                invalidate_well(hwnd, id);
+            }
             if code == BN_CLICKED_CODE && (ID_NAV..ID_NAV + PAGES.len() as i32).contains(&id) {
                 show_page((id - ID_NAV) as usize);
                 return LRESULT(0);
@@ -2852,7 +3428,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_NOTIFY => {
-            // The check boxes stay native and are drawn as the design system's.
+            // The switches are native check boxes, drawn by Nea.
             // Windows does not marshal WM_NOTIFY: from another program,
             // lParam points into that program, or nowhere.
             let Some(header) = (unsafe { crate::msg_param::read::<NMHDR>(lparam) })
@@ -2867,7 +3443,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let custom = || unsafe { crate::msg_param::read::<NMCUSTOMDRAW>(lparam) };
             match (LOOK.with(|l| l.get()), is_check.then(custom).flatten()) {
                 (Some((palette, scale)), Some(nm)) => {
-                    widgets::draw_check(nm, Color::from(palette.field), &palette, scale)
+                    widgets::draw_switch(nm, Color::from(palette.field), &palette, scale)
                 }
                 _ => default(),
             }
@@ -2882,61 +3458,66 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let Some((palette, scale)) = LOOK.with(|l| l.get()) else { return LRESULT(1) };
             match item.CtlType {
                 ODT_BUTTON => draw_button(item, &palette, scale),
-                ODT_LISTBOX => draw_list_row(item, &palette, scale),
+                // Out of a paint (a row clicked): `paint_list` draws it.
+                ODT_LISTBOX => unsafe {
+                    let _ = InvalidateRect(Some(item.hwndItem), Some(&item.rcItem), false);
+                },
                 _ => {}
             }
             LRESULT(1)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             let colors = COLORS.with(|c| c.get());
-            if colors.background == 0 {
+            if colors.shell.0 == 0 {
                 return default();
             }
             let hdc = HDC(wparam.0 as _);
             let control = HWND(lparam.0 as _);
-            // A read-only edit asks for its colour as a label does, and
-            // sits in a well as any other edit.
-            let on_field = msg == WM_CTLCOLOREDIT
-                || msg == WM_CTLCOLORLISTBOX
-                || unsafe { GetDlgCtrlID(control) } == ID_EXT_ERR_DETAIL;
+            let on_card = ON_CARD.with(|c| c.borrow().contains(&(control.0 as isize)));
+            // A read-only edit asks for its colour as a label does.
+            let sheet = msg == WM_CTLCOLORLISTBOX || unsafe { GetDlgCtrlID(control) } == ID_EXT_ERR_DETAIL;
+            let (brush, ground) = match (msg == WM_CTLCOLOREDIT, on_card) {
+                _ if sheet => colors.card,
+                (true, true) => colors.soft,
+                (true, false) | (false, true) => colors.card,
+                (false, false) => colors.shell,
+            };
             // A note, or a label whose control is off, in the quieter ink.
             let quiet = msg == WM_CTLCOLORSTATIC
+                && !sheet
                 && (NOTES.with(|n| n.borrow().contains(&(control.0 as isize)))
                     || unsafe { !IsWindowEnabled(control).as_bool() });
             unsafe {
                 SetTextColor(hdc, COLORREF(if quiet { colors.muted } else { colors.ink }));
-                SetBkColor(hdc, COLORREF(if on_field { colors.field_color } else { colors.background_color }));
+                SetBkColor(hdc, COLORREF(ground));
             }
-            LRESULT(if on_field { colors.field } else { colors.background })
+            LRESULT(brush)
         }
         WM_ERASEBKGND => LRESULT(1),
+        WM_PRINTCLIENT => {
+            let mut rect = RECT::default();
+            unsafe {
+                let _ = GetClientRect(hwnd, &mut rect);
+            }
+            if let Some((palette, scale)) = LOOK.with(|l| l.get()) {
+                let hdc = HDC(wparam.0 as _);
+                SURFACES.with(|s| s.borrow_mut().0.paint(hdc, rect, |g| paint_ground(g, hwnd, rect, &palette, scale)));
+            }
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             unsafe {
                 let hdc = BeginPaint(hwnd, &mut ps);
                 let mut rect = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rect);
-                let wells = WELLS.with(|w| w.borrow().clone());
-                let page = PAGE.with(Cell::get);
-                if let Some((palette, scale)) = LOOK.with(|l| l.get()) {
-                    let px = |v: i32| v as f32 * scale;
+                if let Some(page) = PICTURE.with(|p| p.take()) {
+                    let _ = BitBlt(hdc, 0, 0, rect.right, rect.bottom, Some(page), 0, 0, SRCCOPY);
+                } else if let Some((palette, scale)) = LOOK.with(|l| l.get()) {
+                    // Only what is asked for: a hover on a button of the
+                    // caption does not draw the page again.
                     SURFACES.with(|s| {
-                        s.borrow_mut().0.paint(hdc, rect, |g| {
-                            g.fill(rect.into(), palette.field);
-                            // The side list on the shell, a hairline at its edge.
-                            let rail = RectF::new(0.0, 0.0, px(RAIL), rect.bottom as f32);
-                            g.fill(rail, palette.chrome);
-                            g.fill(RectF::new(rail.right - 1.0, 0.0, rail.right, rail.bottom), palette.line);
-                            for y in DIVIDERS.iter().filter(|(p, _)| *p == page).map(|(_, y)| *y) {
-                                let top = px(y).round();
-                                g.fill(RectF::new(px(PAGE_X), top, px(PAGE_X + PAGE_W), top + 1.0), palette.line);
-                            }
-                            for (well, on) in &wells {
-                                if on.is_none_or(|p| p == page) {
-                                    widgets::draw_well(g, (*well).into(), &palette, scale);
-                                }
-                            }
-                        })
+                        s.borrow_mut().0.paint(hdc, ps.rcPaint, |g| paint_ground(g, hwnd, rect, &palette, scale))
                     });
                 }
                 let _ = EndPaint(hwnd, &ps);
