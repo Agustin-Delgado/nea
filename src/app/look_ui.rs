@@ -37,7 +37,7 @@ const TIMER_LOOK: usize = 0x56;
 /// frames 150 ms after them. The picture goes when a capture of the view has
 /// the page in it; the screen shows that frame this much later.
 const AFTER_PROOF_MS: u32 = 50;
-const TIMER_LOOK_PROOF: usize = 0x59;
+const TIMER_LOOK_PROOF: usize = 0x63;
 /// A capture that came back empty is asked for again this much later.
 const PROOF_AGAIN_MS: u32 = 50;
 const TIMER_LOOK_SAVE: usize = 0x57;
@@ -52,8 +52,8 @@ const HELD_MS: u32 = 300;
 /// there is to show until the new page draws. Let go at 300 ms, it left
 /// the empty ground for up to 200 ms before a heavy page drew (recorded).
 const HELD_BARE_MS: u32 = 1000;
-const TIMER_INCOMING: usize = 0x5a;
-const TIMER_INCOMING_PROOF: usize = 0x5d;
+const TIMER_INCOMING: usize = 0x64;
+const TIMER_INCOMING_PROOF: usize = 0x65;
 /// After the new page says it drew (two of its animation frames), the
 /// screen shows that frame this much later; the view left goes under it then.
 const AFTER_INCOMING_MS: u32 = 20;

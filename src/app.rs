@@ -141,9 +141,9 @@ const WM_APP_PAINTED: u32 = WM_APP + 5;
 const WM_APP_SWITCH: u32 = WM_APP + 6;
 /// The latest a tab change waits for its paint to change the views: a
 /// window that does not paint (minimized, covered) still changes them.
-const TIMER_SWITCH: usize = 0x5c;
+const TIMER_SWITCH: usize = 0x61;
 /// The deadlines of sign-in windows of extensions (`auth_ui`), while one waits.
-const TIMER_AUTH: usize = 0x5d;
+const TIMER_AUTH: usize = 0x62;
 const SWITCH_LATEST_MS: u32 = 50;
 const MENU_PIN: usize = 10;
 const MENU_DUPLICATE: usize = 11;
