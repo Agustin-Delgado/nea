@@ -183,6 +183,9 @@ pub fn label_font(scale: f32) -> Font {
 
 const LABEL_DOT_W: i32 = 20;
 const LABEL_PAD: i32 = 8;
+/// Between a tab of a top strip and the label of the group after it, over
+/// the gap between two tabs.
+const LABEL_AIR: i32 = 4;
 const LABEL_MAX_W: i32 = 140;
 /// The tinted chip of a label on a top strip.
 const CHIP_H: f32 = 22.0;
@@ -766,7 +769,7 @@ fn layout_one_row(
 }
 
 /// The tabs of a top strip from `start`, sized so they and + end by `end`
-/// (each between 44 px and `TOP_TAB_MAX_W`), with each group's label
+/// (each between 32 px and `TOP_TAB_MAX_W`), with each group's label
 /// before its first tab: the tabs, the labels and the + button.
 fn lay_top_tabs(
     tabs: &[TabInfo],
@@ -788,12 +791,12 @@ fn lay_top_tabs(
     for tab in tabs {
         let group = group_of(tab, groups);
         if group.map(|g| g.id) != previous {
-            labels_w += group.map_or(0, |g| g.label_w + gap);
+            labels_w += group.map_or(0, |g| g.label_w + gap + m.px(LABEL_AIR));
             previous = group.map(|g| g.id);
         }
     }
     let available = end - start - plus_w - pinned * (pinned_w + gap) - normal * gap - labels_w;
-    let normal_w = if normal > 0 { (available / normal).clamp(m.px(44), m.px(TOP_TAB_MAX_W)) } else { 0 };
+    let normal_w = if normal > 0 { (available / normal).clamp(m.px(32), m.px(TOP_TAB_MAX_W)) } else { 0 };
 
     let mut x = start;
     let mut items = Vec::with_capacity(tabs.len());
@@ -804,6 +807,10 @@ fn lay_top_tabs(
         let id = group.map(|g| g.id);
         if id != previous {
             if let Some(g) = group {
+                // A group starts a little away from the tab before it.
+                if x > start {
+                    x += m.px(LABEL_AIR);
+                }
                 labels.push(Label {
                     id: g.id,
                     rect: Rect::new(x, item_top, x + g.label_w, item_bottom),
@@ -1498,7 +1505,11 @@ fn paint_tab(g: &Painter, p: &Paint, item: &Item, tab: &TabInfo, rect: RectF, sh
         let mark = px(size::MARK);
         let (cx, cy) = rect.center();
         let centred = item.pinned || p.layout.compact;
-        let mark_x = if centred { cx - mark / 2.0 } else { rect.left + px(10.0) };
+        // A tab too narrow for a title has its icon in the middle; the icon
+        // goes there little by little as the tab gets narrower.
+        let narrow = if centred { 1.0 } else { ((px(56.0) - rect.width()) / px(10.0)).clamp(0.0, 1.0) };
+        let lead = rect.left + px(10.0);
+        let mark_x = lead + (cx - mark / 2.0 - lead) * narrow;
         let mark_rect = RectF::new(mark_x, cy - mark / 2.0, mark_x + mark, cy + mark / 2.0);
         if tab.loading {
             let r = px(5.5);
@@ -1898,23 +1909,14 @@ fn draw_nav(g: &Painter, rect: RectF, button: NavButton, loading: bool, ink: Col
             g.line((cx - d, cy + d), (cx + d, cy - d), w, ink);
         }
         NavButton::Reload => {
-            let r = s(5.5);
-            let (start, sweep) = (0.35, 5.2);
-            g.arc(cx, cy, r, start, sweep, s(1.4), ink);
-            // The arrowhead where the arc ends, pointing on round.
-            let a = start + sweep;
-            let (sin, cos) = a.sin_cos();
+            // Most of a circle, clockwise, and an open arrowhead where it
+            // ends: a line's weight all along, as the arrows beside it.
+            let r = s(5.6);
+            let (start, sweep) = (110f32.to_radians(), 320f32.to_radians());
+            g.arc(cx, cy, r, start, sweep, w, ink);
+            let (sin, cos) = (start + sweep).sin_cos();
             let (ex, ey) = (cx + r * sin, cy - r * cos);
-            let (tx, ty) = (cos, sin);
-            let (nx, ny) = (sin, -cos);
-            g.polygon(
-                &[
-                    (ex + tx * s(2.6), ey + ty * s(2.6)),
-                    (ex - tx * s(0.8) + nx * s(2.6), ey - ty * s(0.8) + ny * s(2.6)),
-                    (ex - tx * s(0.8) - nx * s(2.6), ey - ty * s(0.8) - ny * s(2.6)),
-                ],
-                ink,
-            );
+            g.polyline(&[(ex, ey - s(3.6)), (ex, ey), (ex - s(3.6), ey)], w, ink);
         }
     }
 }
@@ -1928,18 +1930,25 @@ pub fn ghost_ground(g: &Painter, rect: RectF, radius: f32, over: f32, pressed: f
     }
 }
 
-/// A gear, about 16 px: a ring with eight teeth around a hub, in outline
-/// like the puzzle piece beside it.
+/// A gear, about 16 px: one outline around its eight teeth, and a hub, like
+/// the puzzle piece beside it.
 pub fn draw_gear(g: &Painter, rect: RectF, color: Rgb, scale: f32) {
     let s = |v: f32| v * scale;
     let (cx, cy) = rect.center();
     let w = s(1.3);
-    g.arc(cx, cy, s(4.6), 0.0, std::f32::consts::TAU - 0.001, w, color);
-    g.arc(cx, cy, s(1.9), 0.0, std::f32::consts::TAU - 0.001, w, color);
-    for i in 0..8 {
-        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-        g.line((cx + s(5.0) * sin, cy - s(5.0) * cos), (cx + s(6.6) * sin, cy - s(6.6) * cos), s(2.1), color);
+    let at = |radius: f32, degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        (cx + s(radius) * sin, cy - s(radius) * cos)
+    };
+    // Each tooth: up its side, across its top, down, and to the next one.
+    let mut outline = Vec::with_capacity(33);
+    for tooth in 0..8 {
+        let a = tooth as f32 * 45.0;
+        outline.extend([at(5.3, a - 14.0), at(6.9, a - 9.0), at(6.9, a + 9.0), at(5.3, a + 14.0)]);
     }
+    outline.push(outline[0]);
+    g.polyline(&outline, w, color);
+    g.arc(cx, cy, s(2.1), 0.0, std::f32::consts::TAU - 0.001, w, color);
 }
 
 /// A site's stand-in: its first letter on a small rounded square, as the

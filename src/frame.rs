@@ -34,7 +34,7 @@ pub const LEAD: i32 = 6;
 pub const NAV_LEAD: i32 = 12;
 /// The capsule's height (a tab's) and its corner.
 const CAPSULE_H: f32 = 28.0;
-const CAPSULE_RADIUS: f32 = 7.0;
+const CAPSULE_RADIUS: f32 = 10.0;
 /// The glyphs' outer box: Windows draws 10 px, these 8.
 const GLYPH: f32 = 8.0;
 /// How far the capsule's ground goes from the strip towards the ink, and
