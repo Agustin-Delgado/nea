@@ -234,6 +234,45 @@ test uses real pages. Those have no codes: the test compares each frame with
 how the page looked, thus read the saved frames before you believe an error.
 The test does not lock the computer: that case has no test.
 
+### Result of 2026-12-22
+
+The tree before these changes against the tree with them, 6 rounds of each in
+turns (the order changes in each round), 94 changes in a round. Pages of the
+test, window of 1400 x 900 on a screen of 1920 x 1080 at 60 Hz. Other programs
+used 100 % of the processor in all the rounds, so compare the two builds, and
+do not read the times as those of a quiet computer.
+
+| Case | Changes (each) | With bad frames, before / after | Page or picture, before / after (ms) | Live page, before / after (ms) |
+|---|---:|---:|---:|---:|
+| `two_dark` | 96 | 0 / 0 | 46 / 42 | 435 / 196 |
+| `dark_light` | 96 | 1 / 0 | 44 / 39 | 434 / 184 |
+| `hovered` | 96 | 0 / 0 | 38 / 37 | 430 / 191 |
+| `burst` | 24 | 22 / 0 | 46 / 33 | 400 / 176 |
+| `quick` | 48 | 5 / 0 | 48 / 37 | 360 / 142 |
+| `loading` | 36 | 12 / 0 | 671 / 864 | 672 / 913 |
+| `close` | 24 | 24 / 0 | 156 / 42 | 174 / 360 |
+| `discarded` | 24 | 13 / 1 | 526 / 37 | 798 / 674 |
+| `fresh` | 24 | 0 / 0 | 48 / 42 | 424 / 186 |
+| `split` | 48 | 7 / 1 | 56 / 242 | 426 / 268 |
+| `panel` | 48 | 0 / 0 | 38 / 38 | 381 / 168 |
+| All | 564 | 84 / 2 | | |
+
+- The times are the medians of all the changes of the case. In the 6 rounds,
+  the median of the live page of `two_dark` went from 374 to 462 ms before and
+  from 189 to 249 ms after: the two groups do not touch.
+- One page of `discarded` did not come in 8 s with the new build. The engine
+  said that the navigation started, and then nothing. The
+  cause is not known. A test of loads alone, 320 with each build in turns on
+  the same busy computer, had no page that did not come.
+- `split`: the change to a pair of tabs has no picture and takes about 300 ms
+  in the two builds; the change to a single tab takes 40 to 50 ms. The median
+  is between the two groups, thus it moves from one to the other.
+- `close`: the live page comes later than before, but the person sees its
+  picture 114 ms sooner, and not the empty ground. Nea holds the work of the
+  engine while the strip moves, and the picture waits for it.
+- `loading`: most of this time is the page (700 ms in the server of the test).
+  The spread of the two builds is larger than their difference.
+
 The test also compares the trace of Nea with the frames. See "Trace points of
 a tab change" in [building.md](building.md).
 

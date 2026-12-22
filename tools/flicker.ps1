@@ -19,7 +19,7 @@
   2 wrong arguments. 3 the screen could not be read (locked, or covered).
 
   Cases: two_dark, dark_light, hovered, burst, quick, away_35s, away_5min
-  (-Long), loading, close, discarded, minimize, maximize, resize, split,
+  (-Long), loading, close, discarded, fresh, minimize, maximize, resize, split,
   panel, start. docs/design.md, "Test of the tab change", tells what each one
   does and what the columns mean.
 

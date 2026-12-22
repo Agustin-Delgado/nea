@@ -568,6 +568,21 @@ Thus a change of a value changes this page in the same commit.
   "critical" and `HeapProfiler.collectGarbage` at the "lowered" stage):
   with 10 tabs, the renderers kept 447 MB (before 446 to 450 MB), and the
   GPU process increased by 8 MB.
+- No busy test over a longer time. The faults of a renderer were counted
+  over 10 s in place of one tick, so that a short burst does not take its
+  limit off (`BUSY_FAULTS_PER_SECOND`). With 20 heavy sites, two runs of each
+  build in turns, the private working set after 4 min was 120.5 and 165 MB
+  without it, and 154.5 and 196 MB with it. The processor use was the same.
+- No limit again for a renderer that lost it and is quiet now (after 60 s,
+  then after waits two times longer). It is correct in theory: of 20 heavy
+  sites, 18 to 35 renderers lost the limit at the sleep of their page, and
+  most of them kept a second one. But the private working set after 5 min was
+  97, 243 and 65.5 MB without it, and 139.5, 116, 106.5 and 124 MB with it
+  (runs in turns), all the hidden renderers together had 34, 89 and 23 MB
+  against 40, 49, 45 and 48 MB, and they used 0.03, 0.19 and 0.03 cores
+  against 0.10, 0.13, 0.03 and 0.08.
+- No pictures of the neighbour tabs decoded ahead of Ctrl+Tab. It keeps
+  about 4 MB of pixels for each one, to save about 20 ms of a change.
 
 ## Leaks
 
@@ -1481,3 +1496,72 @@ Private working set, script control (`memory`).
   165 MB live, 38 MB after).
 - Not measured: the commit, the same with many tabs, a longer recording,
   and a machine with no pressure.
+
+### 2026-12-22: the figures of 2026-12-08 again, and the start
+
+The heavy sites gave higher figures on 2026-12-11 than on 2026-12-08. This
+test tells if the cause is in the code. Published `nea.exe` of 0.1.46 and of
+0.1.48, the tree before the changes of this day ("base") and with them
+("new"), in turns.
+
+- Machine: Windows 11 Pro 10.0.26300, 32 GB of RAM, WebView2 runtime
+  159.0.4402.72 (2026-12-09: 10.0.26200 and 158.0.4370.61). Other programs
+  used 40 to 100 % of the processor, and 2 to 18 GB of RAM were available
+  (2026-12-09: 13.7 to 16.7 GB).
+
+20 heavy sites, `tools/measure.ps1` with the command line of 2026-12-08 (31
+samples), MB:
+
+| Build | Runs | Open | Median | 5 min idle | Median |
+|---|---:|---|---:|---|---:|
+| 0.1.46 | 3 | 378.6, 397.5, 376.8 | **378.6** | 79.6, 76.3, 97.3 | **79.6** |
+| 0.1.48 | 1 | 540.4 | not a median | 102.6 | not a median |
+| base | 3 | 383.2, 374.2, 512.0 | **383.2** | 86.9, 115.9, 239.7 | **115.9** |
+| new | 4 | 643.1, 474.9, 331.5, 381.9 | **428.4** | 178.7, 77.7, 145.8, 233.7 | **162.3** |
+
+The same sites with a script that also reads the kind of each process (night
+of 2026-12-21, 2 to 10 GB available; the display was off in the first run of
+each build), MB:
+
+| Build | Runs | Open | About 5 min idle | Page faults/s at rest | Processor cores at rest |
+|---|---:|---|---|---|---|
+| 0.1.46 | 3 | 332, 368, 410 | 102, 118, 125 | 6,900 to 15,000 | 0.34 to 0.97 |
+| 0.1.48 | 3 | 411, 432, 496 | 104, 122, 132 | 2,600 to 4,000 | 0.11 to 0.23 |
+| base | 5 | 309, 330, 376, 407, 412 | 97, 120, 160, 165, 262 | 1,900 to 4,100 | 0.09 to 0.23 |
+
+- **No version gives the figures of 2026-12-08 now** (107 MB open, 23 MB
+  idle), and 0.1.46 does not give those of 2026-12-09 (133 and 32.5 MB) with
+  the same command line: it opens at 378.6 MB and has 79.6 MB idle. Thus
+  that part of the increase does not come from the code.
+- Open: the page on screen (the first page of the New York Times) had 173 to
+  242 MB alone in each of the 13 runs, 216 to 221 MB with 0.1.46. On
+  2026-12-08 all of Nea had 107 MB with that address on screen. The GPU
+  process had 11 to 18 MB in all the runs: its trim works as before.
+- Idle: 0.1.46 stayed from 76 to 97 MB, and the builds since 0.1.48 went from
+  78 to 240 MB. "base" and "new" have the same spread: with the runs of the
+  script too, 87 to 262 MB (8 runs) and 66 to 243 MB (7 runs), median 140 and
+  146 MB. The cause of the increase is probably
+  the limit that 0.1.48 takes off a renderer that runs. The quiet hidden
+  renderers had 1 to 8 MB above that limit with 0.1.46, and 5 to 78 MB with
+  the later builds (16 runs with the script above). It is the price of the
+  processor time that 0.1.46 used at rest, 2 to 4 times more. A test that
+  gives the limit back did not help: see "What Nea does not do, and why".
+- Not known: how much of the difference comes from the sites, from the new
+  runtime and from the memory that was available. The runtime of 2026-12-08
+  was not tested again.
+
+Start with an empty profile, "base" and "new" in turns, the first one changes
+in each round. The first line reads the screen (`tools/flicker.ps1`, case
+`start`, the page is alive); the others read the trace (`navigation completed`):
+
+| Series | Starts of each | base: median (ms) | new: median (ms) | Starts over 2.5 s, base / new |
+|---|---:|---:|---:|---:|
+| Screen | 30 | 4,253 | 4,296 | not used |
+| Trace | 60 | 1,294 | 1,312 | 1 / 5 |
+| Trace, with a copy of base | 100 | 1,448 (copy: 1,514) | 1,504 | 5 (copy: 5) / 5 |
+
+- The start is not slower. The second series had more slow starts with the new
+  build, so the third one had an exact copy of base in it: the slow starts are
+  the same in the three.
+- Before the first page, the engine uses most of the time: the view was ready
+  at 969 ms and the window at 186 ms (medians of base, 60 starts).
