@@ -551,6 +551,35 @@ impl App {
         }
     }
 
+    /// A page on screen loaded: one picture of it a moment later. The one
+    /// taken as the load ends is often empty (the page did not paint yet),
+    /// and a tab that is left because a new one opens gives none: coming
+    /// back to it showed the empty ground until it drew, 3.4 s when its view
+    /// was gone (recorded).
+    pub(super) fn save_look_soon(&self) {
+        SAVED_AGAIN.with(|s| s.set(true));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_LOOK_SAVE, SAVE_AFTER_MS, Some(on_save_timer));
+        }
+    }
+
+    /// Asks for the first frame of a page on screen, when nothing knows yet
+    /// that it drew (`WebTab::presented`): without it, `leave_view` takes no
+    /// picture. Only a page with a picture over it was asked before, so a new
+    /// tab, or the next tab after a close, was left with no picture of it.
+    /// Not while it loads: its empty first page is no frame of it.
+    pub(super) fn ask_first_frame(&self, id: u64) {
+        if let Some(tab) = self.tabs.get(id)
+            && !tab.loading
+            && let Live::Ready(web) = &tab.live
+            && web.shown_at().is_some()
+            && !web.presented
+            && !crate::web::never_loaded(&web.source(), &tab.url)
+        {
+            web.after_frame(id);
+        }
+    }
+
     /// The view of `id` was just made: a picture up for it goes back over
     /// the new view, until the page draws.
     pub(super) fn look_new_view(&self, id: u64) {
@@ -613,6 +642,19 @@ impl App {
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK_HELD, held, Some(on_held_timer));
         }
+    }
+
+    /// Whether nothing would show when `id` comes back. A page that is left
+    /// because a new tab opens is hidden at once, with no picture; one that
+    /// has none at all waits for its first, one or two frames. Without it,
+    /// the return showed the empty ground for 300 ms (recorded).
+    pub(super) fn has_no_look(&self, id: u64) -> bool {
+        self.tabs.get(id).is_some_and(|tab| {
+            !tab.private
+                && crate::look::wanted(&tab.url)
+                && matches!(&tab.live, Live::Ready(web) if !web.held)
+                && !crate::look::path(&crate::storage::data_dir().join(crate::look::DIR), &tab.url).exists()
+        })
     }
 
     /// Before the tab `id` is shown: a view held there a moment ago is the
@@ -752,10 +794,9 @@ impl App {
     /// they are on screen.
     pub(super) fn look_drawn(&mut self, id: u64) {
         crate::diag::trace(|| format!("frames tab={id}: the page ran two, the screen may not have them"));
-        if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
-            && web.shown_at().is_some()
-        {
-            web.presented = true;
+        if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
+            web.frame_asked.set(false);
+            web.presented |= web.shown_at().is_some();
         }
         self.incoming_drawn(id);
         if shown_for() == Some(id) {

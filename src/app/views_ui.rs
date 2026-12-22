@@ -64,15 +64,21 @@ impl App {
         let views: Vec<(u64, View)> = self.tabs.all().map(|t| (t.id, view_of(&t.live))).collect();
         let mut wake = Vec::new();
         let mut hid = false;
-        for change in plan(&views, &wanted) {
+        let changes = plan(&views, &wanted);
+        let new_view = changes.iter().any(|c| matches!(c, Change::Wake(_)));
+        for change in changes {
             match change {
                 Change::Show(id, bounds) => {
                     if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live) {
                         let _doing = crate::diag::doing(&"view:show", id);
                         web.show(bounds);
                     }
+                    self.ask_first_frame(id);
                 }
                 Change::Hide(id) => {
+                    if new_view && self.has_no_look(id) {
+                        self.leave_view(id);
+                    }
                     // A view left a moment ago goes when its picture is taken.
                     if let Some(Live::Ready(web)) = self.tabs.get_mut(id).map(|t| &mut t.live)
                         && !web.held

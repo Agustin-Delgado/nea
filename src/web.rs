@@ -345,6 +345,8 @@ pub struct WebTab {
     /// (`Event::Drawn`). Made visible again, a view has nothing on screen
     /// until then: its window shows what is under it.
     pub presented: bool,
+    /// `after_frame` waits for its answer: a second question gives nothing.
+    pub frame_asked: std::cell::Cell<bool>,
     /// The child window the engine made for the view (found when it is first
     /// left, `view_window`), to put it over or under the new page.
     pub window: Option<isize>,
@@ -691,6 +693,7 @@ impl WebTab {
                 held: false,
                 hidden_at: None,
                 presented: false,
+                frame_asked: std::cell::Cell::new(false),
                 window: None,
                 typing: Rc::new(Cell::new(false)),
                 link_press: Rc::new(Cell::new(None)),
@@ -1011,6 +1014,7 @@ impl WebTab {
             let waking = self.shown.is_none() || was_parked || was_suspended;
             if waking {
                 self.presented = false;
+                self.frame_asked.set(false);
                 // Make visible before resizing when waking from suspend/park:
                 // resizing a hidden/suspended WebView2 first can leave its
                 // compositor swapchain stuck blank white.
@@ -1498,6 +1502,9 @@ impl WebTab {
     /// The page ran them; the screen may not have them yet
     /// (`capture_proof`).
     pub fn after_frame(&self, id: u64) {
+        if self.frame_asked.replace(true) {
+            return;
+        }
         let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
             push(Event::Drawn(id));
             Ok(())

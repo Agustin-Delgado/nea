@@ -2766,8 +2766,10 @@ impl App {
                 }
                 if ok && self.visible_tabs().contains(&id) {
                     self.capture_thumb(id, true);
+                    self.save_look_soon();
                 }
                 self.launch_look_navigated(id);
+                self.ask_first_frame(id);
                 if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live)
                     && let Some((x, y)) = self.scrolls.arrived(id, &web.source(), ok)
                 {
