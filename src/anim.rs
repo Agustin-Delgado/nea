@@ -421,6 +421,12 @@ impl<K: Eq + Hash + Copy> Levels<K> {
         tween.to(target, now, spec);
     }
 
+    /// Where a level is the first time it is seen: at rest there, not on its
+    /// way from 0.
+    pub fn start_at(&mut self, key: K, value: f32) {
+        self.map.entry(key).or_insert_with(|| Tween::rest(value));
+    }
+
     /// Jumps to 1 and heads back to 0: a press answered.
     pub fn pulse(&mut self, key: K, now: Instant, spec: Spec) {
         self.map.insert(key, Tween::new(1.0, 0.0, now, spec));

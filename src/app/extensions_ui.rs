@@ -1512,20 +1512,20 @@ impl App {
             .extensions
             .iter()
             .map(|e| {
-                let mut parts = vec![e.name.clone()];
-                if !e.version.is_empty() {
-                    parts.push(e.version.clone());
-                }
-                parts.push(if e.enabled { "enabled" } else { "disabled" }.to_string());
+                // After the tab: the quieter text at the row's right end.
+                let mut parts = vec![if e.enabled { "On" } else { "Off" }.to_string()];
                 if e.pinned {
-                    parts.push("pinned".to_string());
+                    parts.push("Pinned".to_string());
                 }
-                parts.push(source_label(e).to_string());
                 let errors = self.extensions.errors.count(errors_key(e));
                 if errors > 0 {
                     parts.push(settings_window::errors_button_text(errors));
                 }
-                parts.join("  ·  ")
+                parts.push(source_label(e).to_string());
+                if !e.version.is_empty() {
+                    parts.push(e.version.clone());
+                }
+                format!("{}\t{}", e.name.replace('\t', " "), parts.join(" · "))
             })
             .collect();
         let offset = super::panel_ui::local_offset();
@@ -1538,6 +1538,8 @@ impl App {
                 let entries = self.extensions.errors.of(errors_key(e));
                 settings_window::ExtensionErrors {
                     name: e.name.clone(),
+                    enabled: e.enabled,
+                    pinned: e.pinned,
                     lines: entries.iter().rev().map(|entry| crate::extension_errors::line(entry, offset)).collect(),
                     details: entries.iter().rev().map(|entry| crate::extension_errors::detail(entry, offset)).collect(),
                 }
