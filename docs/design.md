@@ -261,9 +261,13 @@ do not read the times as those of a quiet computer.
   the median of the live page of `two_dark` went from 374 to 462 ms before and
   from 189 to 249 ms after: the two groups do not touch.
 - One page of `discarded` did not come in 8 s with the new build. The engine
-  said that the navigation started, and then nothing. The
-  cause is not known. A test of loads alone, 320 with each build in turns on
-  the same busy computer, had no page that did not come.
+  said that the navigation started, and then nothing. A test of the same step
+  alone, in four windows of Nea at the same time on a computer with 90 % of
+  its memory promised, had 10 loads of more than 8 s in 1,770 before and 11 in
+  1,800 after, and each page came in less than 13 s. They came in groups: 14
+  of the 19 moments with a slow load (more than 4 s) had one in two or more
+  windows, of the two builds. Thus the wait is probably in the engine or in
+  the computer, not in these changes.
 - `split`: the change to a pair of tabs has no picture and takes about 300 ms
   in the two builds; the change to a single tab takes 40 to 50 ms. The median
   is between the two groups, thus it moves from one to the other.
