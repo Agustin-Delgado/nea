@@ -1274,7 +1274,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         crate::favicon::WM_APP_FAVICON => {
             if crate::favicon::take_arrived() {
-                with_app(|app| app.invalidate_strip());
+                with_app(|app| app.icons_arrived());
             }
             LRESULT(0)
         }
@@ -1892,6 +1892,19 @@ impl App {
                 Some(RECT::default())
             }
         }
+    }
+
+    /// Everything that draws site icons. An icon can come seconds after its
+    /// page (7 s for a tab left while it loaded): the bookmarks bar and the
+    /// open list kept the letter until something else repainted them.
+    fn icons_arrived(&self) {
+        self.invalidate_strip();
+        for item in &self.layout.bookmarks.items {
+            unsafe {
+                let _ = InvalidateRect(Some(self.hwnd), Some(&item.win()), false);
+            }
+        }
+        self.omnibar.icons_arrived();
     }
 
     fn invalidate_strip(&self) {

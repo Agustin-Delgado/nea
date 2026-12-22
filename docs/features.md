@@ -92,7 +92,10 @@ the strip, as in Chrome. A link that opens in a new tab and a duplicate
 open next to the tab they come from.
 
 Each tab shows the icon of its site. A tab without an icon, or a private tab,
-shows the initial of the site. When the pointer stops on a tab, a card
+shows the initial of the site. The engine gives the icon after the page. For a
+tab that you leave while it loads, that can be seconds later (up to 7 s with
+GitHub), or when you go back. Then the tabs, the bookmarks and the open list of
+the address field get it at the same time. When the pointer stops on a tab, a card
 appears, as in Chrome. The card shows these items:
 
 - The full title and the site.

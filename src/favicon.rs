@@ -230,11 +230,21 @@ fn source_of(view: &ICoreWebView2) -> String {
     }
 }
 
+/// The address of the page's icon; empty while the engine knows none.
+fn icon_uri(view: &ICoreWebView2) -> String {
+    let mut raw = PWSTR::null();
+    let Ok(view) = view.cast::<ICoreWebView2_15>() else { return String::new() };
+    unsafe { if view.FaviconUri(&mut raw).is_ok() { webview2_com::take_pwstr(raw) } else { String::new() } }
+}
+
 fn fetch(view: &ICoreWebView2, window: isize) {
     let Some(host) = key(&source_of(view)) else { return };
+    crate::diag::trace(|| format!("site icon host={host} asked, at={}", icon_uri(view)));
     let Ok(view) = view.cast::<ICoreWebView2_15>() else { return };
     let handler = GetFaviconCompletedHandler::create(Box::new(move |result, stream| {
+        let worked = result.is_ok();
         let png = result.ok().and(stream).and_then(|s| image::stream_bytes(&s)).unwrap_or_default();
+        crate::diag::trace(|| format!("site icon host={host} answered={worked} bytes={}", png.len()));
         if png.is_empty() {
             return Ok(());
         }
