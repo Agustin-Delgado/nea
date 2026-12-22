@@ -296,6 +296,10 @@ difference (`trace` in its result).
 | `change tab=N: the engine was told to show it` | The view got `Resume`, its size and its visibility. The page did not draw yet |
 | `frames tab=N: the page ran two, the screen may not have them` | The page ran two animation frames. This does not prove that they are on screen: a picture that went away here left empty frames |
 | `look tab=N proof=true` | A capture by the engine contains the page. `false`: the capture was empty, and Nea asks again |
+| `look: the screen shows the page under it` | Two reads of the screen, through some clear pixels of the picture, had the page |
+| `look tab=N clear pixels=P` | The picture has `P` clear pixels. `0`: too little contrast, and only a capture can take the picture away |
+| `look: under the picture the screen has: S` | What a read of the screen found there: `Page`, `Empty` (one plain color) or `Other` |
+| `look stays: the engine has the page, the screen is empty` | A capture had the page 50 ms ago, but the screen still has one plain color there |
 | `look tab=N down after T ms` | Nea takes the picture away, `T` ms after it came. The live page shows in the next frame |
 
 ## Updates

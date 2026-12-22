@@ -2,8 +2,9 @@
 //! comes back with a view that has nothing to draw (made out of sight, or
 //! parked) shows its picture from disk at once, in a window over the
 //! page; the window goes when the page has drawn its first frame
-//! (`WebTab::after_frame`) and a capture of the view shows the page, and at
-//! the latest after `look::HOLD`.
+//! (`WebTab::after_frame`) and the screen shows it under the picture
+//! (`spots.rs`). When the page is not as in its picture, a capture of the
+//! view that shows the page is enough. The latest is `look::HOLD`.
 //!
 //! Measured before: a page loaded out of sight came on screen 350 ms after
 //! the click, with an empty ground until then.
@@ -13,14 +14,20 @@
 //! folder, until the page paints. The window deletes the file when the
 //! picture goes, and at exit.
 
-use std::{cell::RefCell, path::PathBuf};
+use std::{
+    cell::RefCell,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
         Graphics::Gdi::{
-            AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen,
-            CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, SelectObject,
+            AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt, ClientToScreen,
+            CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+            SRCCOPY, SelectObject,
         },
         System::LibraryLoader::GetModuleHandleW,
         UI::WindowsAndMessaging::*,
@@ -29,7 +36,11 @@ use windows::{
 };
 
 use super::App;
-use crate::{image, look, tabs::Live};
+use crate::{
+    image, look,
+    spots::{self, Sight, Spots},
+    tabs::Live,
+};
 
 const TIMER_LOOK: usize = 0x56;
 /// Two animation frames do not prove that the page is on screen: a view that
@@ -40,6 +51,12 @@ const AFTER_PROOF_MS: u32 = 50;
 const TIMER_LOOK_PROOF: usize = 0x63;
 /// A capture that came back empty is asked for again this much later.
 const PROOF_AGAIN_MS: u32 = 50;
+/// The screen is read again this much later, until it shows the page. A read
+/// takes one frame of the screen.
+const READ_AGAIN: Duration = Duration::from_millis(4);
+/// The capture shows the page, but the screen is empty under the picture:
+/// the picture stays this much longer at most.
+const EMPTY_AFTER_PROOF: Duration = Duration::from_millis(1000);
 const TIMER_LOOK_SAVE: usize = 0x57;
 /// A page that came on screen gets its picture this much later.
 const SAVE_AFTER_MS: u32 = 1500;
@@ -69,7 +86,11 @@ thread_local! {
     static PLACED: std::cell::Cell<Option<(HWND, i32, i32)>> = const { std::cell::Cell::new(None) };
     /// When the picture went up, for the trace: the person sees no live page
     /// until it goes.
-    static UP_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static UP_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// The clear pixels of the picture that is up.
+    static SPOTS: RefCell<Option<Spots>> = const { RefCell::new(None) };
+    /// When a capture of the engine showed the page of the picture that is up.
+    static PROVED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The tab whose picture is up.
     static TAB: RefCell<Option<u64>> = const { RefCell::new(None) };
     /// The file of the picture of a torn tab, while that picture is up.
@@ -77,10 +98,16 @@ thread_local! {
     /// The tab just shown under a view left a moment ago, until it draws.
     static INCOMING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// When the incoming tab was shown, for the trace.
-    static INCOMING_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static INCOMING_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The held views whose picture came while the new page had not drawn.
     static CAPTURED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
+
+/// Goes up with each picture and when it goes: a thread that reads the
+/// screen for an older one ends.
+static ROUND: AtomicU64 = AtomicU64::new(0);
+/// The last read of the screen found one colour under the picture.
+static EMPTY: AtomicBool = AtomicBool::new(false);
 
 unsafe extern "system" fn look_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
@@ -93,10 +120,109 @@ unsafe extern "system" fn look_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 }
 
 unsafe extern "system" fn on_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
+    let waits = PROVED_AT.with(|p| p.get()).is_some_and(|at| at.elapsed() < EMPTY_AFTER_PROOF);
+    if waits && EMPTY.load(Ordering::Relaxed) {
+        crate::diag::trace(|| "look stays: the engine has the page, the screen is empty".to_string());
+        // The timer goes on.
+        return;
+    }
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
     hide();
+}
+
+/// `WM_APP_SEEN`: the screen shows the page under the picture of this round.
+pub(super) fn on_seen(round: u64) {
+    if ROUND.load(Ordering::Relaxed) == round && shown_for().is_some() {
+        crate::diag::trace(|| "look: the screen shows the page under it".to_string());
+        hide();
+    }
+}
+
+/// Reads the column of the spots from the screen, on a thread of its own (a
+/// read waits for the compositor), until it shows the page two times. The
+/// first frames of a view that wakes can go again.
+fn watch_screen(app: HWND) {
+    let (Some(spots), Some(hwnd)) = (SPOTS.with(|s| s.borrow_mut().take()), WINDOW.with(|w| *w.borrow())) else {
+        return;
+    };
+    let mut place = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut place) }.is_err() {
+        return;
+    }
+    let (round, app) = (ROUND.load(Ordering::Relaxed), app.0 as isize);
+    let at = (place.left + spots.left as i32, place.top);
+    let _ = std::thread::Builder::new().name("screen".into()).spawn(move || {
+        let until = Instant::now() + look::HOLD;
+        let (mut times, mut last) = (0, None);
+        read_screen(at, &spots, |sight| {
+            if ROUND.load(Ordering::Relaxed) != round {
+                return false;
+            }
+            EMPTY.store(sight == Sight::Empty, Ordering::Relaxed);
+            if last.replace(sight) != Some(sight) {
+                crate::diag::trace(|| format!("look: under the picture the screen has: {sight:?}"));
+            }
+            times = if sight == Sight::Page { times + 1 } else { 0 };
+            if times == 2 {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(app as *mut _)),
+                        crate::web::WM_APP_SEEN,
+                        WPARAM(round as usize),
+                        LPARAM(0),
+                    );
+                }
+                return false;
+            }
+            std::thread::sleep(READ_AGAIN);
+            Instant::now() < until
+        });
+    });
+}
+
+/// Gives what the screen shows at the spots to `each`, again and again while
+/// it says so.
+fn read_screen((x, y): (i32, i32), spots: &Spots, mut each: impl FnMut(Sight) -> bool) {
+    let (width, height) = (spots::COLUMN as i32, spots.height as i32);
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bitmap) = CreateDIBSection(Some(dc), &rows(width, height), DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(dc, bitmap.into());
+            loop {
+                let read = BitBlt(dc, 0, 0, width, height, Some(screen), x, y, SRCCOPY);
+                let _ = GdiFlush();
+                let column = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
+                // A locked screen cannot be read.
+                if read.is_err() || !each(spots::see(spots, column)) {
+                    break;
+                }
+            }
+            SelectObject(dc, old);
+            let _ = DeleteObject(bitmap.into());
+        }
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+    }
+}
+
+/// A bitmap of BGRA rows, the first one at the top.
+fn rows(width: i32, height: i32) -> BITMAPINFO {
+    BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 unsafe extern "system" fn on_proof_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
@@ -257,8 +383,9 @@ fn show_layered(
         let _ =
             SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
+    new_round();
     PLACED.with(|p| p.set(Some((owner, x, y))));
-    UP_AT.with(|u| u.set(Some(std::time::Instant::now())));
+    UP_AT.with(|u| u.set(Some(Instant::now())));
     true
 }
 
@@ -279,20 +406,8 @@ fn update_layered(
 ) -> bool {
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: -height,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
         let mut bits = std::ptr::null_mut();
-        let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let Ok(bitmap) = CreateDIBSection(Some(dc), &rows(width, height), DIB_RGB_COLORS, &mut bits, None, 0) else {
             let _ = DeleteDC(dc);
             return false;
         };
@@ -356,8 +471,17 @@ pub(super) fn round_corners(data: &mut [u8], width: i32, height: i32, radii: [i3
     }
 }
 
+/// Another picture, or none: what is known of the last one ends.
+fn new_round() {
+    ROUND.fetch_add(1, Ordering::Relaxed);
+    EMPTY.store(false, Ordering::Relaxed);
+    PROVED_AT.with(|p| p.set(None));
+    SPOTS.with(|s| s.borrow_mut().take());
+}
+
 /// Takes the picture down.
 fn hide() {
+    new_round();
     let tab = TAB.with(|t| t.borrow_mut().take());
     if let (Some(tab), Some(at)) = (tab, UP_AT.with(|u| u.take())) {
         crate::diag::trace(|| format!("look tab={tab} down after {} ms", at.elapsed().as_millis()));
@@ -489,20 +613,43 @@ impl App {
         let Some(hwnd) = window(self.hwnd) else { return false };
         // The picture fits the width; it never stands past the page.
         let (at, height, radii) = ((rect.left, rect.top), rect.bottom - rect.top, self.pane_radii(rect));
+        let mut found = None;
+        let mut spotted = |out: &mut [u8], width: u32| {
+            let width = width as usize;
+            found = spots::find(out, width, out.len() / 4 / width.max(1));
+            if let Some(spots) = &found {
+                spots::clear(out, width, spots);
+            }
+            true
+        };
         let (size, up) = if let Some(px) = &prepared {
             let size = (px.width, px.height);
-            (size, show_layered(self.hwnd, hwnd, at, size, height, radii, |out| copy_rows(px, out)))
+            (
+                size,
+                show_layered(self.hwnd, hwnd, at, size, height, radii, |out| {
+                    copy_rows(px, out) && spotted(out, size.0)
+                }),
+            )
         } else {
             // Not prepared (a key, a quick click): the person waits for the
             // decode, so it goes straight into the memory of the window.
             let Ok(bytes) = std::fs::read(file) else { return false };
             let Some(picture) = image::open_fit(&bytes, width) else { return false };
             let size = (picture.width, picture.height);
-            (size, show_layered(self.hwnd, hwnd, at, size, height, radii, |out| picture.write(out)))
+            (
+                size,
+                show_layered(self.hwnd, hwnd, at, size, height, radii, |out| {
+                    picture.write(out) && spotted(out, size.0)
+                }),
+            )
         };
         if !up {
             return false;
         }
+        crate::diag::trace(|| {
+            format!("look tab={id} clear pixels={}", found.as_ref().map_or(0, |s: &Spots| s.list.len()))
+        });
+        SPOTS.with(|s| *s.borrow_mut() = found);
         if let Some(before) = TAB.with(|t| t.borrow_mut().replace(id)) {
             crate::diag::trace(|| format!("look tab={before} replaced"));
         }
@@ -713,7 +860,7 @@ impl App {
             return;
         }
         INCOMING.with(|i| i.set(Some(id)));
-        INCOMING_AT.with(|i| i.set(Some(std::time::Instant::now())));
+        INCOMING_AT.with(|i| i.set(Some(Instant::now())));
         // Showing the new view does not raise it, but the held ones go over
         // it again in case it did; the picture and the corners stay on top.
         for tab in &held {
@@ -820,6 +967,7 @@ impl App {
         }
         self.incoming_drawn(id);
         if shown_for() == Some(id) {
+            watch_screen(self.hwnd);
             self.prove_look(id);
         }
     }
@@ -855,6 +1003,7 @@ impl App {
         crate::diag::trace(|| format!("look tab={id} proof={shown}"));
         unsafe {
             if shown {
+                PROVED_AT.with(|p| p.set(Some(Instant::now())));
                 SetTimer(Some(self.hwnd), TIMER_LOOK, AFTER_PROOF_MS, Some(on_timer));
             } else {
                 SetTimer(Some(self.hwnd), TIMER_LOOK_PROOF, PROOF_AGAIN_MS, Some(on_proof_timer));

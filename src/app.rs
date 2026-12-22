@@ -1255,6 +1255,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             with_app(|app| app.finish_switch());
             LRESULT(0)
         }
+        crate::web::WM_APP_SEEN => {
+            look_ui::on_seen(wparam.0 as u64);
+            LRESULT(0)
+        }
         crate::web::WM_APP_PROOF => {
             with_app(|app| app.look_proof(wparam.0 as u64, lparam.0 == 1));
             LRESULT(0)

@@ -38,6 +38,9 @@ pub const WM_APP_EVENTS: u32 = WM_APP + 1;
 /// of events is the UI thread's. WPARAM is the tab, LPARAM 1 if the page
 /// is in it.
 pub const WM_APP_PROOF: u32 = WM_APP + 7;
+/// The screen shows the page under its picture (`app/look_ui.rs`). wParam:
+/// the round of the picture.
+pub const WM_APP_SEEN: u32 = WM_APP + 8;
 
 thread_local! {
     /// A tab is held in a drag. Escape then belongs to the drag, not to the
