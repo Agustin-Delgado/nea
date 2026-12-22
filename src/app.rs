@@ -1203,6 +1203,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     app.close_popup_bubble("the window changed size");
                 }
                 if app.window_sized(kind) {
+                    app.ground_where_it_grew();
                     app.relayout()
                 }
                 app.space_name_follow();

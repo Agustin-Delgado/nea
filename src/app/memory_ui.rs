@@ -10,7 +10,10 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SIZE_MINIMIZED, SetTimer, WM_APP};
+use windows::Win32::{
+    Foundation::RECT,
+    UI::WindowsAndMessaging::{KillTimer, SIZE_MINIMIZED, SetTimer, WM_APP},
+};
 
 use super::{App, with_app};
 use crate::memory;
@@ -42,6 +45,8 @@ pub(super) enum Sight {
 #[derive(Default)]
 pub(super) struct MemoryUi {
     minimized_at: Option<Instant>,
+    /// The client area at the last size change.
+    sized: (i32, i32),
     /// The views are hidden because the window is minimized.
     pages_hidden: bool,
     /// The screen is off: nobody can see the pages.
@@ -142,6 +147,26 @@ impl App {
             self.memory.pages_hidden = false;
         }
         true
+    }
+
+    /// The window grew: the ground of the page goes where there was no
+    /// window, before the view covers it. Nothing paints there after, and
+    /// the engine draws at the new size some frames later: until then that
+    /// part was black (recorded after a maximize, on a busy computer).
+    pub(super) fn ground_where_it_grew(&mut self) {
+        let (width, height) = self.client_size();
+        let (before_w, before_h) = std::mem::replace(&mut self.memory.sized, (width, height));
+        let page = self.layout.content;
+        if before_w == 0 || self.locked() {
+            return;
+        }
+        let right = RECT { left: before_w, top: page.top, right: width, bottom: height };
+        let below = RECT { left: page.left, top: before_h, right: width, bottom: height };
+        for rect in [right, below] {
+            if rect.right > rect.left && rect.bottom > rect.top {
+                crate::gfx::fill_under_children(self.hwnd, rect, self.palette.field);
+            }
+        }
     }
 
     /// The screen went off or came on, or the session was locked or
