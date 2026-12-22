@@ -1612,12 +1612,27 @@ impl App {
     }
 
     fn relayout(&mut self) {
+        self.relayout_over(None, Vec::new());
+    }
+
+    /// Lays out again, with the picture of `next` over the page area while
+    /// the views change, and closes the views in `gone` under it.
+    fn relayout_over(&mut self, next: Option<u64>, gone: Vec<(WebTab, bool)>) {
         self.popup_bubble_follows();
         self.side_panel_follows();
         self.drop_look();
         self.tidy_pairs();
         self.lay_out();
+        if let Some(id) = next {
+            self.show_look(id);
+        }
+        for (web, private) in gone {
+            if private { self.close_private_view(web) } else { web.close() }
+        }
         self.show_active();
+        if let Some(id) = next {
+            self.look_wait(id);
+        }
         self.place_omnibar();
         self.invalidate();
     }
@@ -2228,15 +2243,20 @@ impl App {
         if ids.is_empty() {
             return;
         }
-        for &id in ids {
-            self.close_one(id);
-        }
-        self.relayout();
+        let before = self.tabs.active;
+        let gone = ids.iter().filter_map(|&id| self.close_one(id)).collect();
+        // The view of the page on screen goes last, under the picture of the
+        // next one: gone first, the empty ground showed until the engine woke
+        // the next page, about 200 ms at each close (recorded).
+        let next = self.tabs.active.filter(|_| self.tabs.active != before);
+        self.relayout_over(next, gone);
         self.focus_page();
         self.session_dirty = true;
     }
 
-    fn close_one(&mut self, id: u64) {
+    /// Takes the tab out of the list. Gives its view, still open, and
+    /// whether the tab was private.
+    fn close_one(&mut self, id: u64) -> Option<(WebTab, bool)> {
         // The tab that is held closes (its page closed itself, the engine died,
         // a key): the drag ends with it, and nothing follows a tab that is gone.
         if self.drag == Some(id) {
@@ -2251,14 +2271,14 @@ impl App {
         self.notify_tab_closed(id);
         let heir = self.unpair_closing(id);
         self.opening_closed(id);
-        if let Some(tab) = self.tabs.close(id)
-            && let Live::Ready(web) = tab.live
-        {
-            if tab.private { self.close_private_view(web) } else { web.close() }
-        }
+        let closed = self.tabs.close(id);
         if let Some(partner) = heir {
             self.tabs.select(partner);
         }
+        closed.and_then(|tab| match tab.live {
+            Live::Ready(web) => Some((web, tab.private)),
+            _ => None,
+        })
     }
 
     fn navigate_active(&mut self, url: &str) {
