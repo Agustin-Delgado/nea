@@ -18,7 +18,7 @@ use windows::{
     Win32::{
         Foundation::ERROR_SUCCESS,
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile},
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ},
             Registry::{
                 HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
                 RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetValueExW,
@@ -289,6 +289,36 @@ pub fn create_desktop_shortcut(file: &str, arguments: &str) -> Result<PathBuf, S
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     create_shortcut(&path, &exe, &dir, arguments).map_err(|e| format!("Cannot create the shortcut: {e}"))?;
     Ok(path)
+}
+
+/// Removes the desktop shortcuts that start this executable with exactly
+/// `arguments` (a deleted profile's), whatever they are called now.
+pub fn remove_desktop_shortcuts(arguments: &str) {
+    let (Ok(exe), Some(desktop)) = (std::env::current_exe(), desktop_dir()) else { return };
+    let Ok(entries) = fs::read_dir(desktop) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        let link = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if link && read_shortcut(&path).is_ok_and(|(target, args)| args == arguments && same_file(&target, &exe)) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
+/// The target and the arguments of a shortcut.
+fn read_shortcut(path: &Path) -> windows::core::Result<(PathBuf, String)> {
+    let text = |buffer: &[u16]| {
+        let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..end])
+    };
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.cast::<IPersistFile>()?.Load(&HSTRING::from(path), STGM_READ)?;
+        let mut target = [0u16; 1024];
+        link.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+        let mut arguments = [0u16; 1024];
+        link.GetArguments(&mut arguments)?;
+        Ok((PathBuf::from(text(&target)), text(&arguments)))
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

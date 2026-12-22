@@ -570,7 +570,19 @@ const SPARE_OLD: u32 = 8;
 pub fn apply_pending() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     clear_old(&exe);
-    swap_pending(&exe) && Command::new(&exe).args(std::env::args_os().skip(1)).env_remove(WAIT_VAR).spawn().is_ok()
+    swap_pending(&exe)
+        && Command::new(&exe).args(own_args(std::env::args_os().skip(1))).env_remove(WAIT_VAR).spawn().is_ok()
+}
+
+/// This process's arguments for the one that takes its place. It names the
+/// profile when there are several, so the person who already chose one is
+/// not asked again.
+fn own_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    if crate::profile_launch::settled() {
+        crate::profiles::args_naming(args, crate::profile_launch::current())
+    } else {
+        args.collect()
+    }
 }
 
 /// Swaps the verified package that waits in place of `exe`. True means
@@ -625,7 +637,7 @@ pub fn restart_into_update() -> bool {
     let _ = swap_pending(&exe);
     let args: Vec<OsString> = match RESTART_ARGS.lock().ok().and_then(|mut a| a.take()) {
         Some(args) => args.into_iter().map(OsString::from).collect(),
-        None => std::env::args_os().skip(1).collect(),
+        None => own_args(std::env::args_os().skip(1)),
     };
     restart_command(&exe, args, std::process::id()).spawn().is_ok()
 }

@@ -32,6 +32,8 @@ pub const DEFAULT_COLOR: GroupColor = GroupColor::Grey;
 pub const PROFILES_DIR: &str = "Profiles";
 /// The command line argument that names the profile.
 pub const ARG: &str = "--profile";
+/// The command line argument that asks for the picker (`profile_picker`).
+pub const ARG_CHOOSE: &str = "--choose-profile";
 /// A longer name does not fit the menu or the title.
 pub const MAX_NAME: usize = 32;
 
@@ -67,6 +69,10 @@ pub struct Registry {
     /// The lowest id never given. Ids are never reused, so a profile made
     /// later never finds the folders of an older one.
     pub next: u32,
+    /// The picker does not open at start ("Show at startup" is off). Kept
+    /// as the exception: a file from before the picker reads as "ask".
+    #[serde(skip_serializing_if = "is_false")]
+    pub no_picker: bool,
 }
 
 /// A profile as the menu and Settings show it.
@@ -139,6 +145,40 @@ impl Registry {
         id
     }
 
+    /// Whether `id` can be deleted: it is in the list and it is not the
+    /// first profile. The first one lives in Nea's own folders, among what
+    /// every profile shares, so its data cannot go as one folder. It is
+    /// always there, so the last profile is never deleted either.
+    pub fn deletable(&self, id: u32) -> bool {
+        id != DEFAULT_ID && self.profiles.iter().any(|e| e.id == id)
+    }
+
+    /// Takes `id` out of the list. Its number is never given again.
+    pub fn remove(&mut self, id: u32) -> bool {
+        if !self.deletable(id) {
+            return false;
+        }
+        self.next = self.next_id();
+        self.profiles.retain(|e| e.id != id);
+        if self.last == id {
+            self.last = DEFAULT_ID;
+        }
+        true
+    }
+
+    /// Gives `id` a colour. Profile 0 gets its entry here, with its name.
+    pub fn set_color(&mut self, id: u32, color: GroupColor) -> bool {
+        if let Some(entry) = self.profiles.iter_mut().find(|e| e.id == id) {
+            entry.color = color.name().to_string();
+            return true;
+        }
+        if id != DEFAULT_ID {
+            return false;
+        }
+        self.profiles.push(Entry::new(id, DEFAULT_NAME, color));
+        true
+    }
+
     /// Renames `id`. Profile 0 gets its entry here, in the colour it wore.
     pub fn rename(&mut self, id: u32, name: &str) -> bool {
         if let Some(entry) = self.profiles.iter_mut().find(|e| e.id == id) {
@@ -199,8 +239,8 @@ pub fn initial(name: &str) -> char {
 }
 
 /// The profile the command line names (`--profile 2` or `--profile=2`).
-/// No argument, or one that is not a number: profile 0.
-pub fn from_args<I: IntoIterator<Item = OsString>>(args: I) -> u32 {
+/// None: no argument, or one that is not a number.
+pub fn named_in<I: IntoIterator<Item = OsString>>(args: I) -> Option<u32> {
     let args: Vec<String> = args.into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
     for (i, arg) in args.iter().enumerate() {
         let value = if arg == ARG {
@@ -209,17 +249,85 @@ pub fn from_args<I: IntoIterator<Item = OsString>>(args: I) -> u32 {
             arg.strip_prefix(ARG).and_then(|rest| rest.strip_prefix('='))
         };
         if let Some(value) = value {
-            return value.trim().parse().unwrap_or(DEFAULT_ID);
+            return value.trim().parse().ok();
         }
     }
-    DEFAULT_ID
+    None
 }
 
-/// The profile this process opens: the one asked for, unless the registry
-/// does not know it and it has no folder (a shortcut left from a lost
-/// registry must not make an empty profile).
-pub fn resolve(asked: u32, known: bool, folder_exists: bool) -> u32 {
-    if asked == DEFAULT_ID || known || folder_exists { asked } else { DEFAULT_ID }
+/// Whether the profile a command line names is there. One that the registry
+/// does not know and that has no folder is not (a shortcut left from a
+/// deleted profile must not make an empty one): the start goes on as if no
+/// profile was named.
+pub fn is_there(asked: u32, known: bool, folder_exists: bool) -> bool {
+    asked == DEFAULT_ID || known || folder_exists
+}
+
+/// What a start opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Open(u32),
+    /// The picker asks the person.
+    Choose,
+}
+
+/// What a start knows when it decides (`start`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StartFacts {
+    /// The profile the command line names, when it is there.
+    pub named: Option<u32>,
+    /// `--choose-profile`: a running window asked for the picker.
+    pub choose: bool,
+    /// `--new-window`: one more window of a profile that runs.
+    pub new_window: bool,
+    /// A link or a file from another app.
+    pub link: bool,
+    /// The restart into an update.
+    pub restart: bool,
+}
+
+/// Which profile a start opens, or whether it asks. As Chrome does it: a
+/// start that says what it wants gets it (a named profile, a link in the
+/// profile used last), and any other start asks, also when a profile is
+/// already open. `last` is only worked out when it counts.
+pub fn start(facts: StartFacts, registry: &Registry, last: impl FnOnce() -> u32) -> Start {
+    if let Some(id) = facts.named {
+        return Start::Open(id);
+    }
+    // A window of the first profile does not name it, and neither did a
+    // restart of a version before the picker.
+    if facts.new_window || facts.restart {
+        return Start::Open(DEFAULT_ID);
+    }
+    if facts.choose {
+        return Start::Choose;
+    }
+    if !registry.shown() {
+        return Start::Open(DEFAULT_ID);
+    }
+    if facts.link || registry.no_picker { Start::Open(last()) } else { Start::Choose }
+}
+
+/// `args` for a start that opens profile `id` and does not ask: what the
+/// command line said about profiles goes, and `id` is named.
+pub fn args_naming<I: IntoIterator<Item = OsString>>(args: I, id: u32) -> Vec<OsString> {
+    let mut named: Vec<OsString> = vec![ARG.into(), id.to_string().into()];
+    let mut skip_value = false;
+    for arg in args {
+        let text = arg.to_string_lossy();
+        if std::mem::take(&mut skip_value) || text == ARG_CHOOSE {
+            continue;
+        }
+        if text == ARG {
+            skip_value = true;
+            continue;
+        }
+        if text.strip_prefix(ARG).is_some_and(|rest| rest.starts_with('=')) {
+            continue;
+        }
+        named.push(arg);
+    }
+    named
 }
 
 /// The registry's file, from the default roaming folder.

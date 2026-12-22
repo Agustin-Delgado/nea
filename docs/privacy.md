@@ -171,6 +171,29 @@ reads first (bookmarks, downloads, the list of profiles), Nea does not make
 that change. Thus a read that fails for a moment cannot replace your
 bookmarks, downloads, settings, session, extensions or profiles with an empty
 list.
+
+### When you delete a profile
+
+The profile picker deletes a profile only after a question with its name.
+Nea then deletes, on this computer:
+
+- its folders, `%APPDATA%\Nea\Profiles\<id>` and
+  `%LOCALAPPDATA%\Nea\Profiles\<id>`: tabs, history, bookmarks, settings,
+  extensions, cookies, cache and site data;
+- its passwords in Credential Manager (`Nea:p<id>:`);
+- its desktop shortcuts, and its entry in `profiles.json`.
+
+The files that you downloaded stay. The other profiles do not change. Before
+it removes a folder, Nea makes sure that the folder is a real one directly
+in the `Profiles` folder of Nea, and not a link to a different place. Nea
+first renames the folders. If a file is in use, Windows refuses the new name:
+Nea then puts everything back and deletes nothing. If Nea stops before the
+folders are gone, the next picker removes the rest. Nea does not overwrite the
+data on the disk before it deletes it.
+
+`profiles.json` also has the **Show at startup** choice (`no_picker`, only
+when the box is off) and the number of the profile that you used last.
+
 The uninstaller removes the program and the downloaded update. When a
 window of an older version is still open, Windows keeps that file and the
 install folder: the uninstaller removes the rest (the shortcut, the entries,

@@ -130,6 +130,22 @@ pub enum Action {
     /// Opens a locked window without Windows Hello. Refused unless it is a
     /// test run (refer to `profile_lock::script_unlock_allowed`).
     Unlock,
+    /// Drives the profile picker, before there is a browser window. `op` is
+    /// one of: `state`, `click`, `press` (a click without the release) and
+    /// `hover` (`item`: `card:0`, `more:0`, `add`, `startup`, `close`,
+    /// `name`, `swatch:3`, `shortcut`, `cancel`, `submit`, `delete`), `key`
+    /// (`text`: `left`, `right`, `up`, `down`, `home`, `end`, `tab`,
+    /// `shift+tab`, `enter`, `space`, `escape`, `delete`, `f2`, `menu` or a
+    /// digit), `text` (the name in the field) and `answer` (`ok`: what
+    /// Windows Hello would say; only in a test run). Each answer is the
+    /// state of the picker.
+    Picker {
+        op: String,
+        item: Option<String>,
+        text: Option<String>,
+        #[serde(default)]
+        ok: bool,
+    },
     /// Drives the pop-up bubble of an extension. `op` is one of: `open`
     /// (`extension`: its place in the list, its id or its name; as a click
     /// on its button), `close`, `state`, and `eval` (`script` runs in the

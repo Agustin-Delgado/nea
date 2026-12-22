@@ -137,7 +137,7 @@ pub fn install(dir: &Path) {
 
 /// How long ago the process was created, in ms: the time the loader took
 /// before `main`, which every trace mark leaves out.
-fn since_process_start_ms() -> f64 {
+pub fn since_process_start_ms() -> f64 {
     use windows::Win32::{
         Foundation::FILETIME,
         System::{

@@ -17,7 +17,10 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::Rc,
-    sync::{Condvar, Mutex},
+    sync::{
+        Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -499,7 +502,13 @@ const WARM_WAIT: Duration = Duration::from_millis(150);
 /// of this one's). So the thread makes the UI thread's own factories,
 /// draws with them once, and hands them over. Not its target: one made on
 /// this thread drew each paint of the UI thread in 20-60 ms.
+///
+/// Only once: the profile picker starts it when it comes before the window.
 pub fn warm_up() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
     let spawned = std::thread::Builder::new().name("gfx-warm".into()).stack_size(256 * 1024).spawn(|| {
         let warmed = warm();
         let mut slot = WARMED.lock().unwrap_or_else(|e| e.into_inner());

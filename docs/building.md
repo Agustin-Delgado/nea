@@ -172,6 +172,7 @@ cargo run --release --example bench -- run new_tab   # any command by its name
 cargo run --release --example bench -- type "example.com" --submit
 cargo run --release --example bench -- state         # tabs (and if each shows as secure), field, pairs, private tabs, groups
 cargo run --release --example bench -- shield        # blocks, rules, pop-ups and cookie list
+cargo run --release --example bench -- picker click --item card:0   # chooses a profile at startup
 cargo run --release --example bench -- menu open --x 60 --y 120   # a right click on the window
 cargo run --release --example bench -- menu key --key down         # up, down, home, end, left, right, enter, escape, a letter
 cargo run --release --example bench -- menu state    # the open levels, their items, the time to the first frame
@@ -185,6 +186,15 @@ wait: `open` (with `--left` for a left click), `state`, `key`, `hover` and
 uses them: it measures the memory of the app before and after many menus,
 measures the time from the click to the first frame, and saves captures of
 the menus in the light and the dark theme.
+
+The `picker` requests drive the profile picker, before there is a browser
+window: `state`, `click`, `press`, `hover` (with `--item card:0`, `more:0`,
+`add`, `startup`, `submit`…), `key` and `text` (with `--text`). Each answer is
+the state of the picker, with the time of its first frame. When a profile is
+locked, the picker shows no Windows prompt to a script: `answer` (with `--ok`
+for "verified") replies in its place. This works only with `NEA_BENCH=1` and
+`NEA_DATA_DIR`. After the choice, the window of the browser answers on the
+same pipe.
 
 `tools\bench.ps1` does the same from PowerShell. `tools\measure.ps1` runs the
 memory scenarios. `NEA_CREDENTIAL_PREFIX` (for example `NeaTest:`) keeps the

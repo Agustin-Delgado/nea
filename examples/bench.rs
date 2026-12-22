@@ -38,6 +38,7 @@ const USAGE: &str = "usage: bench [--pipe NAME] <command> [arguments]
   run <name> | run --keys <shortcut>
   type <text> [--submit]
   close [--tab N]
+  picker <state|click|press|hover|key|text|answer> [--item card:0] [--text T] [--ok]
   menu <open|state|key|hover|click|close> [--x N --y N] [--left] [--key K] [--level N] [--item N]
   raw <json>            send one request as it is
   stdin                 read one JSON request per line from the input
@@ -101,6 +102,12 @@ fn action(args: &Args) -> Result<Action, String> {
         },
         "type" => Action::Type { text: word(1).unwrap_or_default(), submit: args.has("--submit") },
         "close" => Action::Close { tab },
+        "picker" => Action::Picker {
+            op: word(1).unwrap_or_else(|| "state".to_string()),
+            item: args.value("--item").map(str::to_string),
+            text: args.value("--text").map(str::to_string),
+            ok: args.has("--ok"),
+        },
         "menu" => Action::Menu {
             op: word(1).ok_or("menu needs a request: open, state, key, hover, click or close")?,
             x: args.number("--x")?.map(|v| v as i32),

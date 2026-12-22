@@ -2064,6 +2064,8 @@ impl App {
     /// The window drew itself once: what waited for it starts.
     fn first_painted(&mut self) {
         self.painted = true;
+        // The profile picker waited for this window to be there.
+        crate::profile_picker::leave();
         // The tab comes in a moment, and the engine takes the longest to start:
         // it starts with the window, and a view is ready when the tab is.
         if self.torn.expects_tab() {

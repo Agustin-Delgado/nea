@@ -52,10 +52,13 @@ mod omnibar;
 mod omnibox;
 mod pacer;
 mod panels;
+mod picker_view;
 mod pip;
 mod popup_window;
+mod profile_delete;
 mod profile_launch;
 mod profile_lock;
+mod profile_picker;
 mod profiles;
 mod reader;
 mod select;
@@ -111,7 +114,10 @@ mod test_fuzz;
 mod fuzz_tests;
 
 use windows::Win32::{
-    System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+    System::{
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+        Threading::{GetCurrentProcess, TerminateProcess},
+    },
     UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext},
 };
 
@@ -128,13 +134,37 @@ fn main() -> windows::core::Result<()> {
     }
     // Before any file is read: what the former name left behind moves over.
     legacy::migrate();
-    // Then the profile: its folders and passwords, before anything is read.
-    // The move above only ever looks at profile 0's.
-    profile_launch::apply(profiles::from_args(std::env::args_os().skip(1)));
     if let Some(code) = installer::move_legacy_install() {
         std::process::exit(code);
     }
     let mut launch = window_launch::from_args(std::env::args_os().skip(1));
+    // Then the profile: its folders and passwords, before anything is read.
+    // The move above only ever looks at profile 0's.
+    let registry = profile_launch::load();
+    let facts = profiles::StartFacts {
+        named: profile_launch::named(std::env::args_os().skip(1), &registry),
+        choose: std::env::args_os().skip(1).any(|a| a == profiles::ARG_CHOOSE),
+        new_window: launch.new_window,
+        link: default_browser::link_from_args(std::env::args_os().skip(1)).is_some(),
+        restart: std::env::var_os(updater::WAIT_VAR).is_some(),
+    };
+    let several = registry.shown();
+    let start = profiles::start(facts, &registry, || profile_launch::last_used(&registry));
+    let asks = start == profiles::Start::Choose;
+    let profile = match start {
+        profiles::Start::Open(id) => id,
+        profiles::Start::Choose => {
+            // The new version asks, so nobody chooses twice.
+            if updater::apply_pending() {
+                return Ok(());
+            }
+            match profile_picker::run(registry) {
+                Some(id) => id,
+                None => return Ok(()),
+            }
+        }
+    };
+    profile_launch::apply(profile, several || asks);
     if launch.new_window {
         window_launch::set_startup(launch);
     } else {
@@ -154,16 +184,30 @@ fn main() -> windows::core::Result<()> {
     }
     installer::refresh_browser_entry();
     // A verified update was waiting: the new executable is already running.
-    if updater::apply_pending() {
+    if !asks && updater::apply_pending() {
         return Ok(());
     }
     diag::install(&storage::data_dir());
     journal::install(&storage::data_dir());
     app::run()?;
+    profile_launch::note_last();
+    profile_delete::wait();
     // The window closed and saved the session: the update goes in, and the
     // new version starts.
     if updater::restart_requested() {
         updater::restart_into_update();
     }
-    Ok(())
+    end()
+}
+
+/// Ends the process at once: everything is saved, the pages are closed.
+/// The usual way out runs the detach code of the engine's library, which
+/// can wait for a thread that Windows already ended. The process then stays
+/// for ever, with no window (each time after the profile picker; Chrome
+/// ends itself this way too).
+fn end() -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0)
 }

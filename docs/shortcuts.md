@@ -115,3 +115,18 @@ of Nea, and in a page. On a layout that has no AltGr character for the key
 at the right Alt key: Ctrl with the left Alt always runs the shortcut.
 
 If you changed a space shortcut in Settings, your shortcut stays.
+
+## Profile picker
+
+These keys are fixed. They work in the window that asks "Who's using Nea?".
+
+| Action | Key |
+|---|---|
+| Move between the cards | Arrow keys, Home, End |
+| Open the profile with the focus | Enter or Space |
+| Open profile 1 to 9 | 1 … 9 |
+| Edit the profile with the focus | F2 or the menu key (or right-click the card) |
+| Delete the profile with the focus (Nea asks first) | Delete |
+| Go to the next control / the previous control | Tab / Shift+Tab |
+| Select a color in the form | Left / Right, on the row of colors |
+| Go back, or close the picker | Escape |

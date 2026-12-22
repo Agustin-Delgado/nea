@@ -455,6 +455,7 @@ impl App {
                 Ok(()) => reply.ok(self.lock_state()),
                 Err(message) => reply.error(&message),
             },
+            Action::Picker { .. } => reply.error("no profile picker is open: this is the browser's window"),
             Action::Popup { op, extension, script } => self.bench_popup(&op, extension, script, reply),
             // Answered on the pipe thread; never queued.
             Action::Ping | Action::Memory | Action::Type { .. } | Action::Menu { .. } => {

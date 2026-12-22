@@ -22,6 +22,7 @@ use crate::{
 
 /// In the profile's menu: the nth profile of the list, to open it.
 const MENU_OPEN: usize = 500;
+const MENU_CHOOSE: usize = 497;
 const MENU_NEW: usize = 498;
 const MENU_SETTINGS: usize = 499;
 /// The list is short; past this many the menu stops.
@@ -103,8 +104,8 @@ impl App {
         self.profile_menu(x, y);
     }
 
-    /// This profile (checked, not a choice), the others to open, then "New
-    /// profile…" and "Profile settings".
+    /// This profile (checked, not a choice), the others to open, then the
+    /// picker, "New profile…" and "Profile settings".
     pub(super) fn profile_menu(&mut self, x: i32, y: i32) {
         self.reload_profiles();
         let list = self.profiles.list();
@@ -115,9 +116,10 @@ impl App {
                 let state = if p.id == current { MF_CHECKED | MF_GRAYED } else { MF_UNCHECKED };
                 let _ = AppendMenuW(menu, MF_STRING | state, MENU_OPEN + i, &wide(&p.name));
             }
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_CHOOSE, w!("Choose a profile…"));
             // A locked window opens no Settings: only the other profiles.
             if !self.locked() {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                 let _ = AppendMenuW(menu, MF_STRING, MENU_NEW, w!("New profile…"));
                 let _ = AppendMenuW(menu, MF_STRING, MENU_SETTINGS, w!("Profile settings"));
             }
@@ -135,6 +137,9 @@ impl App {
         // The menu held the mouse: the hover is wherever the pointer is now.
         self.rehover();
         match chosen {
+            MENU_CHOOSE => {
+                let _ = profile_launch::choose();
+            }
             MENU_NEW | MENU_SETTINGS => self.open_settings(),
             n if (MENU_OPEN..MENU_OPEN + MAX_LISTED).contains(&n) => {
                 if let Some(p) = list.get(n - MENU_OPEN).filter(|p| p.id != current) {

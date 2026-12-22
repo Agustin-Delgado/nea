@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
     sync::{
         OnceLock,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -26,10 +26,19 @@ use windows::{
 
 use crate::{
     profiles::{self, Registry},
-    storage, vault,
+    storage,
+    tab_groups::GroupColor,
+    vault,
 };
 
 static CURRENT: AtomicU32 = AtomicU32::new(profiles::DEFAULT_ID);
+
+static SEVERAL: AtomicBool = AtomicBool::new(false);
+
+/// This process's profile was chosen among several.
+pub fn settled() -> bool {
+    SEVERAL.load(Ordering::Relaxed)
+}
 
 /// The profile of this process.
 pub fn current() -> u32 {
@@ -55,24 +64,32 @@ pub fn save(registry: &Registry) -> std::io::Result<()> {
     storage::write_json(&profiles::registry_path(&root), registry)
 }
 
+/// The profile the command line names, when it is there.
+pub fn named<I: IntoIterator<Item = std::ffi::OsString>>(args: I, registry: &Registry) -> Option<u32> {
+    let asked = profiles::named_in(args)?;
+    let folder = profiles::profile_dir(&storage::default_roaming_root(), asked).is_some_and(|dir| dir.exists());
+    profiles::is_there(asked, registry.has(asked), folder).then_some(asked)
+}
+
+/// The profile used last: the one whose window is above the windows of the
+/// others, or with none open the one that opened or closed last.
+pub fn last_used(registry: &Registry) -> u32 {
+    let last = front_profile().unwrap_or(registry.last);
+    if registry.has(last) { last } else { profiles::DEFAULT_ID }
+}
+
 /// At start, after the former name's folders moved and before any file is
-/// read: the profile the command line names gets its own folders and its
-/// own corner of Credential Manager. Profile 0 changes nothing.
-pub fn apply(asked: u32) {
-    if asked == profiles::DEFAULT_ID {
-        return;
-    }
-    let roaming_root = storage::default_roaming_root();
-    let local_root = storage::default_local_root();
-    let (Some(roaming), Some(local)) =
-        (profiles::profile_dir(&roaming_root, asked), profiles::profile_dir(&local_root, asked))
-    else {
+/// read: profile `id` (one that is there) gets its own folders and its own
+/// corner of Credential Manager. Profile 0 changes nothing. `several`: there
+/// are others, so a process that takes this one's place must name it.
+pub fn apply(id: u32, several: bool) {
+    SEVERAL.store(several, Ordering::Relaxed);
+    let (Some(roaming), Some(local)) = (
+        profiles::profile_dir(&storage::default_roaming_root(), id),
+        profiles::profile_dir(&storage::default_local_root(), id),
+    ) else {
         return;
     };
-    let id = profiles::resolve(asked, load().has(asked), roaming.exists());
-    if id == profiles::DEFAULT_ID {
-        return;
-    }
     storage::use_profile(roaming, local);
     vault::use_prefix(profiles::credential_prefix(&vault::base_prefix(), id));
     CURRENT.store(id, Ordering::Relaxed);
@@ -97,6 +114,12 @@ pub fn tag_window(hwnd: HWND) {
     unsafe {
         let _ = SetPropW(hwnd, property(), Some(HANDLE(profiles::property_value(current()) as _)));
     }
+    note_last();
+}
+
+/// Notes this process's profile as the one used last: when its window
+/// opens, and again when it closes.
+pub fn note_last() {
     // Unreadable: the mark of the last profile waits for the next start.
     let Ok(mut registry) = load_for_change() else { return };
     // With profile 0 alone there is no registry: none is made just for this.
@@ -188,14 +211,56 @@ pub fn is_window_of_profile(hwnd: HWND, id: u32) -> bool {
     unsafe { IsWindow(Some(hwnd)).as_bool() && is_profile_window(hwnd, id) }
 }
 
-fn is_profile_window(hwnd: HWND, id: u32) -> bool {
+fn class_is(hwnd: HWND, name: &str) -> bool {
     let mut class = [0u16; 32];
     let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
-    if String::from_utf16_lossy(&class[..len]) != "NeaWindow" {
+    String::from_utf16_lossy(&class[..len]) == name
+}
+
+fn is_profile_window(hwnd: HWND, id: u32) -> bool {
+    if !class_is(hwnd, "NeaWindow") {
         return false;
     }
     let value = unsafe { GetPropW(hwnd, property()) };
     profiles::property_id(value.0 as usize) == Some(id)
+}
+
+/// Tags the profile picker's window, for `find_picker`.
+pub fn tag_picker(hwnd: HWND) {
+    unsafe {
+        let _ = SetPropW(hwnd, property(), Some(HANDLE(1 as _)));
+    }
+}
+
+/// The picker that is open for this data, if there is one.
+pub fn find_picker() -> Option<HWND> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if class_is(hwnd, "NeaPicker") && !unsafe { GetPropW(hwnd, property()) }.is_invalid() {
+            unsafe { *(lparam.0 as *mut Option<HWND>) = Some(hwnd) };
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut found: Option<HWND> = None;
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut Option<HWND> as isize));
+    }
+    found
+}
+
+/// The profile of the Nea window that is above the others, on this data.
+fn front_profile() -> Option<u32> {
+    unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(lparam.0 as *mut Option<u32>) };
+        let id = profiles::property_id(unsafe { GetPropW(hwnd, property()) }.0 as usize);
+        *found = id.filter(|id| is_profile_window(hwnd, *id));
+        BOOL::from(found.is_none())
+    }
+    let mut found: Option<u32> = None;
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut Option<u32> as isize));
+    }
+    found
 }
 
 /// The main window that runs `id` on this data, if one is open. Prefers the
@@ -369,37 +434,62 @@ pub fn come_forward(hwnd: HWND) {
 /// data stays on it).
 pub fn open(id: u32) -> Result<(), String> {
     if let Some(hwnd) = find_window(id) {
-        unsafe {
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid != 0 {
-                let _ = AllowSetForegroundWindow(pid);
-            }
-            let _ = PostMessageW(Some(hwnd), activate_message(), WPARAM(0), LPARAM(0));
-        }
+        bring_forward(hwnd);
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|e| format!("Cannot find the program: {e}"))?;
-    let mut command = std::process::Command::new(exe);
-    command.arg(profiles::ARG).arg(id.to_string());
+    spawn(&[profiles::ARG, &id.to_string()], &format!("p{id}")).map_err(|e| format!("Cannot start the profile: {e}"))
+}
+
+/// Asks the Nea that owns `hwnd` (a main window or the picker) to bring it
+/// to the front, and gives it the right to.
+pub fn bring_forward(hwnd: HWND) {
+    let pid = window_process(hwnd);
+    unsafe {
+        if pid != 0 {
+            let _ = AllowSetForegroundWindow(pid);
+        }
+        let _ = PostMessageW(Some(hwnd), activate_message(), WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Opens the picker, in a process of its own. With one open already, the
+/// new process brings that one to the front and ends.
+pub fn choose() -> Result<(), String> {
+    spawn(&[profiles::ARG_CHOOSE], "choose").map_err(|e| format!("Cannot open the profiles: {e}"))
+}
+
+/// Starts this program with `args`. `name` tells its script pipe from this
+/// process's.
+fn spawn(args: &[&str], name: &str) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(args);
     // Not a restart into an update: the new process must not wait for this one.
     command.env_remove(crate::updater::WAIT_VAR);
     // A scripted run's pipe belongs to this process: the new one gets its own.
     if let Ok(pipe) = std::env::var("NEA_BENCH_PIPE") {
-        command.env("NEA_BENCH_PIPE", format!("{pipe}-p{id}"));
+        command.env("NEA_BENCH_PIPE", format!("{pipe}-{name}"));
     }
-    command.spawn().map(|_| ()).map_err(|e| format!("Cannot start the profile: {e}"))
+    command.spawn().map(|_| ())
 }
 
 /// Adds a profile named `name` (already cleaned), with a desktop shortcut
 /// when asked, and opens its window. Returns its id, and what went wrong
 /// with the shortcut if something did (the profile is made anyway).
 pub fn create(name: &str, shortcut: bool) -> Result<(u32, Option<String>), String> {
+    let made = add(name, None, shortcut)?;
+    open(made.0)?;
+    Ok(made)
+}
+
+/// As `create`, in `color` when one is given, and without opening it.
+pub fn add(name: &str, color: Option<GroupColor>, shortcut: bool) -> Result<(u32, Option<String>), String> {
     let mut registry = load_for_change()?;
     let id = registry.add(name);
+    if let Some(color) = color {
+        registry.set_color(id, color);
+    }
     save(&registry).map_err(|e| format!("Cannot save the profile: {e}"))?;
     let shortcut_error = if shortcut { desktop_shortcut(id, name).err() } else { None };
-    open(id)?;
     Ok((id, shortcut_error))
 }
 
@@ -416,6 +506,31 @@ pub fn rename(id: u32, name: &str) -> Result<(), String> {
         return Err("That profile is not in the list.".to_string());
     }
     save(&registry).map_err(|e| format!("Cannot save the name: {e}"))
+}
+
+/// Gives a profile its name and its colour.
+pub fn edit(id: u32, name: &str, color: GroupColor) -> Result<(), String> {
+    let mut registry = load_for_change()?;
+    if !registry.rename(id, name) || !registry.set_color(id, color) {
+        return Err("That profile is not in the list.".to_string());
+    }
+    save(&registry).map_err(|e| format!("Cannot save the profile: {e}"))
+}
+
+/// Takes a profile out of the registry. Its data is `profile_delete`'s.
+pub fn forget(id: u32) -> Result<(), String> {
+    let mut registry = load_for_change()?;
+    if !registry.remove(id) {
+        return Err("That profile is not in the list.".to_string());
+    }
+    save(&registry).map_err(|e| format!("Cannot save the list of profiles: {e}"))
+}
+
+/// "Show at startup" of the picker, for every profile.
+pub fn set_picker_at_start(on: bool) -> Result<(), String> {
+    let mut registry = load_for_change()?;
+    registry.no_picker = !on;
+    save(&registry).map_err(|e| format!("Cannot save the choice: {e}"))
 }
 
 /// Sets a profile's lock options in the registry.
