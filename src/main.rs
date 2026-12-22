@@ -22,6 +22,7 @@ mod dock;
 mod download_watch;
 mod downloads;
 mod edit_keys;
+mod engine_exit;
 mod extension_commands;
 mod extension_errors;
 mod extension_host;
@@ -194,17 +195,22 @@ fn main() -> windows::core::Result<()> {
     profile_delete::wait();
     // The window closed and saved the session: the update goes in, and the
     // new version starts.
+    // It looks after the engine of this one (`engine_exit::clear_way`).
     if updater::restart_requested() {
         updater::restart_into_update();
+    } else if !profile_launch::other_window(profile_launch::current(), Default::default()) {
+        engine_exit::finish(journal::engine());
     }
     end()
 }
 
 /// Ends the process at once: everything is saved, the pages are closed.
-/// The usual way out runs the detach code of the engine's library, which
-/// can wait for a thread that Windows already ended. The process then stays
-/// for ever, with no window (each time after the profile picker; Chrome
-/// ends itself this way too).
+/// The usual way out runs the detach code of the engine's library. That one
+/// waits for its watch on the browser process, on a thread that Windows has
+/// already ended, when that process is still there: after the profile picker
+/// the process stayed for ever, with no window. With the engine gone
+/// (`engine_exit::finish`) it does not, but the engine can stay longer than
+/// this process: another window uses it, or the limit passed.
 fn end() -> ! {
     unsafe {
         let _ = TerminateProcess(GetCurrentProcess(), 0);

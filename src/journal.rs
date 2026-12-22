@@ -57,6 +57,11 @@ pub fn engine_is(pid: u32) {
     ENGINE.store(pid, Ordering::Relaxed);
 }
 
+/// The browser process that the last view of this process came from, or 0.
+pub fn engine() -> u32 {
+    ENGINE.load(Ordering::Relaxed)
+}
+
 /// The processes a sample measures: Nea and its descendants, then the
 /// engine and its descendants when they are not among them, each once. The
 /// engine's parent is the copy of Nea that started it, which can be another

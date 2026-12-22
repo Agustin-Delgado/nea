@@ -2054,6 +2054,7 @@ impl App {
         }
         self.env_requested = true;
         shield::start();
+        crate::engine_exit::clear_way(&storage::engine_dir());
         let extensions = self.extensions_for_environment();
         match web::create_environment(&storage::engine_dir(), extensions) {
             Err(err) => self.environment_failed(format!("Cannot start WebView2: {err}")),
@@ -4212,6 +4213,8 @@ impl App {
         }
         self.save(true);
         self.close_popup_bubble("the window closes");
+        crate::popup_window::close_all(None);
+        crate::side_panel::close();
         self.release_spare();
         storage::flush_writes(Duration::from_secs(10));
         for tab in self.tabs.all_mut() {
@@ -4219,6 +4222,8 @@ impl App {
                 web.close();
             }
         }
+        // With the environment held, the engine stays (`engine_exit::finish`).
+        self.env = None;
     }
 }
 

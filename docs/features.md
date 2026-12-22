@@ -328,6 +328,19 @@ A name that does not exist (for example the shortcut of a deleted profile)
 does not count as a name. The engine starts again after a crash in the same
 window, so the picker has no part in that.
 
+**A profile that you close and open again immediately.** Only one engine can
+use the folder of a profile, so the new one waits until the old one is gone.
+The old one waits for its own processes, and on a computer with no free
+processor time Windows did not finish them: the page stayed empty for 5 to
+12 s and more. Thus, after its window closes, Nea stays in the background
+until the engine is gone (8 s at most), and gives the processes that end the
+priority to do so. A new start does the same for an engine that is still
+there, for example after a crash. Nea does not end an engine that closes: it
+can still write cookies and site data. While it waits, the window shows the
+background of the theme and the loading mark of the tab. If the engine says that
+the profile is still in use, the window says so, and Nea asks again each
+second until the page comes.
+
 ### Locking a profile
 
 A profile can ask for Windows Hello before it shows its pages. It is off

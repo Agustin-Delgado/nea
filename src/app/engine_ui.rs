@@ -68,6 +68,21 @@ const TIMER_ENV_RETRY: usize = 0x44;
 /// views never come. A cold start to the first view takes 0.3-2 s.
 pub(super) const ENV_START_LIMIT_MS: u32 = 12_000;
 pub(super) const TIMER_ENV_WATCH: usize = 0x55;
+/// A first view that takes longer than this shows the loading mark in its
+/// tab: the engine before this one still closes, or the start is slow.
+const SHOW_WAIT_MS: u32 = 700;
+const TIMER_SHOW_WAIT: usize = 0x61;
+/// How many more times that wait is given while the engine before this one
+/// is seen to end.
+const CLOSING_WAITS: u32 = 2;
+
+unsafe extern "system" fn on_show_wait_timer(hwnd: HWND, _: u32, _: usize, _: u32) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_SHOW_WAIT);
+    }
+    let _doing = crate::diag::doing(&"timer:engine wait", 0);
+    with_app(|app| app.show_wait());
+}
 
 pub(super) unsafe extern "system" fn on_env_watch_timer(hwnd: HWND, _: u32, _: usize, _: u32) {
     unsafe {
@@ -240,6 +255,8 @@ pub(super) struct EngineUi {
     held_since: Option<Instant>,
     /// The engine was asked for and no view has come from it yet.
     awaiting_first_view: bool,
+    /// The longer waits given to an engine that still closes.
+    closing_waits: u32,
     /// Starts of the engine that failed in a row.
     env_failures: u32,
     /// No new start of the engine before then.
@@ -282,6 +299,12 @@ pub(super) fn arrival(waiting: bool, made: bool, on_screen: bool, may_retry: imp
         (true, true) => Arrival::Wire,
         (true, false) => Arrival::Failed { retry: on_screen && may_retry() },
     }
+}
+
+/// Whether a view did not come because another browser process still has the
+/// profile (ERROR_BUSY).
+pub(super) fn profile_busy(code: windows::core::HRESULT) -> bool {
+    code == windows::Win32::Foundation::ERROR_BUSY.to_hresult()
 }
 
 /// How long to wait before the engine is asked for again after `failures`
@@ -801,9 +824,18 @@ impl App {
     /// left behind is ended, the late answer (if it ever comes) is made old,
     /// and the start counts as failed: it is tried again soon.
     fn environment_late(&mut self) {
-        if !std::mem::take(&mut self.engine.awaiting_first_view) || !self.env_requested {
+        if !self.engine.awaiting_first_view || !self.env_requested {
+            self.engine.awaiting_first_view = false;
             return;
         }
+        // The one before it is on its way out: asked for again now, the
+        // engine only answers that the profile is in use.
+        if self.engine.closing_waits < CLOSING_WAITS && crate::stray_engine::closes(&crate::storage::engine_dir()) {
+            self.engine.closing_waits += 1;
+            self.watch_first_view();
+            return;
+        }
+        self.engine.awaiting_first_view = false;
         let ended = crate::stray_engine::end_orphans(&crate::storage::engine_dir());
         crate::diag::log(
             crate::diag::Log::Crash,
@@ -817,17 +849,60 @@ impl App {
         }
     }
 
+    /// The profile is still in the hands of the engine before this one, which
+    /// was ended or is about to go. Asked again at once, it gave the same
+    /// answer four times in 2 s, and the page then stayed empty for good
+    /// (recorded). It is asked again after a second, as often as it takes.
+    fn engine_busy(&mut self) {
+        // The other views of the same engine say it too.
+        if self.env.take().is_none() {
+            return;
+        }
+        web::next_generation();
+        // Their answers are old now, and would never come.
+        for tab in self.tabs.all_mut() {
+            if matches!(tab.live, Live::Creating) {
+                tab.live = Live::Asleep;
+            }
+        }
+        self.engine.making = false;
+        self.engine.claim = None;
+        self.engine.from_spare = None;
+        self.environment_failed("This profile is still closing. Nea opens it again by itself.".to_string());
+    }
+
     /// The engine was asked for: its first view is waited for.
     pub(super) fn watch_first_view(&mut self) {
         self.engine.awaiting_first_view = true;
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_ENV_WATCH, ENV_START_LIMIT_MS, Some(on_env_watch_timer));
+            SetTimer(Some(self.hwnd), TIMER_SHOW_WAIT, SHOW_WAIT_MS, Some(on_show_wait_timer));
         }
+    }
+
+    /// The page area is still empty: the tabs on screen show that they load.
+    /// The load of the page goes on with the same mark.
+    fn show_wait(&mut self) {
+        if !self.engine.awaiting_first_view {
+            return;
+        }
+        let ids: Vec<u64> = self.tabs.all().filter(|t| matches!(t.live, Live::Creating)).map(|t| t.id).collect();
+        for id in ids {
+            if self.on_screen(id)
+                && let Some(tab) = self.tabs.get_mut(id)
+            {
+                tab.loading = true;
+                tab.loading_since = Instant::now();
+            }
+        }
+        self.invalidate();
     }
 
     /// A view came (or an answer for one): the engine works.
     pub(super) fn first_view_came(&mut self) {
         if std::mem::take(&mut self.engine.awaiting_first_view) {
+            crate::engine_exit::started();
+            self.engine.closing_waits = 0;
             unsafe {
                 let _ = KillTimer(Some(self.hwnd), TIMER_ENV_WATCH);
             }
@@ -867,7 +942,9 @@ impl App {
                 None
             }
             (Arrival::Failed { retry }, result) => {
+                let mut busy = false;
                 if let Err(err) = result {
+                    busy = profile_busy(err.code());
                     crate::diag::log(
                         crate::diag::Log::Crash,
                         format!("{} engine: no view for tab {id} ({err})", crate::diag::stamp()),
@@ -875,12 +952,16 @@ impl App {
                 }
                 if let Some(tab) = self.tabs.get_mut(id) {
                     tab.live = Live::Asleep;
+                    // Asked again, it goes on with its loading mark.
+                    tab.loading &= busy || retry;
                     if tab.private {
                         self.close_tab(id);
                         return None;
                     }
                 }
-                if retry {
+                if busy {
+                    self.engine_busy();
+                } else if retry {
                     self.show_active();
                 }
                 None

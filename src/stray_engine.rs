@@ -50,17 +50,10 @@ pub fn is_orphan(parent: Parent, started: u64) -> bool {
 /// Returns how many were ended.
 pub fn end_orphans(engine_dir: &Path) -> usize {
     let lock = engine_dir.join("EBWebView").join("lockfile");
-    let me = std::process::id();
-    let entries = crate::bench::memory::snapshot();
     let mut ended = 0;
     for pid in holders(&lock) {
-        if pid == me {
-            continue;
-        }
-        let Some(entry) = entries.iter().find(|e| e.pid == pid) else { continue };
-        let Some(started) = start_time(pid) else { continue };
-        let parent = if entry.parent == me { Parent::Runs { started: 0 } } else { parent_state(entry.parent) };
-        if is_orphan(parent, started) && end(pid) {
+        // One that still closes may write: Windows takes its time, not it.
+        if left_behind(pid) && !crate::engine_exit::Engine::of(pid).ending() && end(pid) {
             crate::diag::log(
                 crate::diag::Log::Crash,
                 format!("{} engine: ended a left-behind engine process {pid}", crate::diag::stamp()),
@@ -71,8 +64,24 @@ pub fn end_orphans(engine_dir: &Path) -> usize {
     ended
 }
 
+/// Whether what holds the profile is seen to end: a process of it has its
+/// exit code and is not gone yet.
+pub fn closes(engine_dir: &Path) -> bool {
+    let lock = engine_dir.join("EBWebView").join("lockfile");
+    holders(&lock).into_iter().any(|pid| crate::engine_exit::Engine::of(pid).ending())
+}
+
+/// Whether the Nea that started the engine process `pid` is gone.
+pub fn left_behind(pid: u32) -> bool {
+    let me = std::process::id();
+    let entries = crate::bench::memory::snapshot();
+    let Some(entry) = entries.iter().find(|e| e.pid == pid && pid != me) else { return false };
+    let Some(started) = start_time(pid) else { return false };
+    entry.parent != me && is_orphan(parent_state(entry.parent), started)
+}
+
 /// The processes that hold `file` open, as the Restart Manager sees them.
-fn holders(file: &Path) -> Vec<u32> {
+pub fn holders(file: &Path) -> Vec<u32> {
     let mut found = Vec::new();
     unsafe {
         let mut session = 0u32;
