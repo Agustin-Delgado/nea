@@ -74,21 +74,23 @@ def load_percent(seconds: int = 10) -> float:
         return -1.0
 
 
-def memory(exe: Path, lists: Path, bench: Path) -> dict:
+def memory(exe: Path, lists: Path, bench: Path, rows_file: Path) -> dict:
     """The phases of tools/system-memory.ps1 that matter here, in MB."""
     script = ROOT / "tools" / "system-memory.ps1"
     command = [
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
         "-Exe", str(exe), "-BenchExe", str(bench), "-ShieldCache", str(lists),
+        "-Out", str(rows_file),
     ]
-    out = subprocess.run(command, capture_output=True, text=True).stdout
-    phases = {}
-    for line in out.splitlines():
-        if line.startswith("{"):
-            row = json.loads(line)
-            if row.get("browser") == "Nea":
-                phases[row["phase"]] = {"own": row["pws_mb"], "commit": row["commit_mb"]}
-    return phases
+    rows_file.unlink(missing_ok=True)
+    done = subprocess.run(command, capture_output=True, text=True)
+    if done.returncode != 0 or not rows_file.exists():
+        print(f"system-memory.ps1 failed: {done.stderr.strip()[-400:]}", flush=True)
+        return {}
+    rows = json.loads(rows_file.read_text(encoding="utf-8-sig"))
+    rows_file.unlink()
+    rows = rows if isinstance(rows, list) else [rows]
+    return {r["phase"]: {"own": r["pws_mb"], "commit": r["commit_mb"]} for r in rows if r["browser"] == "Nea"}
 
 
 def main() -> None:
@@ -119,7 +121,7 @@ def main() -> None:
             print(f"{tag}: compare.py failed", flush=True)
             continue
         result = json.loads(partial.read_text())
-        result["memory"] = memory(exe, Path(args.lists).resolve(), Path(args.bench).resolve())
+        result["memory"] = memory(exe, Path(args.lists).resolve(), Path(args.bench).resolve(), results / f"{tag}.memory.json")
         result["load_before"] = load
         result["load_after"] = load_percent()
         result["minutes"] = round((time.time() - started) / 60, 1)

@@ -82,13 +82,15 @@
 param(
     [string]$Exe = '',
     [string]$BenchExe = '',
-    [string]$Tools = $PSScriptRoot,
+    [string]$Tools = '',
     [Parameter(Mandatory)][string]$Out,
     [int]$IdleSec = 300,
     [string]$ShieldCache = '',
     [switch]$Edge
 )
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in the defaults of param.
+if (-not $Tools) { $Tools = $PSScriptRoot }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Exe) { $Exe = Join-Path $root 'target\release\nea.exe' }
 if (-not $BenchExe) { $BenchExe = Join-Path $root 'target\release\examples\bench.exe' }

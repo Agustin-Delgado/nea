@@ -3,8 +3,9 @@
 # never stops the program of someone else.
 #
 # Quiet, for -HoldSec in a row: the processor under -MaxCpu, no input for
-# -IdleSec, at least -MinFreeGB of RAM available, and no compiler running
-# (a build has pauses in which the processor looks free).
+# -IdleSec, at least -MinFreeGB of RAM available, and no compiler at work
+# (a build has pauses in which the processor looks free). A compiler that uses
+# no processor time does not count: a dev server keeps an idle esbuild for days.
 #
 #   powershell -File tools\wait-quiet.ps1; if ($?) { <measure> }
 #   powershell -File tools\wait-quiet.ps1 -Once    the state now, as JSON
@@ -27,16 +28,30 @@ public static class QuietInput {
     }
 }
 '@
+$ErrorActionPreference = 'Stop'
 $compilers = 'cargo', 'rustc', 'link', 'cl', 'tsc', 'esbuild'
 
+function Get-CompilerTime {
+    $time = @{}
+    foreach ($p in @(Get-Process -Name $compilers -ErrorAction SilentlyContinue)) {
+        try { $time[$p.Id] = @($p.ProcessName, $p.TotalProcessorTime.TotalMilliseconds) } catch { }
+    }
+    $time
+}
+
 function Get-State {
+    $before = Get-CompilerTime
     # The performance classes have the same names in every Windows language.
     $cpu = 1..5 | ForEach-Object {
         (Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
         Start-Sleep -Milliseconds 800
     } | Measure-Object -Average
     $free = (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB
-    $build = @(Get-Process -Name $compilers -ErrorAction SilentlyContinue | ForEach-Object ProcessName | Sort-Object -Unique)
+    $after = Get-CompilerTime
+    # A compiler that started during the sample is at work too.
+    $build = @($after.Keys | Where-Object {
+        -not $before.ContainsKey($_) -or $after[$_][1] - $before[$_][1] -gt 50
+    } | ForEach-Object { $after[$_][0] } | Sort-Object -Unique)
     $idle = [QuietInput]::IdleSeconds()
     $why = @()
     if ($cpu.Average -gt $MaxCpu) { $why += 'cpu' }
@@ -54,7 +69,8 @@ $deadline = (Get-Date).AddMinutes($TimeoutMin)
 $since = $null
 $last = $null
 while ((Get-Date) -lt $deadline) {
-    $state = Get-State
+    # Windows can refuse the counters when it has no memory: that is not quiet.
+    try { $state = Get-State } catch { $since = $null; Start-Sleep -Seconds 30; continue }
     $key = $state.blocked_by -join ','
     if ($key -ne $last) { $state | ConvertTo-Json -Compress; $last = $key }
     if ($state.blocked_by.Count) { $since = $null }
