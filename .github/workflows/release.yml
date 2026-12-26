@@ -13,8 +13,9 @@ on:
         type: boolean
         default: true
 
+# Only the job that publishes can write.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -23,16 +24,26 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Three jobs, each on a machine of its own. A compile runs the code of the
+# dependencies (build scripts, macros), so it has no secret and cannot write.
+# The job with the keys compiles nothing and installs nothing.
 jobs:
-  release:
-    name: Build, sign and publish
+  build:
+    name: Build
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       # The release must contain the version that the tag names. The updater
       # compares versions, and the version is inside the update signature.
       - name: Check the version
+        id: version
         shell: bash
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
@@ -55,9 +66,9 @@ jobs:
             echo "::error::A release needs a tag. Push a tag vX.Y.Z, or run with dry_run."
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
-          echo "PUBLISH=$([ "$DRY_RUN" = "true" ] && echo 0 || echo 1)" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$([ "$DRY_RUN" = "true" ] && echo 0 || echo 1)" >> "$GITHUB_OUTPUT"
 
       - name: Install the pinned toolchain
         shell: bash
@@ -65,11 +76,41 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      # build.ps1 builds nea.exe, the setup copy, the portable zip, latest.json
-      # and SHA256SUMS.txt. The keys are in files only during this step.
+      # `--locked`: the versions of Cargo.lock, and no others.
+      - name: Compile
+        run: cargo build --release --locked
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned
+          path: |
+            target/release/nea.exe
+            target/release/nea.pdb
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and package
+    needs: build
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: unsigned
+          path: unsigned
+
+      # build.ps1 makes the setup copy, the portable zip, latest.json and
+      # SHA256SUMS.txt from the nea.exe of the other job. The keys are in
+      # files only during this step.
       # Code signing is optional: without CODE_SIGNING_PFX, nea.exe is not
       # signed and SmartScreen shows a warning when a person opens it.
-      - name: Build and sign
+      - name: Sign and package
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -82,6 +123,7 @@ jobs:
           try {
             [System.IO.File]::WriteAllText($key, $env:UPDATE_SIGNING_KEY)
             $buildArgs = @{
+              BuiltExe           = 'unsigned/nea.exe'
               UpdateKey          = $key
               RequireEmbeddedKey = $true
               PackageUrl         = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/nea.exe"
@@ -108,18 +150,34 @@ jobs:
           sha256sum -c SHA256SUMS.txt
           cat latest.json
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nea-${{ env.VERSION }}
           path: dist/
           if-no-files-found: error
 
+  publish:
+    name: Publish
+    needs: [build, sign]
+    if: needs.build.outputs.publish == '1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: nea-${{ needs.build.outputs.version }}
+          path: dist
+
       - name: Create the release
-        if: env.PUBLISH == '1'
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
           cat > notes.md <<EOF
           Nea $VERSION for Windows 10 and 11 (x64).
 
