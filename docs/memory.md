@@ -658,12 +658,20 @@ real sites change from day to day, so compare only the columns of one day.
 
 The 218 MB of 0.1.33 (heavy, open) was not reproduced on 2026-12-08 and
 its cause is not known: that day the build after 0.1.45 gave 102.9 to
-181.9 MB in three runs with the same protocol (median 107). There is no
-binary of 0.1.33 to test again. The row of 2026-12-08 is the development
+181.9 MB in three runs with the same protocol (median 107). The
+published binary of 0.1.33 is available, but this scenario was not run
+again with it. The row of 2026-12-08 is the development
 build after 0.1.45: release 0.1.46 is that code plus two later changes of
 the memory policy at Low pressure. The light-page figures of both rows are
 one run. The row of 2026-12-09 is Nea alone (the
 [section of that day](#2026-12-09-release-0146-nea-alone) has the runs).
+
+The idle figures of this table are one sample each. At rest, Nea empties the
+memory of its processes again and again, and between two times it grows: the
+same build gave from 5 to 165 MB, as the moment of the sample fell. Thus a
+low idle figure (23 MB on 2026-12-08) can be the lowest point of that cycle.
+Since 2026-12-26 `tools/system-memory.ps1` takes a sample each 5 s and gives
+the median, the lowest and the highest.
 
 When a version changes the memory, add its rows here. The README has only one
 table, from one day: it takes its figures from the last day on which all
@@ -1165,8 +1173,8 @@ tabs and the memory: it is not in the repository.
 
 The 218 MB that this table had for release 0.1.33 (2026-12-01) is above the
 three new runs (102.9 to 181.9 MB). It was not reproduced and it is not
-explained: there is no binary of 0.1.33, and the day, the content of the real
-sites and the build differ. The cause of the 218 is not known. The range of
+explained: the day, the content of the real sites and the build differ, and
+the scenario was not run again with the published binary of 0.1.33. The cause of the 218 is not known. The range of
 100.6 to 131.0 MB of 2026-12-07 came from samples taken at a good moment of
 the tick.
 

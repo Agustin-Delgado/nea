@@ -882,9 +882,6 @@ fn read_look(file: &Path) -> windows::core::Result<Look> {
     }
 }
 
-/// Holds the words of the trace against the frames. `up` is when Nea put the
-/// picture up, `down` when it took it down, `proof` when it had seen the page
-/// in a capture of the engine.
 /// Adds the trace of one change to `file` (`NEA_FLICKER_TRACE`), with each
 /// line at its time after the input: it tells where the time goes.
 fn write_steps(file: &str, n: usize, v: &Verdict, near: &[&(i64, String)]) {
@@ -896,6 +893,9 @@ fn write_steps(file: &str, n: usize, v: &Verdict, near: &[&(i64, String)]) {
     }
 }
 
+/// Holds the words of the trace against the frames. `up` is when Nea put the
+/// picture up, `down` when it took it down, `proof` when it had seen the page
+/// in a capture of the engine.
 fn trace_check(trace: &[(i64, String)], verdicts: &[Verdict]) -> Value {
     let (mut up, mut command, mut down, mut proof) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut early, mut refused, mut none) = (0, 0, 0);

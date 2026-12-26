@@ -282,6 +282,40 @@ do not read the times as those of a quiet computer.
 - `loading`: most of this time is the page (700 ms in the server of the test).
   The spread of the two builds is larger than their difference.
 
+### Result of 2026-12-26
+
+Three builds in turns, two rounds, 72 changes for each build in a round:
+0.1.48, the tree before the changes below ("before"), and the tree with them
+("after"). A cell with times has the median of each round. Nobody used the
+computer.
+
+| Case | Changes (each) | With bad frames, 0.1.48 / before / after | Page or picture, 0.1.48 / before / after (ms) | Live page, 0.1.48 / before / after (ms) |
+|---|---:|---:|---:|---:|
+| `two_dark` | 40 | 1 / 0 / 0 | 31, 27 / 32, 36 / 28, 27 | 292, 267 / 152, 161 / 148, 134 |
+| `dark_light` | 40 | 0 / 0 / 0 | 32, 30 / 32, 28 / 30, 28 | 304, 266 / 155, 144 / 151, 147 |
+| `loading` | 14 | 2 / 0 / 0 | 554, 529 / 768, 639 / 637, 635 | 567, 543 / 769, 641 / 638, 636 |
+| `close` | 10 | 10 / 0 / 0 | 96, 85 / 24, 30 / 31, 31 | 112, 102 / 302, 292 / 128, 126 |
+| `discarded` | 10 | 10 / 0 / 0 | 34, 32 / 30, 27 / 28, 28 | 366, 357 / 388, 417 / 388, 391 |
+| `fresh` | 10 | 0 / 0 / 0 | 23, 29 / 21, 30 / 22, 29 | 259, 264 / 120, 116 / 119, 124 |
+| `split` | 20 | 6 / 0 / 0 | 18, 20 / 236, 201 / 37, 32 | 64, 81 / 238, 202 / 157, 132 |
+
+- `close`: the page that comes back does not wait for the strip. Before, Nea
+  held all the messages of the engine while the strip moved, also the one that
+  said that the page was there.
+- `split`: a pair of tabs comes with the pictures of its two pages in one
+  window. The picture goes when both pages are on screen. When you leave a
+  pair, Nea writes the picture of both pages.
+- While a page comes back under its picture, Nea does not make a spare view
+  and does not put a tab to sleep. A capture that proves the page starts after
+  300 ms, or when the screen shows something that is not in the picture. Asked
+  at once, the capture took the engine from the page.
+- `loading`: a new tab asked for its page 200 ms late, because the engine asks
+  Nea before it sends the request, and that question waited for the strip.
+  Nea answers it at once now. That change came after these rounds: they do not
+  show it.
+- `discarded`: most of this time is the engine, which makes a view and loads
+  the page again.
+
 The test also compares the trace of Nea with the frames. See "Trace points of
 a tab change" in [building.md](building.md).
 

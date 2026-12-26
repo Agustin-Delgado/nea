@@ -295,7 +295,9 @@ entries. Then it shows the slow handlers and the contents of `hang.log`.
 
 A line of the trace tells what Nea did, not what the screen showed. The screen
 follows one or more frames later. `tools\flicker.ps1` measures that
-difference (`trace` in its result).
+difference (`trace` in its result). With `NEA_FLICKER_TRACE=<file>`, the test
+also adds the trace lines of each change to that file, each with its time in
+ms after the input: they tell where the time of a change goes.
 
 | Line | What it means |
 |---|---|

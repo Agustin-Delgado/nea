@@ -46,7 +46,7 @@ that the system really gives up.
 | **Memory (private working set)** | | | | |
 | One blank tab | 119 MB | 165 MB | 245 MB | 200 MB |
 | 20 heavy sites, open | 107 MB ⁷ | 2620 MB | 2893 MB | 2654 MB |
-| 20 heavy sites, 5 min with no input | 23 MB | 2726 MB | 3241 MB | 2519 MB |
+| 20 heavy sites, 5 min with no input | 23 MB ⁹ | 2726 MB | 3241 MB | 2519 MB |
 | 20 light pages, open | 60 MB | 403 MB | 435 MB | 448 MB |
 | 20 light pages, 5 min with no input | 16 MB | 417 MB | 461 MB | 462 MB |
 | **Other memory measures (20 heavy sites, 5 min with no input)** | | | | |
@@ -177,6 +177,10 @@ installed size of Nea has its own bullet.
    9.7; Edge 11.5, 10.2 and 14.1; Chrome 9.9, 7.5 and 6.3; Brave 6.6, 6.8
    and 17.0). The three scores are one run each, so a small difference
    between two browsers says nothing.
+9. One sample, near the lowest point of a cycle: at rest, Nea empties the
+   memory of its processes again and again, and it grows between two times.
+   Later samples of one build went from 5 to 165 MB. Read it as the best
+   moment, not as the usual one.
 
 The runs, the method and the limits are in
 [docs/memory.md](docs/memory.md#results). The tables of the same day are in
