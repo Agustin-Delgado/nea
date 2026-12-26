@@ -760,7 +760,7 @@ impl Bench<'_> {
         self.aim(&mut nea)?;
         let mut looks: Vec<Look> = Vec::new();
         let count = sites.len().min(8);
-        for place in 0..count {
+        for (place, site) in sites.iter().enumerate().take(count) {
             nea.go(place)?;
             std::thread::sleep(Duration::from_secs(if place == 0 { 14 } else { 10 }));
             // A heavy page on a busy computer can miss one capture.
@@ -768,11 +768,11 @@ impl Bench<'_> {
                 std::thread::sleep(Duration::from_secs(n * 2));
                 let look = self.engine_look(&mut nea);
                 if look.is_none() {
-                    eprintln!("no picture of {} at try {}", sites[place], n + 1);
+                    eprintln!("no picture of {} at try {}", site, n + 1);
                 }
                 look
             });
-            looks.push(look.ok_or_else(|| format!("the engine gives no picture of {}", sites[place]))?);
+            looks.push(look.ok_or_else(|| format!("the engine gives no picture of {site}"))?);
         }
         nea.go(0)?;
         std::thread::sleep(Duration::from_secs(2));

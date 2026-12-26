@@ -517,7 +517,7 @@ impl App {
         self.hold();
     }
 
-    fn on_screen(&self, id: u64) -> bool {
+    pub(super) fn on_screen(&self, id: u64) -> bool {
         self.shown_panes().iter().any(|(shown, _)| *shown == id)
     }
 

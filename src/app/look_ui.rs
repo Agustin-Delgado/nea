@@ -49,6 +49,11 @@ const TIMER_LOOK: usize = 0x56;
 /// the page in it; the screen shows that frame this much later.
 const AFTER_PROOF_MS: u32 = 50;
 const TIMER_LOOK_PROOF: usize = 0x63;
+/// With clear pixels in the picture, the screen itself tells when the page is
+/// there. A capture then only helps for a page that is not as in its picture:
+/// it is asked when the screen says so, or this much later. Asked at once, it
+/// took the engine from the page that it waited for.
+const PROOF_AFTER_MS: u32 = 300;
 /// A capture that came back empty is asked for again this much later.
 const PROOF_AGAIN_MS: u32 = 50;
 /// The screen is read again this much later, until it shows the page. A read
@@ -87,8 +92,14 @@ thread_local! {
     /// When the picture went up, for the trace: the person sees no live page
     /// until it goes.
     static UP_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
-    /// The clear pixels of the picture that is up.
-    static SPOTS: RefCell<Option<Spots>> = const { RefCell::new(None) };
+    /// The clear pixels of the picture that is up, of each page in it, with
+    /// the place of that page in the picture. Empty: a page has none, and only
+    /// a capture tells when they came.
+    static SPOTS: RefCell<Vec<(POINT, Spots)>> = const { RefCell::new(Vec::new()) };
+    /// The pages under the picture that no capture showed yet.
+    static UNPROVED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    /// The other page of the pair under the picture.
+    static PARTNER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     /// When a capture of the engine showed the page of the picture that is up.
     static PROVED_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The tab whose picture is up.
@@ -132,31 +143,49 @@ unsafe extern "system" fn on_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
     hide();
 }
 
-/// `WM_APP_SEEN`: the screen shows the page under the picture of this round.
-pub(super) fn on_seen(round: u64) {
-    if ROUND.load(Ordering::Relaxed) == round && shown_for().is_some() {
-        crate::diag::trace(|| "look: the screen shows the page under it".to_string());
-        hide();
+/// `WM_APP_SEEN`: the screen shows the page under the picture of this round,
+/// or (`other`) something that is not as in the picture: a capture tells.
+pub(super) fn on_seen(owner: HWND, round: u64, other: bool) {
+    if ROUND.load(Ordering::Relaxed) != round || shown_for().is_none() {
+        return;
     }
+    if other {
+        unsafe {
+            SetTimer(Some(owner), TIMER_LOOK_PROOF, 1, Some(on_proof_timer));
+        }
+        return;
+    }
+    crate::diag::trace(|| "look: the screen shows the page under it".to_string());
+    hide();
 }
 
 /// Reads the column of the spots from the screen, on a thread of its own (a
 /// read waits for the compositor), until it shows the page two times. The
 /// first frames of a view that wakes can go again.
 fn watch_screen(app: HWND) {
-    let (Some(spots), Some(hwnd)) = (SPOTS.with(|s| s.borrow_mut().take()), WINDOW.with(|w| *w.borrow())) else {
-        return;
-    };
+    let spots = SPOTS.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    let Some(hwnd) = WINDOW.with(|w| *w.borrow()).filter(|_| !spots.is_empty()) else { return };
     let mut place = RECT::default();
     if unsafe { GetWindowRect(hwnd, &mut place) }.is_err() {
         return;
     }
     let (round, app) = (ROUND.load(Ordering::Relaxed), app.0 as isize);
-    let at = (place.left + spots.left as i32, place.top);
+    let columns: Vec<(POINT, Spots)> = spots
+        .into_iter()
+        .map(|(at, s)| (POINT { x: place.left + at.x + s.left as i32, y: place.top + at.y }, s))
+        .collect();
     let _ = std::thread::Builder::new().name("screen".into()).spawn(move || {
         let until = Instant::now() + look::HOLD;
-        let (mut times, mut last) = (0, None);
-        read_screen(at, &spots, |sight| {
+        let (mut times, mut last, mut told) = (0, None, false);
+        let tell = |other: bool| unsafe {
+            let _ = PostMessageW(
+                Some(HWND(app as *mut _)),
+                crate::web::WM_APP_SEEN,
+                WPARAM(round as usize),
+                LPARAM(isize::from(other)),
+            );
+        };
+        read_screen(&columns, |sight| {
             if ROUND.load(Ordering::Relaxed) != round {
                 return false;
             }
@@ -164,16 +193,12 @@ fn watch_screen(app: HWND) {
             if last.replace(sight) != Some(sight) {
                 crate::diag::trace(|| format!("look: under the picture the screen has: {sight:?}"));
             }
+            if sight == Sight::Other && !std::mem::replace(&mut told, true) {
+                tell(true);
+            }
             times = if sight == Sight::Page { times + 1 } else { 0 };
             if times == 2 {
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(app as *mut _)),
-                        crate::web::WM_APP_SEEN,
-                        WPARAM(round as usize),
-                        LPARAM(0),
-                    );
-                }
+                tell(false);
                 return false;
             }
             std::thread::sleep(READ_AGAIN);
@@ -182,22 +207,30 @@ fn watch_screen(app: HWND) {
     });
 }
 
-/// Gives what the screen shows at the spots to `each`, again and again while
-/// it says so.
-fn read_screen((x, y): (i32, i32), spots: &Spots, mut each: impl FnMut(Sight) -> bool) {
-    let (width, height) = (spots::COLUMN as i32, spots.height as i32);
+/// Gives what the screen shows at the spots of all the pages to `each`, again
+/// and again while it says so.
+fn read_screen(columns: &[(POINT, Spots)], mut each: impl FnMut(Sight) -> bool) {
+    let width = spots::COLUMN as i32;
+    let height = columns.iter().map(|(_, s)| s.height as i32).max().unwrap_or(0);
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));
         let mut bits = std::ptr::null_mut();
         if let Ok(bitmap) = CreateDIBSection(Some(dc), &rows(width, height), DIB_RGB_COLORS, &mut bits, None, 0) {
             let old = SelectObject(dc, bitmap.into());
-            loop {
-                let read = BitBlt(dc, 0, 0, width, height, Some(screen), x, y, SRCCOPY);
-                let _ = GdiFlush();
-                let column = std::slice::from_raw_parts(bits as *const u8, (width * height * 4) as usize);
-                // A locked screen cannot be read.
-                if read.is_err() || !each(spots::see(spots, column)) {
+            'reads: loop {
+                let mut all = Sight::Page;
+                for (at, spots) in columns {
+                    let rows = spots.height as i32;
+                    // A locked screen cannot be read.
+                    if BitBlt(dc, 0, 0, width, rows, Some(screen), at.x, at.y, SRCCOPY).is_err() {
+                        break 'reads;
+                    }
+                    let _ = GdiFlush();
+                    let column = std::slice::from_raw_parts(bits as *const u8, (width * rows * 4) as usize);
+                    all = spots::both(all, spots::see(spots, column));
+                }
+                if !each(all) {
                     break;
                 }
             }
@@ -207,6 +240,16 @@ fn read_screen((x, y): (i32, i32), spots: &Spots, mut each: impl FnMut(Sight) ->
         let _ = DeleteDC(dc);
         ReleaseDC(None, screen);
     }
+}
+
+/// The size of a picture that is up, and the spots of each page in it.
+type Shown = ((u32, u32), Vec<(POINT, Spots)>);
+
+/// Finds the spots of a picture `width` px wide, and makes them clear.
+fn spotted(out: &mut [u8], width: usize) -> Option<Spots> {
+    let found = spots::find(out, width, out.len() / 4 / width.max(1))?;
+    spots::clear(out, width, &found);
+    Some(found)
 }
 
 /// A bitmap of BGRA rows, the first one at the top.
@@ -229,9 +272,8 @@ unsafe extern "system" fn on_proof_timer(hwnd: HWND, _: u32, id: usize, _: u32) 
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
-    if let Some(tab) = shown_for() {
-        super::with_app(|app| app.prove_look(tab));
-    }
+    let tabs = UNPROVED.with(|u| u.borrow().clone());
+    super::with_app(|app| tabs.iter().for_each(|tab| app.prove_look(*tab)));
 }
 
 unsafe extern "system" fn on_save_timer(hwnd: HWND, _: u32, id: usize, _: u32) {
@@ -349,8 +391,7 @@ fn window(owner: HWND) -> Option<HWND> {
 }
 
 /// Puts `px` up at (`x`, `y`) of `owner`'s client area, at most `height`
-/// px high, with the round corners of the card (`radii`, in
-/// `Corner::ALL`'s order). The pixels go to the window before it shows: a
+/// px high. The pixels go to the window before it shows: a
 /// window shown first showed the pixels it had for one refresh. They are
 /// not kept: Windows has them. `write` puts the first rows of a picture of
 /// `size` in the memory it gets. Tells whether the picture is up.
@@ -360,7 +401,6 @@ fn show_layered(
     (x, y): (i32, i32),
     size: (u32, u32),
     height: i32,
-    radii: [i32; 4],
     write: impl FnOnce(&mut [u8]) -> bool,
 ) -> bool {
     let (width, height) = (size.0 as i32, height.min(size.1 as i32));
@@ -371,12 +411,7 @@ fn show_layered(
     unsafe {
         let _ = ClientToScreen(owner, &mut at);
     }
-    let fill = |out: &mut [u8]| {
-        let written = write(out);
-        round_corners(out, width, height, radii);
-        written
-    };
-    if !update_layered(hwnd, Some(&at), width, height, fill) {
+    if !update_layered(hwnd, Some(&at), width, height, write) {
         return false;
     }
     unsafe {
@@ -476,7 +511,9 @@ fn new_round() {
     ROUND.fetch_add(1, Ordering::Relaxed);
     EMPTY.store(false, Ordering::Relaxed);
     PROVED_AT.with(|p| p.set(None));
-    SPOTS.with(|s| s.borrow_mut().take());
+    SPOTS.with(|s| s.borrow_mut().clear());
+    UNPROVED.with(|u| u.borrow_mut().clear());
+    PARTNER.with(|p| p.set(None));
 }
 
 /// Takes the picture down.
@@ -535,9 +572,18 @@ fn launch_up() -> bool {
     LAUNCH_FILE.with(|f| f.borrow().is_some())
 }
 
-/// Whether the picture of `id` is up (for scripts).
+/// The tab whose picture is up (for scripts too).
 pub(super) fn shown_for() -> Option<u64> {
     TAB.with(|t| *t.borrow())
+}
+
+/// The tabs whose pages are under the picture: two for a pair.
+fn covered() -> impl Iterator<Item = u64> {
+    shown_for().into_iter().chain(PARTNER.with(|p| p.get()))
+}
+
+fn covers(id: u64) -> bool {
+    covered().any(|tab| tab == id)
 }
 
 impl App {
@@ -561,6 +607,13 @@ impl App {
     /// uncovered the page left for the time of the decode: with Ctrl+Tab
     /// again and again, that page flashed between two pictures (recorded).
     pub(super) fn show_look(&mut self, id: u64) {
+        // A click in the other page of a pair that has not come yet: the
+        // picture is of both, and stays.
+        if let Some(before) = shown_for().filter(|before| *before != id && covers(id) && self.on_screen(*before)) {
+            TAB.with(|t| *t.borrow_mut() = Some(id));
+            PARTNER.with(|p| p.set(Some(before)));
+            return;
+        }
         if !self.put_look(id) {
             // Back at once to a page that did not go yet: it is under the
             // page left in between, which may have drawn nothing. Uncovered,
@@ -581,87 +634,67 @@ impl App {
         }
     }
 
-    /// Puts the picture of `id` up, in the place of one that is up. Tells
-    /// whether it did.
-    fn put_look(&mut self, id: u64) -> bool {
-        let Some(tab) = self.tabs.get(id) else { return false };
-        // A private tab has no picture, and nothing of it is traced.
-        if tab.private {
-            return false;
-        }
+    /// Whether the view of `id` has nothing to draw at first, and is or will
+    /// be made (`true` in the second place).
+    fn cold(&self, id: u64) -> (bool, bool) {
         // A suspended view also has nothing to draw until the engine wakes it,
         // and a tab with no view has to make one: going back to either showed
         // the empty ground for 2.8 s (recorded).
-        let making = !matches!(tab.live, Live::Ready(_));
-        let cold = match &tab.live {
-            Live::Ready(web) => {
-                !web.drawn
+        match self.tabs.get(id).map(|t| &t.live) {
+            Some(Live::Ready(web)) => {
+                let cold = !web.drawn
                     || web.suspended
                     || web.is_engine_suspended()
                     // Any hidden view: the engine drops its frame at the
                     // hide. Two Notion pages, each left for under a second,
                     // took 270 to 860 ms to come back (traced in real use),
                     // with the page left on screen until then.
-                    || web.hidden_at.is_some()
+                    || web.hidden_at.is_some();
+                (cold, false)
             }
-            Live::Asleep | Live::Creating => true,
-        };
-        crate::diag::trace(|| format!("look tab={id} cold={cold} url={}", tab.url));
-        if !cold || !look::wanted(&tab.url) {
-            return false;
+            Some(Live::Asleep | Live::Creating) => (true, true),
+            None => (false, false),
         }
+    }
+
+    /// Puts the picture of `id` up, in the place of one that is up. Tells
+    /// whether it did. A pair has the pictures of its two pages in one
+    /// window, so they come and go together: with no picture, the page left
+    /// stood over the pair for 260 ms, until a capture of it (traced).
+    fn put_look(&mut self, id: u64) -> bool {
         let panes = self.shown_panes();
-        let [(pane_id, pane)] = panes.as_slice() else { return false };
-        if *pane_id != id {
+        if !panes.iter().any(|(pane, _)| *pane == id) {
             return false;
         }
-        crate::diag::trace(|| format!("look tab={id} file={}", look::key(&tab.url)));
-        let rect = RECT { left: pane.left, top: pane.top, right: pane.right, bottom: pane.bottom };
-        let width = (rect.right - rect.left).max(0) as u32;
-        let file = look::path(&crate::storage::data_dir().join(look::DIR), &tab.url);
-        let prepared = take_prepared(&file, width);
-        crate::diag::trace(|| format!("look tab={id} prepared={}", prepared.is_some()));
-        drop_prepared();
-        let Some(hwnd) = window(self.hwnd) else { return false };
-        // The picture fits the width; it never stands past the page.
-        let (at, height, radii) = ((rect.left, rect.top), rect.bottom - rect.top, self.pane_radii(rect));
-        let mut found = None;
-        let mut spotted = |out: &mut [u8], width: u32| {
-            let width = width as usize;
-            found = spots::find(out, width, out.len() / 4 / width.max(1));
-            if let Some(spots) = &found {
-                spots::clear(out, width, spots);
+        let mut making = false;
+        let mut files = Vec::new();
+        for (tab, _) in &panes {
+            let Some(tab) = self.tabs.get(*tab) else { return false };
+            // A private tab has no picture, and nothing of it is traced.
+            if tab.private {
+                return false;
             }
-            true
-        };
-        let (size, up) = if let Some(px) = &prepared {
-            let size = (px.width, px.height);
-            (
-                size,
-                show_layered(self.hwnd, hwnd, at, size, height, radii, |out| {
-                    copy_rows(px, out) && spotted(out, size.0)
-                }),
-            )
-        } else {
-            // Not prepared (a key, a quick click): the person waits for the
-            // decode, so it goes straight into the memory of the window.
-            let Ok(bytes) = std::fs::read(file) else { return false };
-            let Some(picture) = image::open_fit(&bytes, width) else { return false };
-            let size = (picture.width, picture.height);
-            (
-                size,
-                show_layered(self.hwnd, hwnd, at, size, height, radii, |out| {
-                    picture.write(out) && spotted(out, size.0)
-                }),
-            )
-        };
-        if !up {
-            return false;
+            let (cold, made) = self.cold(tab.id);
+            making |= made;
+            crate::diag::trace(|| format!("look tab={} cold={cold} url={}", tab.id, tab.url));
+            if !cold || !look::wanted(&tab.url) {
+                return false;
+            }
+            crate::diag::trace(|| format!("look tab={} file={}", tab.id, look::key(&tab.url)));
+            files.push(look::path(&crate::storage::data_dir().join(look::DIR), &tab.url));
         }
+        let Some(hwnd) = window(self.hwnd) else { return false };
+        let shown = match (panes.as_slice(), files.as_slice()) {
+            ([(_, pane)], [file]) => self.put_one(hwnd, id, *pane, file),
+            (panes, files) => self.put_pair(hwnd, panes, files),
+        };
+        let Some((size, spots)) = shown else { return false };
         crate::diag::trace(|| {
-            format!("look tab={id} clear pixels={}", found.as_ref().map_or(0, |s: &Spots| s.list.len()))
+            format!("look tab={id} clear pixels={}", spots.iter().map(|(_, s)| s.list.len()).sum::<usize>())
         });
-        SPOTS.with(|s| *s.borrow_mut() = found);
+        SPOTS.with(|s| *s.borrow_mut() = spots);
+        UNPROVED.with(|u| *u.borrow_mut() = panes.iter().map(|(tab, _)| *tab).collect());
+        PARTNER.with(|p| p.set(panes.iter().map(|(tab, _)| *tab).find(|tab| *tab != id)));
         if let Some(before) = TAB.with(|t| t.borrow_mut().replace(id)) {
             crate::diag::trace(|| format!("look tab={before} replaced"));
         }
@@ -673,6 +706,94 @@ impl App {
             SetTimer(Some(self.hwnd), TIMER_LOOK, hold, Some(on_timer));
         }
         true
+    }
+
+    /// Shows the picture in `file` at `pane`. Gives its size and its spots.
+    fn put_one(&self, hwnd: HWND, id: u64, pane: RECT, file: &std::path::Path) -> Option<Shown> {
+        let width = (pane.right - pane.left).max(0) as u32;
+        let prepared = take_prepared(file, width);
+        crate::diag::trace(|| format!("look tab={id} prepared={}", prepared.is_some()));
+        drop_prepared();
+        // The picture fits the width; it never stands past the page.
+        let (at, height, radii) = ((pane.left, pane.top), pane.bottom - pane.top, self.pane_radii(pane));
+        let mut found = None;
+        let mut finish = |out: &mut [u8], (width, rows): (u32, u32)| {
+            found = spotted(out, width as usize);
+            round_corners(out, width as i32, height.min(rows as i32), radii);
+            true
+        };
+        let (size, up) = if let Some(px) = &prepared {
+            let size = (px.width, px.height);
+            (size, show_layered(self.hwnd, hwnd, at, size, height, |out| copy_rows(px, out) && finish(out, size)))
+        } else {
+            // Not prepared (a key, a quick click): the person waits for the
+            // decode, so it goes straight into the memory of the window.
+            let bytes = std::fs::read(file).ok()?;
+            let picture = image::open_fit(&bytes, width)?;
+            let size = (picture.width, picture.height);
+            (size, show_layered(self.hwnd, hwnd, at, size, height, |out| picture.write(out) && finish(out, size)))
+        };
+        up.then(|| (size, found.map(|s| (POINT::default(), s)).into_iter().collect()))
+    }
+
+    /// Shows the pictures in `files`, each at its pane, in one window. The
+    /// two are decoded at the same time.
+    fn put_pair(&self, hwnd: HWND, panes: &[(u64, RECT)], files: &[PathBuf]) -> Option<Shown> {
+        drop_prepared();
+        let left = panes.iter().map(|(_, r)| r.left).min()?;
+        let top = panes.iter().map(|(_, r)| r.top).min()?;
+        let width = panes.iter().map(|(_, r)| r.right).max()? - left;
+        let height = panes.iter().map(|(_, r)| r.bottom).max()? - top;
+        let read = |pane: &RECT, file: &PathBuf| {
+            let bytes = std::fs::read(file).ok()?;
+            image::decode_fit(&bytes, (pane.right - pane.left).max(0) as u32)
+        };
+        let pictures: Vec<image::Pixels> = std::thread::scope(|scope| {
+            let mut pairs = panes.iter().zip(files);
+            let first = pairs.next();
+            let others: Vec<_> = pairs
+                .map(|((_, pane), file)| {
+                    scope.spawn(move || {
+                        let _com = unsafe {
+                            windows::Win32::System::Com::CoInitializeEx(
+                                None,
+                                windows::Win32::System::Com::COINIT_MULTITHREADED,
+                            )
+                        };
+                        read(pane, file)
+                    })
+                })
+                .collect();
+            let first = first.and_then(|((_, pane), file)| read(pane, file));
+            std::iter::once(first).chain(others.into_iter().map(|t| t.join().ok().flatten())).collect::<Option<_>>()
+        })?;
+        let mut spots = Vec::new();
+        let crate::design::Rgb(r, g, b) = self.palette.chrome;
+        let up = show_layered(self.hwnd, hwnd, (left, top), (width as u32, height as u32), height, |out| {
+            // The ground between the two pages; the page left is under it.
+            for px in out.chunks_exact_mut(4) {
+                px.copy_from_slice(&[b, g, r, 255]);
+            }
+            for ((_, pane), mut px) in panes.iter().zip(pictures) {
+                let (w, h) = (px.width as usize, (px.height as i32).min(pane.bottom - pane.top) as usize);
+                px.data.truncate(w * h * 4);
+                let at = POINT { x: pane.left - left, y: pane.top - top };
+                spots.extend(spotted(&mut px.data, w).map(|s| (at, s)));
+                round_corners(&mut px.data, w as i32, h as i32, self.pane_radii(*pane));
+                for (y, row) in px.data.chunks_exact(w * 4).enumerate() {
+                    let start = ((at.y as usize + y) * width as usize + at.x as usize) * 4;
+                    if let Some(out) = out.get_mut(start..start + row.len()) {
+                        out.copy_from_slice(row);
+                    }
+                }
+            }
+            true
+        });
+        // One page that the screen cannot tell: a capture says when both came.
+        if spots.len() < panes.len() {
+            spots.clear();
+        }
+        up.then_some(((width as u32, height as u32), spots))
     }
 
     /// The pointer rests on the tab `id`, which is not on screen: its picture
@@ -717,11 +838,13 @@ impl App {
         if shown_for() != Some(id) {
             return;
         }
-        match self.tabs.get(id).map(|t| &t.live) {
-            Some(Live::Ready(web)) => web.after_frame(id),
-            // `look_new_view` asks when the view is made.
-            Some(Live::Asleep | Live::Creating) => {}
-            None => hide(),
+        for tab in covered().collect::<Vec<_>>() {
+            match self.tabs.get(tab).map(|t| &t.live) {
+                Some(Live::Ready(web)) => web.after_frame(tab),
+                // `look_new_view` asks when the view is made.
+                Some(Live::Asleep | Live::Creating) => {}
+                None => hide(),
+            }
         }
     }
 
@@ -757,7 +880,7 @@ impl App {
     /// The view of `id` was just made: a picture up for it goes back over
     /// the new view, until the page draws.
     pub(super) fn look_new_view(&self, id: u64) {
-        if shown_for() != Some(id) || launch_up() {
+        if !covers(id) || launch_up() {
             return;
         }
         self.look_raise();
@@ -978,9 +1101,15 @@ impl App {
             web.presented |= web.shown_at().is_some();
         }
         self.incoming_drawn(id);
-        if shown_for() == Some(id) {
+        if covers(id) {
+            if SPOTS.with(|s| s.borrow().is_empty()) {
+                self.prove_look(id);
+                return;
+            }
             watch_screen(self.hwnd);
-            self.prove_look(id);
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_LOOK_PROOF, PROOF_AFTER_MS, Some(on_proof_timer));
+            }
         }
     }
 
@@ -999,7 +1128,7 @@ impl App {
 
     /// `Event::LookProof`: the picture goes, or the page is captured again.
     pub(super) fn look_proof(&self, id: u64, shown: bool) {
-        if shown_for() != Some(id) {
+        if !covers(id) {
             if INCOMING.with(|i| i.get()) == Some(id) {
                 crate::diag::trace(|| format!("incoming tab={id} proof={shown}"));
                 unsafe {
@@ -1013,8 +1142,14 @@ impl App {
             return;
         }
         crate::diag::trace(|| format!("look tab={id} proof={shown}"));
+        if shown {
+            UNPROVED.with(|u| u.borrow_mut().retain(|tab| *tab != id));
+        }
+        let all = UNPROVED.with(|u| u.borrow().is_empty());
         unsafe {
-            if shown {
+            if shown && !all {
+                // The other page of the pair is still to come.
+            } else if shown {
                 PROVED_AT.with(|p| p.set(Some(Instant::now())));
                 SetTimer(Some(self.hwnd), TIMER_LOOK, AFTER_PROOF_MS, Some(on_timer));
             } else {
@@ -1091,9 +1226,13 @@ impl App {
         let Some(hwnd) = window(self.hwnd) else { return false };
         TAB.with(|t| *t.borrow_mut() = id);
         let (at, size) = ((pane.left, pane.top), (px.width, px.height));
-        show_layered(self.hwnd, hwnd, at, size, pane.bottom - pane.top, self.pane_radii(pane), |out| {
-            copy_rows(&px, out)
+        let (height, radii) = (pane.bottom - pane.top, self.pane_radii(pane));
+        show_layered(self.hwnd, hwnd, at, size, height, |out| {
+            let written = copy_rows(&px, out);
+            round_corners(out, size.0 as i32, height.min(size.1 as i32), radii);
+            written
         });
+        UNPROVED.with(|u| *u.borrow_mut() = id.into_iter().collect());
         unsafe {
             SetTimer(Some(self.hwnd), TIMER_LOOK, LAUNCH_HOLD_MS, Some(on_timer));
         }
@@ -1105,6 +1244,7 @@ impl App {
     pub(super) fn adopt_launch_look(&self, id: u64) {
         if launch_up() && shown_for().is_none() {
             TAB.with(|t| *t.borrow_mut() = Some(id));
+            UNPROVED.with(|u| *u.borrow_mut() = vec![id]);
         }
     }
 

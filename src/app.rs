@@ -1256,7 +1256,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         crate::web::WM_APP_SEEN => {
-            look_ui::on_seen(wparam.0 as u64);
+            look_ui::on_seen(hwnd, wparam.0 as u64, lparam.0 != 0);
             LRESULT(0)
         }
         crate::web::WM_APP_PROOF => {
@@ -2175,6 +2175,10 @@ impl App {
         crate::diag::trace(|| format!("change tab={id}: the window painted, the views change"));
         if let Some(leaving) = leaving.filter(|&l| l != id && self.tabs.get(l).is_some()) {
             self.leave_view(leaving);
+            // The other page of a pair that is left has its picture too.
+            if let Some(partner) = self.split.splits.partner(leaving).filter(|p| !self.visible_tabs().contains(p)) {
+                self.leave_view(partner);
+            }
             if let Some(Live::Ready(web)) = self.tabs.get(leaving).map(|t| &t.live) {
                 web.read_scroll(leaving);
             }

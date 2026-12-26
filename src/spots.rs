@@ -142,6 +142,15 @@ fn keeps(spot: &Spot, seen: [u8; 3], other: [u8; 3]) -> bool {
     found[most] * wanted[most].signum() * 100 >= wanted[most].abs() * KEPT_PERCENT
 }
 
+/// What the screen shows of two pages together: they are there when both are.
+pub fn both(a: Sight, b: Sight) -> Sight {
+    match (a, b) {
+        (Sight::Page, Sight::Page) => Sight::Page,
+        (Sight::Empty, _) | (_, Sight::Empty) => Sight::Empty,
+        _ => Sight::Other,
+    }
+}
+
 /// Says what a column of the screen shows (BGRA rows of `COLUMN` pixels).
 pub fn see(spots: &Spots, column: &[u8]) -> Sight {
     let seen: Vec<[u8; 3]> = spots.list.iter().map(|s| bgr(column, COLUMN, s.x, s.y)).collect();
