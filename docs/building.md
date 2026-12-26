@@ -142,6 +142,11 @@ The script makes these files:
 - `latest.json` (only with `-UpdateKey`)
 - `SHA256SUMS.txt`
 
+With `-BuiltExe <path>`, the script compiles nothing: it signs and packages a
+`nea.exe` that is already built, with its `nea.pdb` beside it. The signature
+of the update then comes from `tools/sign-update.mjs`, which needs only Node.
+The release workflow uses it.
+
 The zip file has a fixed file order and fixed dates (from the last commit).
 Thus the zip file is the same in each run if the program does not change.
 Without a code signing certificate, the script shows a warning and continues.
@@ -367,7 +372,9 @@ can supply an old package as a new one.
 
 To sign manually, use `cargo run --example sign -- <package> <private key> [--version x.y.z] [--url url] [--out latest.json] [--check-key]`.
 `--check-key` stops with an error if the key is not the key in
-`keys/update-public.hex`.
+`keys/update-public.hex`. `node tools/sign-update.mjs` takes the same
+arguments (`--version` is necessary) and makes the same file, but it compiles
+nothing.
 
 ### Cut a release
 
@@ -380,17 +387,22 @@ To sign manually, use `cargo run --example sign -- <package> <private key> [--ve
    git push origin v0.2.0
    ```
 
-3. `.github/workflows/release.yml` starts. It does these steps:
-   - It stops if the tag is not `v` + the version in `Cargo.toml`.
-   - It runs `build.ps1` with the toolchain of `rust-toolchain.toml`.
-   - It signs `nea.exe` for the updater with the secret `UPDATE_SIGNING_KEY`
-     and `-RequireEmbeddedKey`. The key is in a temporary file only during
-     this step.
-   - It signs the code only if the secrets `CODE_SIGNING_PFX` (base64) and
-     `CODE_SIGNING_PASSWORD` exist. Without them, SmartScreen shows a warning.
-   - It creates the GitHub release with `nea.exe`, `latest.json`,
-     `Nea-<version>-setup.exe`, `Nea-<version>-portable.zip`,
-     `nea-<version>.pdb` and `SHA256SUMS.txt`.
+3. `.github/workflows/release.yml` starts. It has three jobs, each on its own
+   machine, so that the code of the dependencies never runs where the keys
+   are:
+   - **Build** stops if the tag is not `v` + the version in `Cargo.toml`. Then
+     it compiles `nea.exe` with the toolchain of `rust-toolchain.toml` and the
+     versions of `Cargo.lock`. It has no secret and cannot write to the
+     repository.
+   - **Sign and package** compiles nothing. It runs `build.ps1 -BuiltExe`,
+     which signs `nea.exe` for the updater with the secret
+     `UPDATE_SIGNING_KEY` and `-RequireEmbeddedKey`. The key is in a temporary
+     file only during this step. It signs the code only if the secrets
+     `CODE_SIGNING_PFX` (base64) and `CODE_SIGNING_PASSWORD` exist. Without
+     them, SmartScreen shows a warning.
+   - **Publish** is the only job that can write. It creates the GitHub release
+     with `nea.exe`, `latest.json`, `Nea-<version>-setup.exe`,
+     `Nea-<version>-portable.zip`, `nea-<version>.pdb` and `SHA256SUMS.txt`.
 
    `latest.json` gives the absolute URL of `nea.exe` in the tagged release.
    An installed copy with the timed check on finds the new version at its
