@@ -2570,7 +2570,10 @@ impl App {
         let work = !to_discard.is_empty() || !stages.is_empty();
         let busy = !to_discard.is_empty() && !urgent && !quiet_for(QUIET_BEFORE_DISCARD);
         let dragged = !urgent && self.drags_window_or_tab();
-        if work && (busy || dragged || self.something_moves(now)) {
+        // Nor while a page comes back under its picture: a park of 45 ms
+        // held the message that takes the picture away (traced).
+        let covered = !urgent && self.look_is_up();
+        if work && (busy || covered || dragged || self.something_moves(now)) {
             unsafe {
                 SetTimer(Some(self.hwnd), TIMER_SLEEP, SLEEP_AGAIN_MS, None);
             }

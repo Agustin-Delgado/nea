@@ -525,10 +525,13 @@ impl App {
     /// a page typed in the field is waited for: the engine's own work on
     /// this thread waits for the first, not for the second (see
     /// `hold_engine_message`). The field going out is no motion here: it
-    /// goes after Enter.
+    /// goes after Enter. A page that has a view and waits under its picture
+    /// counts as waited for: there is no new view to wire, and its answer
+    /// ("I drew") takes the picture away. Held until the strip was at rest,
+    /// a close showed the live page 190 ms later than it was there (traced).
     pub(super) fn motion_holds_engine(&self, now: Instant) -> (bool, bool) {
         let moving = self.motion.settling(now) || crate::omnibar::opening();
-        (moving, typed_page_waits(self.engine.typed_at, now))
+        (moving, typed_page_waits(self.engine.typed_at, now) || self.page_waits_under_look())
     }
 
     /// The person asked for a page in the field.
@@ -624,7 +627,9 @@ impl App {
         // engine: never while something moves on screen.
         // The spare waits for the end of a move or resize of the window too:
         // nobody needs it for a time that long.
-        let moving = self.something_moves(Instant::now()) || self.drags_window_or_tab();
+        // And for the page that comes back under its picture: a view made at
+        // the same time takes the engine and this thread from it.
+        let moving = self.something_moves(Instant::now()) || self.drags_window_or_tab() || self.look_is_up();
         if moving {
             next = Duration::from_millis(SPARE_AFTER_MOTION_MS);
         }

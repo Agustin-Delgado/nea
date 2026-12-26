@@ -541,6 +541,18 @@ pub(super) fn shown_for() -> Option<u64> {
 }
 
 impl App {
+    /// Whether a picture stands over a page that has not come yet.
+    pub(super) fn look_is_up(&self) -> bool {
+        shown_for().is_some()
+    }
+
+    /// Whether the page on screen has its view and waits under its picture.
+    pub(super) fn page_waits_under_look(&self) -> bool {
+        shown_for().is_some_and(|id| {
+            self.tabs.active == Some(id) && matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(_)))
+        })
+    }
+
     /// Before the view of `id` is shown: its picture, when the view has
     /// nothing to draw. Call `look_wait` after the view is shown.
     ///

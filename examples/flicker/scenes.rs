@@ -885,6 +885,17 @@ fn read_look(file: &Path) -> windows::core::Result<Look> {
 /// Holds the words of the trace against the frames. `up` is when Nea put the
 /// picture up, `down` when it took it down, `proof` when it had seen the page
 /// in a capture of the engine.
+/// Adds the trace of one change to `file` (`NEA_FLICKER_TRACE`), with each
+/// line at its time after the input: it tells where the time goes.
+fn write_steps(file: &str, n: usize, v: &Verdict, near: &[&(i64, String)]) {
+    use std::io::Write;
+    let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(file) else { return };
+    let _ = writeln!(out, "--- change {n} picture={:?} live={:?}", v.picture_ms, v.live_ms);
+    for (at, line) in near.iter().filter(|(at, _)| *at < v.at + 1_500_000) {
+        let _ = writeln!(out, "{:8.1} {line}", (at - v.at) as f64 / 1000.0);
+    }
+}
+
 fn trace_check(trace: &[(i64, String)], verdicts: &[Verdict]) -> Value {
     let (mut up, mut command, mut down, mut proof) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut early, mut refused, mut none) = (0, 0, 0);
@@ -893,6 +904,9 @@ fn trace_check(trace: &[(i64, String)], verdicts: &[Verdict]) -> Value {
         let near: Vec<&(i64, String)> = trace.iter().filter(|(at, _)| *at >= v.at - 1000 && *at < end).collect();
         let find = |what: &str| near.iter().find(|(_, l)| l.contains(what)).map(|(at, _)| *at);
         let after = |at: i64| (at - v.at) as f64 / 1000.0;
+        if let Ok(file) = std::env::var("NEA_FLICKER_TRACE") {
+            write_steps(&file, n, v, &near);
+        }
         command.extend(find("command ").map(after));
         let shown = near.iter().find(|(_, l)| l.starts_with("look tab=") && l.contains(" up ")).map(|(at, _)| *at);
         // Before `up`, the picture that goes is the one of the change before.
