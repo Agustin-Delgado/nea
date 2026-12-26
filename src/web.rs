@@ -987,6 +987,11 @@ impl WebTab {
         self.navigate(url);
     }
 
+    /// Whether Nea asked for its first page and there is no document yet.
+    pub fn waits_for_first_page(&self) -> bool {
+        self.no_page.borrow().is_some()
+    }
+
     pub fn navigate(&self, url: &str) {
         // No address: the trace of a private tab must not carry it.
         crate::diag::trace(|| "navigate".to_string());

@@ -85,6 +85,9 @@ param(
     [string]$Tools = '',
     [Parameter(Mandatory)][string]$Out,
     [int]$IdleSec = 300,
+    # Nea trims its memory each 60 s at rest: one sample a minute can fall on
+    # any point of that cycle (5 to 165 MB for the same build).
+    [int]$EverySec = 5,
     [string]$ShieldCache = '',
     [switch]$Edge
 )
@@ -142,18 +145,19 @@ function Get-System {
 # The private working set (from `bench memtree`), the commit and the working
 # set of each process of the tree that starts at $roots.
 function Get-Tree([uint32[]]$roots) {
-    if ($roots.Count -eq 0) { return [ordered]@{ pws_mb = 0; commit_mb = 0; ws_mb = 0; processes = 0 } }
+    if ($roots.Count -eq 0) { return [ordered]@{ pws_mb = 0; commit_mb = 0; ws_mb = 0; processes = 0; cpu_s = 0 } }
     $m = (& $BenchExe memtree @roots) | ConvertFrom-Json
-    $commit = 0.0; $ws = 0.0
+    $commit = 0.0; $ws = 0.0; $cpu = 0.0
     foreach ($p in $m.processes) {
         $proc = Get-Process -Id $p.pid -ErrorAction SilentlyContinue
-        if ($proc) { $commit += $proc.PrivateMemorySize64; $ws += $proc.WorkingSet64 }
+        if ($proc) { $commit += $proc.PrivateMemorySize64; $ws += $proc.WorkingSet64; $cpu += $proc.TotalProcessorTime.TotalSeconds }
     }
     [ordered]@{
         pws_mb    = [Math]::Round($m.total / 1MB, 1)
         commit_mb = [Math]::Round($commit / 1MB, 1)
         ws_mb     = [Math]::Round($ws / 1MB, 1)
         processes = @($m.processes).Count
+        cpu_s     = [Math]::Round($cpu, 2)
     }
 }
 
@@ -169,6 +173,22 @@ function Add-Sample([string]$browser, [string]$phase, [scriptblock]$roots, [uint
     $script:Rows.Add([pscustomobject]$row)
     Write-Host ($row | ConvertTo-Json -Compress)
     $script:Rows | ConvertTo-Json -Depth 4 | Set-Content -Path $Out -Encoding UTF8
+}
+
+# The rest: a sample each $EverySec seconds, and the middle of the ones after
+# the first minute (before it, the browser still puts the tabs to sleep).
+function Add-Rest([string]$browser, [scriptblock]$roots, [uint32]$ownPid = 0) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    for ($at = $EverySec; $at -le $IdleSec; $at += $EverySec) {
+        $wait = $at * 1000 - $clock.ElapsedMilliseconds
+        if ($wait -gt 0) { Start-Sleep -Milliseconds $wait }
+        Add-Sample $browser "idle-${at}s" $roots $ownPid
+    }
+    $rest = @($script:Rows | Where-Object { $_.browser -eq $browser -and $_.phase -match '^idle-(\d+)s$' -and [int]$Matches[1] -gt 60 })
+    if (-not $rest) { return }
+    $own = @($rest | ForEach-Object pws_mb | Sort-Object)
+    $cpu = ($rest[-1].cpu_s - $rest[0].cpu_s) / [Math]::Max(1, ($rest.Count - 1) * $EverySec) * 100
+    Write-Host ("{0} at rest: private memory median {1} MB, lowest {2}, highest {3}; processor {4:N1} % of a core" -f $browser, $own[[int][Math]::Floor($own.Count / 2)], $own[0], $own[-1], $cpu)
 }
 
 # A new Nea with a temporary data folder and script control on its own pipe.
@@ -238,11 +258,7 @@ try {
     Write-Host "Nea: 20 tabs open, $late late"
     Start-Sleep -Seconds 10
     Add-Sample 'Nea' 'open' { @($neaPid) } $neaPid
-    $steps = [Math]::Ceiling($IdleSec / 60)
-    for ($i = 1; $i -le $steps; $i++) {
-        Start-Sleep -Seconds 60
-        Add-Sample 'Nea' "idle-$($i * 60)s" { @($neaPid) } $neaPid
-    }
+    Add-Rest 'Nea' { @($neaPid) } $neaPid
     # The first request after the rest: it counts as use, so it comes last.
     $state = Invoke-Nea state
     $live = @($state.tabs | Group-Object { $_.live } | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' '
@@ -264,11 +280,7 @@ if ($Edge) {
         try {
             Start-Sleep -Seconds 55
             Add-Sample 'Edge' 'open' $roots
-            $steps = [Math]::Ceiling($IdleSec / 60)
-            for ($i = 1; $i -le $steps; $i++) {
-                Start-Sleep -Seconds 60
-                Add-Sample 'Edge' "idle-$($i * 60)s" $roots
-            }
+            Add-Rest 'Edge' $roots
         } finally {
             for ($i = 0; $i -lt 3; $i++) {
                 & $roots | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }

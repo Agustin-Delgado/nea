@@ -529,9 +529,17 @@ impl App {
     /// counts as waited for: there is no new view to wire, and its answer
     /// ("I drew") takes the picture away. Held until the strip was at rest,
     /// a close showed the live page 190 ms later than it was there (traced).
+    /// The same for a page on screen that Nea asked for and that has no
+    /// document yet: the engine asks here before it sends the request, so a
+    /// new tab asked for its page 200 ms late (traced).
     pub(super) fn motion_holds_engine(&self, now: Instant) -> (bool, bool) {
         let moving = self.motion.settling(now) || crate::omnibar::opening();
-        (moving, typed_page_waits(self.engine.typed_at, now) || self.page_waits_under_look())
+        (moving, typed_page_waits(self.engine.typed_at, now) || self.page_waits_under_look() || self.first_page_waits())
+    }
+
+    /// Whether the page on screen has its view, wired, and no document yet.
+    fn first_page_waits(&self) -> bool {
+        matches!(self.tabs.active_tab().map(|t| &t.live), Some(Live::Ready(web)) if web.waits_for_first_page())
     }
 
     /// The person asked for a page in the field.
