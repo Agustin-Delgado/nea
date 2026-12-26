@@ -13,10 +13,26 @@
 
   /*READABILITY*/
 
+  // The article keeps the attributes of the page. It needs no script and no
+  // event handler to be read, so none goes in.
+  const clean = (root) => {
+    for (const el of root.querySelectorAll("script, base, meta, link, animate, set")) el.remove();
+    for (const el of root.querySelectorAll("*")) {
+      for (const { name, value } of [...el.attributes]) {
+        const address = value.replace(/[\u0000-\u0020]/g, "");
+        if (/^on/i.test(name) || /^srcdoc$/i.test(name) || /^javascript:/i.test(address)) el.removeAttribute(name);
+      }
+    }
+    return root;
+  };
+
   let article = null;
   try {
-    // Readability rewrites the tree it reads: give it a copy.
-    article = new Readability(document.cloneNode(true)).parse();
+    // Readability rewrites the tree it reads: give it a copy. It gives back
+    // the elements, not their HTML: they are cleaned before they are in a
+    // page, and never parsed again.
+    article = new Readability(document.cloneNode(true), { serializer: (el) => el }).parse();
+    if (article && article.content) clean(article.content);
   } catch (error) {
     article = null;
   }
@@ -59,7 +75,7 @@
     header.append(byline);
   }
   const content = document.createElement("article");
-  content.innerHTML = article.content;
+  content.append(...article.content.childNodes);
   main.append(header, content);
   body.append(main);
   html.append(head, body);
