@@ -76,6 +76,11 @@ const HELD_MS: u32 = 300;
 const HELD_BARE_MS: u32 = 1000;
 const TIMER_INCOMING: usize = 0x64;
 const TIMER_INCOMING_PROOF: usize = 0x65;
+/// A new page tells when its first content is on screen. One that never does
+/// (no text and no image) is captured each time this passes. Captured all the
+/// time, a new tab showed its page 200 ms late: each capture took the engine
+/// from the page for 60 to 150 ms (traced).
+const PROOF_OF_A_PAGE_THAT_TELLS_MS: u32 = 300;
 /// After the new page says it drew (two of its animation frames), the
 /// screen shows that frame this much later; the view left goes under it then.
 const AFTER_INCOMING_MS: u32 = 20;
@@ -108,6 +113,9 @@ thread_local! {
     static LAUNCH_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     /// The tab just shown under a view left a moment ago, until it draws.
     static INCOMING: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// The incoming page has a document and tells when it painted: a capture
+    /// is only for a page that never says so.
+    static TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// When the incoming tab was shown, for the trace.
     static INCOMING_AT: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     /// The held views whose picture came while the new page had not drawn.
@@ -995,6 +1003,7 @@ impl App {
             return;
         }
         INCOMING.with(|i| i.set(Some(id)));
+        TELLS.with(|t| t.set(false));
         INCOMING_AT.with(|i| i.set(Some(Instant::now())));
         // Showing the new view does not raise it, but the held ones go over
         // it again in case it did; the picture and the corners stay on top.
@@ -1005,8 +1014,14 @@ impl App {
         }
         self.look_raise();
         self.place_corners();
+        let mut starts = false;
         if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
             web.after_frame(id);
+            starts = !web.waits_for_first_page();
+        }
+        // Its document came before the tab was shown: a view made ahead.
+        if starts {
+            self.incoming_starts(id);
         }
     }
 
@@ -1020,10 +1035,56 @@ impl App {
         // prove it: a heavy page showed the empty ground for 200 ms after
         // them (recorded).
         if shown_for() != Some(id) {
+            // With no document there is nothing to capture: `incoming_starts`
+            // follows. A page that tells is not captured before its time.
+            let waits =
+                matches!(self.tabs.get(id).map(|t| &t.live), Some(Live::Ready(web)) if web.waits_for_first_page());
+            if !waits && !TELLS.with(|t| t.get()) {
+                self.prove_incoming(id);
+            }
+            return;
+        }
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_INCOMING_MS, Some(on_incoming_timer));
+        }
+    }
+
+    /// `Event::PageStarts`: the new page is asked to tell when it painted.
+    pub(super) fn incoming_starts(&self, id: u64) {
+        if INCOMING.with(|i| i.get()) != Some(id) || shown_for() == Some(id) {
+            return;
+        }
+        if let Some(Live::Ready(web)) = self.tabs.get(id).map(|t| &t.live) {
+            TELLS.with(|t| t.set(true));
+            web.after_paint(id);
+            unsafe {
+                SetTimer(
+                    Some(self.hwnd),
+                    TIMER_INCOMING_PROOF,
+                    PROOF_OF_A_PAGE_THAT_TELLS_MS,
+                    Some(on_incoming_proof_timer),
+                );
+            }
+        }
+    }
+
+    /// `Event::Painted`: the new page is on screen a moment later.
+    /// One that painted before it was asked, out of sight, is captured.
+    pub(super) fn incoming_painted(&self, id: u64, now: bool) {
+        if INCOMING.with(|i| i.get()) != Some(id) {
+            return;
+        }
+        crate::diag::trace(|| format!("incoming tab={id} painted now={now}"));
+        if !now {
+            TELLS.with(|t| t.set(false));
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_INCOMING_PROOF);
+            }
             self.prove_incoming(id);
             return;
         }
         unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_INCOMING_PROOF);
             SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_INCOMING_MS, Some(on_incoming_timer));
         }
     }
@@ -1135,7 +1196,9 @@ impl App {
                     if shown {
                         SetTimer(Some(self.hwnd), TIMER_INCOMING, AFTER_PROOF_MS, Some(on_incoming_timer));
                     } else {
-                        SetTimer(Some(self.hwnd), TIMER_INCOMING_PROOF, PROOF_AGAIN_MS, Some(on_incoming_proof_timer));
+                        let again =
+                            if TELLS.with(|t| t.get()) { PROOF_OF_A_PAGE_THAT_TELLS_MS } else { PROOF_AGAIN_MS };
+                        SetTimer(Some(self.hwnd), TIMER_INCOMING_PROOF, again, Some(on_incoming_proof_timer));
                     }
                 }
             }

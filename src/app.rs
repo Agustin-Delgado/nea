@@ -2816,6 +2816,8 @@ impl App {
             }
             Event::NavHistory(id, back, json) => self.on_nav_history(id, back, &json),
             Event::Drawn(id) => self.look_drawn(id),
+            Event::PageStarts(id) => self.incoming_starts(id),
+            Event::Painted(id, now) => self.incoming_painted(id, now),
             Event::LookProof(id, shown) => self.look_proof(id, shown),
             Event::Captured(id) => self.view_captured(id),
             Event::FindChanged(id) => {

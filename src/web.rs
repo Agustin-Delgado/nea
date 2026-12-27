@@ -124,6 +124,12 @@ pub enum Event {
     /// A hidden view answered whether its page says that it is visible
     /// (`WebTab::ask_recorded`).
     Recorded(u64, bool),
+    /// A document came: from here on the page can say that it painted
+    /// (`WebTab::after_paint`).
+    PageStarts(u64),
+    /// The first content of the page is on screen (`WebTab::after_paint`).
+    /// `false`: it was painted before the question, so it says nothing of now.
+    Painted(u64, bool),
 }
 
 impl Event {
@@ -145,6 +151,8 @@ impl Event {
             Event::HistoryChanged(_) => &"event:HistoryChanged",
             Event::NavHistory(..) => &"event:NavHistory",
             Event::Drawn(_) => &"event:Drawn",
+            Event::PageStarts(_) => &"event:PageStarts",
+            Event::Painted(..) => &"event:Painted",
             Event::LookProof(..) => &"event:LookProof",
             Event::Captured(_) => &"event:Captured",
             Event::WebMessage(..) => &"event:WebMessage",
@@ -193,6 +201,8 @@ impl Event {
             | Event::HistoryChanged(id)
             | Event::NavHistory(id, ..)
             | Event::Drawn(id)
+            | Event::PageStarts(id)
+            | Event::Painted(id, _)
             | Event::LookProof(id, _)
             | Event::Recorded(id, _)
             | Event::WebMessage(id, ..)
@@ -731,6 +741,7 @@ impl WebTab {
                     if let Some(controller) = no_page.take() {
                         set_ground(&controller, Rgb(255, 255, 255));
                     }
+                    push(Event::PageStarts(id));
                     Ok(())
                 })),
                 &mut token,
@@ -1540,6 +1551,29 @@ impl WebTab {
             Ok(())
         }));
         let params = r#"{"expression":"new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(1))))","awaitPromise":true}"#;
+        unsafe {
+            let _ = self.webview.CallDevToolsProtocolMethod(
+                &HSTRING::from("Runtime.evaluate"),
+                &HSTRING::from(params),
+                &handler,
+            );
+        }
+    }
+
+    /// Sends `Event::Painted` when the first content of the page is on
+    /// screen. The engine writes that entry when the frame was presented, so
+    /// it says more than the page's own animation frames, and it costs the
+    /// page nothing while it loads. A page that goes to another one first
+    /// does not answer: its next document is asked again.
+    pub fn after_paint(&self, id: u64) {
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, json| {
+            let says = |what: &str| result.is_ok() && json.contains(what);
+            if says("\"value\":1") || says("\"value\":2") {
+                push(Event::Painted(id, says("\"value\":1")));
+            }
+            Ok(())
+        }));
+        let params = r#"{"expression":"new Promise(r=>{const asked=performance.now();new PerformanceObserver((l,o)=>{const e=l.getEntriesByName('first-contentful-paint')[0];if(e){o.disconnect();r(e.startTime>asked?1:2)}}).observe({type:'paint',buffered:true})})","awaitPromise":true}"#;
         unsafe {
             let _ = self.webview.CallDevToolsProtocolMethod(
                 &HSTRING::from("Runtime.evaluate"),

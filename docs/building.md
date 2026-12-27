@@ -312,6 +312,9 @@ ms after the input: they tell where the time of a change goes.
 | `look tab=N clear pixels=P` | The picture has `P` clear pixels. `0`: too little contrast, and only a capture can take the picture away |
 | `look: under the picture the screen has: S` | What a read of the screen found there: `Page`, `Empty` (one plain color) or `Other` |
 | `look stays: the engine has the page, the screen is empty` | A capture had the page 50 ms ago, but the screen still has one plain color there |
+| `incoming tab=N painted now=B` | The page of a new tab says that its first content is there. `now=false`: it painted before Nea asked, out of sight, and a capture must prove it |
+| `incoming tab=N proof=B` | A capture by the engine contains (or does not contain) the page of a new tab |
+| `held views under tab=N after T ms` | The page that you left goes under the new page, `T` ms after the new tab came |
 | `look tab=N down after T ms` | Nea takes the picture away, `T` ms after it came. The live page shows in the next frame |
 
 ## Updates

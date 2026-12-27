@@ -333,6 +333,22 @@ The build with the changes then did all the cases (282 changes) and five real
 sites (24 changes): no bad frame, and no dead page. The memory at rest and the
 extensions were not measured with it.
 
+A new tab now tells Nea when its first content is there. Before, Nea captured
+the new page again and again until a capture contained it, and each capture
+took the engine from the page for 60 to 150 ms. A page that does not tell is
+captured each 300 ms. Rounds in turns on 2026-12-27, on a computer with much
+other work, 9 changes of `loading` for each build in a round, median of the
+live page in ms:
+
+| Rounds | Before | After |
+|---|---|---|
+| Two rounds, with an early wake of the page | 704, 674 | 391, 400 |
+| Three rounds, without the early wake | 708, 687, 641 | 626, 592, 540 |
+
+No bad frame, and no dead page. In the last three rounds, the builds with and
+without the early wake had the same times (571, 590 and 602 ms with it), so
+Nea does not have it. `two_dark`, `close` and `split` did not change.
+
 The test also compares the trace of Nea with the frames. See "Trace points of
 a tab change" in [building.md](building.md).
 
