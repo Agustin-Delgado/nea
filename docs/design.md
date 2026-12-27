@@ -311,10 +311,27 @@ computer.
   at once, the capture took the engine from the page.
 - `loading`: a new tab asked for its page 200 ms late, because the engine asks
   Nea before it sends the request, and that question waited for the strip.
-  Nea answers it at once now. That change came after these rounds: they do not
-  show it.
+  Nea answers it at once now. That change came after these rounds: the next
+  table shows it.
 - `discarded`: most of this time is the engine, which makes a view and loads
   the page again.
+
+The night of 2026-12-26 to 2026-12-27, with the change of `loading` too: four
+rounds in turns, 38 changes for each build in a round. Other programs used up
+to 60 % of the processor at the start of a round. A time is the median of the
+medians of the four rounds.
+
+| Case | Changes (each) | With bad frames, 0.1.48 / before / after | Live page, 0.1.48 / before / after (ms) |
+|---|---:|---:|---:|
+| `two_dark` | 64 | 0 / 0 / 0 | 308 / 164 / 162 |
+| `loading` | 24 | 4 / 0 / 0 | 570 / 777 / 681 |
+| `close` | 16 | 16 / 0 / 0 | 126 / 331 / 164 |
+| `discarded` | 16 | 16 / 0 / 0 | 478 / 556 / 478 |
+| `split` | 32 | 13 / 3 / 0 | 78 / 234 / 168 |
+
+The build with the changes then did all the cases (282 changes) and five real
+sites (24 changes): no bad frame, and no dead page. The memory at rest and the
+extensions were not measured with it.
 
 The test also compares the trace of Nea with the frames. See "Trace points of
 a tab change" in [building.md](building.md).
