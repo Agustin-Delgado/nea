@@ -54,7 +54,7 @@ that the system really gives up.
 | Memory taken from the system | 653–757 MB | 2717–3315 MB | not measured | not measured |
 | **Speed ⁸** | | | | |
 | Start to the first paint | 922 ms | 935 ms | 1111 ms | 1056 ms |
-| CPU at rest, 10 sites open (% of one core) | 3.5 | 11.5 | 7.5 | 6.8 |
+| CPU at rest, 10 sites open (% of one core) | 3.7 | 32.2 | 7.8 | 12.5 |
 | Speedometer 3.1 (more is better) | 17.0 | 16.3 | 16.6 | 15.6 |
 | JetStream 2.2 (more is better) | 201.7 | 204.9 | 202.3 | 207.6 |
 | MotionMark 1.3.2 (more is better) | 1366 | 1225 | 1615 | 1487 |
@@ -73,7 +73,7 @@ Each browser opened the same pages with a new profile, with nothing forced,
 on the full process tree. "Heavy sites" are 10 real sites, each two times:
 Wikipedia, GitHub, MDN, YouTube, Reddit, Infobae, La Nación, Amazon, Stack
 Overflow and NYTimes. All the memory figures were measured on one day,
-2026-12-08. The speed is of 2026-12-10 and 2026-12-11 (note 8), and the
+2026-12-08. The speed is of 2026-12-10 and 2026-12-29 (note 8), and the
 installed size of Nea has its own bullet.
 
 - **Later builds used more memory.** On 2026-12-11, development builds
@@ -171,12 +171,15 @@ installed size of Nea has its own bullet.
    until the next sleep tick (each 15 s). The 218 MB that this row had for
    version 0.1.33 (2026-12-01) was not reproduced, and its cause is not
    known.
-8. `tools/compare.py`, 2026-12-10, except the CPU at rest (2026-12-11), with
-   development builds of Nea between 0.1.47 and 0.1.48. Start: the median of
-   7 starts. CPU at rest: the median of 3 rounds of 120 s (Nea 2.9, 3.5 and
-   9.7; Edge 11.5, 10.2 and 14.1; Chrome 9.9, 7.5 and 6.3; Brave 6.6, 6.8
-   and 17.0). The three scores are one run each, so a small difference
-   between two browsers says nothing.
+8. `tools/compare.py`, 2026-12-10, except the CPU at rest (2026-12-29), with
+   development builds of Nea: between 0.1.47 and 0.1.48, and after 0.1.48 for
+   the CPU at rest. Start: the median of 7 starts. CPU at rest: the median of
+   3 rounds of 120 s (Nea 3.5, 3.7 and 5.8; Edge 35.0, 31.1 and 32.2; Chrome
+   6.5, 7.8 and 8.2; Brave 12.5, 11.6 and 16.7). The figures before that day
+   did not count the processes that start in those 120 s, and they took away
+   the time of the ones that end. That made a browser that starts and ends
+   many processes look better than it is. The three scores are one run each,
+   so a small difference between two browsers says nothing.
 9. One sample, near the lowest point of a cycle: at rest, Nea empties the
    memory of its processes again and again, and it grows between two times.
    Later samples of one build went from 5 to 165 MB. Read it as the best
@@ -231,7 +234,7 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 
 1. The build that became 0.1.16. The blank tab is of 2026-11-28.
 2. Development build after 0.1.45: 0.1.46 without its last two changes. The commit is the middle of two runs (2462 and 2563 MB), and so is the memory taken from the system (653 and 757 MB).
-3. Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score.
+3. Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score. The CPU at rest did not count the processes that start or end during the measure.
 4. The start is the mean of two medians of 7 starts, and the score is the mean of two runs.
 
 <details>

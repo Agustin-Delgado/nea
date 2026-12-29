@@ -321,7 +321,7 @@
   {
    "day": "2026-12-11",
    "version": "0.1.47+",
-   "note": "Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score.",
+   "note": "Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score. The CPU at rest did not count the processes that start or end during the measure.",
    "heavy_open": 459,
    "heavy_idle": 190,
    "start": 922,
