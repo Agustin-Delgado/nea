@@ -253,6 +253,24 @@ def cpu_seconds(pids: list[int]) -> float:
     return total / 1e7
 
 
+def rest_share(find_pids, seconds: float, every: float = 5) -> tuple[float, list[tuple[int, float]]]:
+    """Processor use of a browser for `seconds`, as a part of one core (%),
+    and the part of each process, the largest first. A browser starts and
+    ends processes while it rests: a new one counts from its start, and one
+    that ended keeps the time of its last sample."""
+    first = {pid: cpu_seconds([pid]) for pid in find_pids()}
+    last = dict(first)
+    at = time.perf_counter()
+    while (left := seconds - (time.perf_counter() - at)) > 0:
+        time.sleep(min(every, left))
+        for pid in find_pids():
+            last[pid] = max(cpu_seconds([pid]), last.get(pid, 0.0))
+    span = time.perf_counter() - at
+    parts = [(pid, (used - first.get(pid, 0.0)) / span * 100) for pid, used in last.items()]
+    parts.sort(key=lambda part: -part[1])
+    return sum(part for _, part in parts), parts
+
+
 def close_windows(pids: list[int]) -> None:
     """Sends WM_CLOSE to the visible top windows of the processes, as a
     person who closes the window: the profile is not marked as crashed."""
@@ -563,14 +581,10 @@ def measure_sites_all(browsers, ctx, repeat: int, idle_seconds: int) -> tuple[di
                 log(f"  {browser.name} round {round_number} {site}: {'-' if ms is None else round(ms)} ms")
             if idle_seconds:
                 time.sleep(30)
-                pids = browser.pids()
-                before, at = cpu_seconds(pids), time.perf_counter()
-                time.sleep(idle_seconds)
-                pids = [p for p in browser.pids() if p in set(pids)]
-                used = cpu_seconds(pids) - before
-                share = used / (time.perf_counter() - at) * 100
+                share, by_process = rest_share(browser.pids, idle_seconds)
                 idle[browser.name].append(share)
-                log(f"  {browser.name} idle: {share:.2f} % of one core")
+                top = ", ".join(f"{pid} {part:.1f}" for pid, part in by_process[:6])
+                log(f"  {browser.name} idle: {share:.2f} % of one core ({top})")
             browser.stop()
             clear_strays(f"after {browser.name}")
     sites = {}
