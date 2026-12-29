@@ -162,19 +162,17 @@ function Read-Trace($run) {
 }
 
 # From the mark matching $from (the first after $after) to the first
-# NavigationStarting of a web address after it, and from there on the same
-# tab: its ContentLoading and NavigationCompleted (other tabs keep loading
-# in the background, their marks don't count).
-function Measure-Marks($trace, [string]$from, [double]$after) {
+# NavigationStarting of tab $tab after it, and from there on its ContentLoading
+# and NavigationCompleted. The trace carries no address, and other tabs keep
+# loading in the background, so the marks are read by the tab's number.
+function Measure-Marks($trace, [string]$from, [double]$after, [string]$tab) {
     $start = $trace | Where-Object { $_.ms -gt $after -and $_.text -match $from } | Select-Object -First 1
     if (-not $start) { return $null }
-    $nav = $trace | Where-Object { $_.ms -ge $start.ms -and $_.text -match 'navigation starting tab=(\d+) https?://' } | Select-Object -First 1
+    $nav = $trace | Where-Object { $_.ms -ge $start.ms -and $_.text -match "^navigation starting tab=$tab(\s|$)" } | Select-Object -First 1
     $result = [ordered]@{ navigation = $null; content = $null; complete = $null }
     if ($nav) {
-        $null = $nav.text -match 'tab=(\d+)'
-        $tab = $Matches[1]
         $result.navigation = [Math]::Round($nav.ms - $start.ms, 1)
-        foreach ($pair in @(@('content', "content loading tab=$tab$"), @('complete', "navigation completed tab=$tab "))) {
+        foreach ($pair in @(@('content', "^content loading tab=$tab$"), @('complete', "^navigation completed tab=$tab "))) {
             $hit = $trace | Where-Object { $_.ms -ge $nav.ms -and $_.text -match $pair[1] } | Select-Object -First 1
             if ($hit) { $result[$pair[0]] = [Math]::Round($hit.ms - $start.ms, 1) }
         }
@@ -182,13 +180,15 @@ function Measure-Marks($trace, [string]$from, [double]$after) {
     [pscustomobject]$result
 }
 
+# The tab that the step acted on is the active one by now.
 function Wait-Navigation($run, [string]$from, [double]$after, [int]$timeoutSec = 30) {
     $deadline = (Get-Date).AddSeconds($timeoutSec)
     while ((Get-Date) -lt $deadline) {
-        $m = Measure-Marks (Read-Trace $run) $from $after
+        $tab = (Invoke-Nea state).active
+        $m = Measure-Marks (Read-Trace $run) $from $after $tab
         if ($m -and $null -ne $m.complete) { return $m }
     }
-    Measure-Marks (Read-Trace $run) $from $after
+    Measure-Marks (Read-Trace $run) $from $after $tab
 }
 
 function Last-Ms($run) {
@@ -293,15 +293,7 @@ try {
                     Add-Result 'same-tab' (Wait-Navigation $run '^submit' $after)
                 }
             }
-            if (Test-Wanted 'new-tab') {
-                for ($r = 0; $r -lt $Repeat; $r++) {
-                    $after = Last-Ms $run
-                    Submit-Field 'new_tab' ($TargetUrl + "?n=$r")
-                    Add-Result 'new-tab' (Wait-Navigation $run '^submit' $after)
-                    Invoke-Nea run @{ name = 'go_to_tab_1' } | Out-Null
-                    Start-Sleep -Seconds 2
-                }
-            }
+            # Before new-tab: its tabs would be the last ones, and discard does not affect them.
             if (Test-Wanted 'sleeping') {
                 for ($r = 0; $r -lt $Repeat; $r++) {
                     Invoke-Nea run @{ name = 'go_to_tab_1' } | Out-Null
@@ -313,6 +305,15 @@ try {
                     # The tab is asleep, and the tab change wakes it.
                     Invoke-Nea run @{ name = 'go_to_tab_9' } | Out-Null
                     Add-Result 'sleeping' (Wait-Navigation $run '^command go_to_tab_9' $after)
+                }
+            }
+            if (Test-Wanted 'new-tab') {
+                for ($r = 0; $r -lt $Repeat; $r++) {
+                    $after = Last-Ms $run
+                    Submit-Field 'new_tab' ($TargetUrl + "?n=$r")
+                    Add-Result 'new-tab' (Wait-Navigation $run '^submit' $after)
+                    Invoke-Nea run @{ name = 'go_to_tab_1' } | Out-Null
+                    Start-Sleep -Seconds 2
                 }
             }
         } finally { Stop-Run $run }
@@ -378,3 +379,9 @@ $script:Results | Group-Object case | ForEach-Object {
     Write-Host ("  {0,-16} navigation {1,8}   content {2,8}   complete {3,8}   ({4} runs)" -f $_.Name, $nav, $content, $done, $_.Count)
 }
 if ($Report) { $script:Results | ConvertTo-Json | Set-Content -LiteralPath $Report -Encoding utf8 }
+# A run with no figure is not a result: the marks of the trace changed, or no page loaded.
+$empty = @($script:Results | Where-Object { $null -eq $_.complete_ms }).Count
+if ($script:Results.Count -eq 0 -or $empty -gt $script:Results.Count / 2) {
+    Write-Host "$empty of $($script:Results.Count) runs have no figure."
+    exit 1
+}
