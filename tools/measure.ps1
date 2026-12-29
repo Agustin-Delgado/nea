@@ -555,7 +555,7 @@ if ($Report) {
     $lines.Add('- "restore-50" starts with a session of 50 tabs. Only the active tab creates its view.')
     $lines.Add('- Regression gate: `tools/measure.ps1 -Baseline docs/benchmarks-baseline.json` exits with code 1 if a scenario is more than its base figure plus the tolerance in the file. `-UpdateBaseline` writes new figures to the file.')
     foreach ($note in $script:Notes) { $lines.Add(''); $lines.Add("_$($note)_") }
-    [IO.File]::WriteAllLines((Join-Path (Get-Location) $Report), $lines, (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllLines($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Report), $lines, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "Report: $Report"
 }
 if ($script:ShieldCache) { Remove-TempDir $script:ShieldCache }
