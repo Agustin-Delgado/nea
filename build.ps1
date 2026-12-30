@@ -15,6 +15,11 @@
     6. Copies the symbols (nea-<version>.pdb), for tools\symbolize.ps1.
     7. Writes SHA256SUMS.txt with the hash of each file.
 
+    With -BuiltExe, step 1 is left out: the script signs and packages a
+    nea.exe that is already built, and compiles nothing. The release workflow
+    uses it, because a compile runs the code of the dependencies, and that
+    code must not be where the keys are.
+
     The zip is reproducible. The entries have a fixed order and the date of
     the last commit (or SOURCE_DATE_EPOCH, if it is set).
 
@@ -42,6 +47,9 @@ param(
     # Stop if -UpdateKey is not the key in keys\update-public.hex. The release
     # workflow uses it: the installed copies reject a package with a different key.
     [switch]$RequireEmbeddedKey,
+    # A nea.exe that is already built (with its nea.pdb beside it): sign and
+    # package it, and compile nothing. The update is signed with Node.
+    [string]$BuiltExe,
     [string]$OutDir = 'dist'
 )
 
@@ -76,10 +84,15 @@ $version = $Matches[1]
 $profileDir = 'release'
 $prefix = 'Nea'
 if ($Dev) { $profileDir = 'debug'; $prefix = 'Nea-dev' }
+if ($Dev -and $BuiltExe) { throw 'Use -Dev or -BuiltExe, not both.' }
 
 Write-Host "== Nea $version ($profileDir)"
-if ($Dev) { Invoke-Native cargo @('build') } else { Invoke-Native cargo @('build', '--release') }
-$built = Join-Path "target\$profileDir" 'nea.exe'
+if ($BuiltExe) {
+    $built = (Resolve-Path $BuiltExe).Path
+} else {
+    if ($Dev) { Invoke-Native cargo @('build') } else { Invoke-Native cargo @('build', '--release') }
+    $built = Join-Path "target\$profileDir" 'nea.exe'
+}
 
 if (Test-Path $OutDir) { Remove-Item $OutDir -Recurse -Force }
 New-Item -ItemType Directory $OutDir | Out-Null
@@ -107,7 +120,7 @@ if ($CertificatePath -or $CertificateThumbprint) {
 # The symbols of this nea.exe: a crash.log offset resolves to a function
 # and a line only with the PDB of the same build (tools\symbolize.ps1).
 # Signing changes the file, not the code, so the PDB still matches.
-$pdb = Join-Path "target\$profileDir" 'nea.pdb'
+$pdb = Join-Path (Split-Path $built) 'nea.pdb'
 if (Test-Path $pdb) {
     Copy-Item $pdb (Join-Path $OutDir "nea-$version.pdb")
 } else {
@@ -146,11 +159,14 @@ try {
 } finally { $stream.Dispose() }
 
 if ($UpdateKey) {
-    $signUpdate = @('run', '--quiet', '--example', 'sign', '--', $exe, $UpdateKey, '--version', $version,
-        '--out', (Join-Path $OutDir 'latest.json'))
+    $signUpdate = @($exe, $UpdateKey, '--version', $version, '--out', (Join-Path $OutDir 'latest.json'))
     if ($PackageUrl) { $signUpdate += @('--url', $PackageUrl) }
     if ($RequireEmbeddedKey) { $signUpdate += @('--check-key') }
-    Invoke-Native cargo $signUpdate
+    if ($BuiltExe) {
+        Invoke-Native node (@('tools/sign-update.mjs') + $signUpdate)
+    } else {
+        Invoke-Native cargo (@('run', '--quiet', '--example', 'sign', '--') + $signUpdate)
+    }
     Write-Host "== latest.json signed"
 } else {
     Write-Warning 'No -UpdateKey: the script did not make latest.json. The updater cannot find this version.'
