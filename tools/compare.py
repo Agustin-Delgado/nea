@@ -110,6 +110,12 @@ const score = () => {
   if (kind === 'mm') { const e = document.querySelector('.score-container .score'); return e && e.textContent; }
   return null;
 };
+// Tells that the page is on screen: a hidden page draws nothing.
+const seen = () => {
+  if (!document.hidden) { fetch('/mark?run=' + run + '&seen=1'); return; }
+  setTimeout(seen, 250);
+};
+seen();
 const check = () => {
   const value = parseFloat(score());
   if (!isNaN(value)) { fetch('/mark?run=' + run + '&score=' + value); return; }
@@ -121,7 +127,12 @@ if (kind === 'mm') {
     // starts before has no frame rate, and its score means nothing.
     const label = document.getElementById('frame-rate-label');
     const button = document.getElementById('start-button');
-    if (label && label.textContent.trim() && !button.disabled) { setTimeout(() => button.click(), 1000); return; }
+    if (label && label.textContent.trim() && !button.disabled) {
+      const rate = parseFloat((label.textContent.match(/[0-9.]+/) || [0])[0]);
+      fetch('/mark?run=' + run + '&rate=' + rate);
+      setTimeout(() => button.click(), 1000);
+      return;
+    }
     setTimeout(go, 250);
   };
   go();
@@ -539,6 +550,35 @@ def measure_startup(browser, ctx, repeat: int) -> dict:
     return summary(values)
 
 
+# A page that is not on screen after this time does not start its benchmark.
+SEEN_LIMIT = 30
+START_ATTEMPTS = 4
+
+
+def screen_rate() -> int:
+    """The frame rate of the screen, in Hz."""
+    dc = user32.GetDC(None)
+    rate = ctypes.windll.gdi32.GetDeviceCaps(dc, 116)  # VREFRESH
+    user32.ReleaseDC(None, dc)
+    return rate
+
+
+def fault_at_start(ctx, run: str, name: str) -> str | None:
+    """What makes a run worth nothing before it starts. A browser can take
+    its window for hidden with nothing over it: then the page draws nothing
+    and gives no score. MotionMark aims at the frame rate that it measures
+    first: with another rate its score does not compare."""
+    if ctx.marks.wait(run, "seen", SEEN_LIMIT) is None:
+        return "the browser holds its page for hidden"
+    if name == "motionmark":
+        rate = ctx.marks.wait(run, "rate", SEEN_LIMIT)
+        if rate is None:
+            return "the page has no frame rate"
+        if abs(rate - screen_rate()) > 2:
+            return f"the page measured {rate:g} Hz on a screen of {screen_rate()} Hz"
+    return None
+
+
 def measure_benchmark(name: str):
     folder, page, _, timeout = BENCHMARKS[name]
 
@@ -547,12 +587,19 @@ def measure_benchmark(name: str):
             raise SystemExit(f"{ASSETS / folder} is missing: see docs/compare.md")
         values = []
         for i in range(repeat):
-            profile = browser.prepare(ctx.root / f"{browser.name}-{name}-{i}")
-            run = uuid.uuid4().hex
-            browser.start(profile, ctx.url(f"/r/{run}/{folder}/{page}"))
-            bring_to_front(browser.pids)
-            score = ctx.marks.wait(run, "score", timeout)
-            browser.stop()
+            score = None
+            for attempt in range(START_ATTEMPTS):
+                profile = browser.prepare(ctx.root / f"{browser.name}-{name}-{i}-{attempt}")
+                run = uuid.uuid4().hex
+                browser.start(profile, ctx.url(f"/r/{run}/{folder}/{page}"))
+                bring_to_front(browser.pids)
+                fault = fault_at_start(ctx, run, name)
+                if fault is None:
+                    score = ctx.marks.wait(run, "score", timeout)
+                browser.stop()
+                if fault is None:
+                    break
+                log(f"  {browser.name} {name} {i}: started again, {fault}")
             if score is not None:
                 values.append(score)
             log(f"  {browser.name} {name} {i}: {score}")
