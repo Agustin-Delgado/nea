@@ -341,6 +341,13 @@ the next trim (`memory::too_busy_to_trim`). A
 script request counts as use, so a test that drives Nea measures it as in
 use.
 
+The watch lowers the processor time at rest: a busy page no longer reads its
+memory back each minute. 20 tabs of heavy sites, from 130 s to 300 s with no
+input, 3 runs of each build in turns (2026-12-30): 15.6, 19.2 and 20.8 % of a
+core, against 29.5, 30.0 and 34.0 % with no watch. The median memory of each
+run stayed in the same range: 198, 200 and 230 MB, against 211, 233 and
+250 MB. MotionMark did not change (5 runs of each build).
+
 The cost was measured (`tools/return.ps1`, 9 tabs of heavy sites, 300 s
 with no input, 2 runs before and 4 after). The processor time did not
 change: 71.5 and 74.1 s, against 76.4 s before. The time to come back to a
