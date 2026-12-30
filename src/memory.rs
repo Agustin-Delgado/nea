@@ -63,8 +63,8 @@ use windows::Win32::{
         },
         ProcessStatus::{EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
         Threading::{
-            GetCurrentProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-            WaitForSingleObject,
+            GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_SET_QUOTA, WaitForSingleObject,
         },
     },
     UI::WindowsAndMessaging::PostMessageW,
@@ -120,6 +120,48 @@ pub fn idle_trim_due(quiet: Duration, since_trim: Option<Duration>) -> bool {
 /// nobody a frame. At five minutes (0.1.29 to 0.1.31), 20 heavy tabs held
 /// 148 MB after five minutes at rest; at one minute, 19 MB.
 pub const REST_TRIM_EVERY: Duration = Duration::from_secs(60);
+
+/// How long the processor time of the engine is watched before a trim at rest.
+pub const BUSY_SAMPLE: Duration = Duration::from_millis(500);
+
+/// Whether a process works too hard for a trim at rest: it used `cpu` in
+/// `elapsed`, a quarter of one core or more. A page can be watched with no
+/// input and no sound (an animation, a game with a gamepad, a silent video).
+/// A trim takes the memory that it uses at that moment, and each page of it
+/// comes back with a fault.
+pub fn too_busy_to_trim(cpu: Duration, elapsed: Duration) -> bool {
+    !elapsed.is_zero() && cpu * 4 >= elapsed
+}
+
+/// The processor time that a process used since its start.
+fn processor_time(pid: u32) -> Option<Duration> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        let read = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+        let _ = CloseHandle(process);
+        read.ok()?;
+        Some(Duration::from_nanos((ticks(kernel) + ticks(user)) * 100))
+    }
+}
+
+/// Takes the processes that work now out of `pids`. Waits `BUSY_SAMPLE`:
+/// not for the thread of the window.
+pub fn drop_busy(pids: &mut Vec<u32>) {
+    let start = Instant::now();
+    let before: HashMap<u32, Duration> = pids.iter().filter_map(|pid| Some((*pid, processor_time(*pid)?))).collect();
+    std::thread::sleep(BUSY_SAMPLE);
+    pids.retain(|pid| {
+        let used = before.get(pid).and_then(|before| Some(processor_time(*pid)?.saturating_sub(*before)));
+        let busy = used.is_some_and(|used| too_busy_to_trim(used, start.elapsed()));
+        if busy {
+            crate::diag::trace(|| format!("engine trim: {pid} works, not trimmed"));
+        }
+        !busy
+    });
+}
 
 /// How long nobody used the window. `idle`: no input in the session.
 /// `background`: a window of a different program is in front. A person who

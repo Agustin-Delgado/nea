@@ -416,11 +416,16 @@ pub fn trim_suspended(
         if !pids.is_empty() || !frozen_pids.is_empty() || crate::memory::has_limits() {
             let _ = std::thread::Builder::new().name("engine trim".into()).spawn(move || {
                 crate::memory::keep_limits(&frozen_pids);
-                for pid in pids {
-                    crate::memory::trim_process(pid);
-                }
                 for pid in frozen_pids {
                     crate::memory::limit_process(pid, epoch);
+                }
+                // At rest the page on screen is trimmed too, and it can be
+                // at work with nobody at the keyboard.
+                if rest {
+                    crate::memory::drop_busy(&mut pids);
+                }
+                for pid in pids {
+                    crate::memory::trim_process(pid);
                 }
             });
         }

@@ -333,7 +333,11 @@ after 5 min with no input had approximately 296 MB of working set, and have
 
 Nea does not do this while a page plays sound: a person can watch a video
 with no input, and a trim of a process that runs can drop a frame. For the
-same reason it does not do this while a page records. A
+same reason it does not do this while a page records. A page can also work
+with no sound and no input: an animation, a game with a gamepad, a silent
+video. Thus each process is watched for 0.5 s first (`memory::BUSY_SAMPLE`),
+and one that uses a quarter of a core or more keeps its working set until
+the next trim (`memory::too_busy_to_trim`). A
 script request counts as use, so a test that drives Nea measures it as in
 use.
 
@@ -492,6 +496,7 @@ Thus a change of a value changes this page in the same commit.
 | `PRESSURE_RECHECK` | 30 s | Wait after a low memory signal of Windows before Nea waits for the next one |
 | `IDLE_TRIM_AFTER` | 120 s | Time with no use before the app and the engine trim their working set (the pages stay in the compressed store or the page file) |
 | `REST_TRIM_EVERY` | 60 s | The engine trim at rest comes again after this time |
+| `BUSY_SAMPLE` | 500 ms | A process that uses a quarter of a core in this time is not trimmed at rest |
 | `COMMIT_LOW_PERCENT` | 90 % | Commit of the system for `Pressure::Low` |
 | `COMMIT_HIGH_PERCENT` | 97 % | Commit of the system for `Pressure::High` |
 | `HIGH_PRESSURE_CONFIRM` | 10 s | `Pressure::High` from the commit must stay this long |
