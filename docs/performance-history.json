@@ -244,6 +244,11 @@
    "version": "0.1.48",
    "date": "2026-12-12",
    "exe_bytes": 3807744
+  },
+  {
+   "version": "0.1.49",
+   "date": "2026-12-31",
+   "exe_bytes": 3807744
   }
  ],
  "measurements": [

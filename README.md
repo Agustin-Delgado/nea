@@ -59,7 +59,7 @@ that the system really gives up.
 | JetStream 2.2 (more is better) | 201.7 | 204.9 | 202.3 | 207.6 |
 | MotionMark 1.3.2 (more is better) | 1366 | 1225 | 1615 | 1487 |
 | **Size** | | | | |
-| Installed size | 3.6 MB ¹ | 1177 MB | 527 MB | 1104 MB |
+| Installed size | 4.2 MB ¹ | 1177 MB | 527 MB | 1104 MB |
 | **Features** | | | | |
 | Engine | WebView2 (Chromium) | Chromium | Chromium | Chromium |
 | Blocks ads by default | Yes | No ² | No | Yes |
@@ -143,8 +143,8 @@ installed size of Nea has its own bullet.
 - **Installed size.** The sum of the sizes of all program files of the
   current version, with no user data, in MB of 1,048,576 bytes. Edge, Chrome
   and Brave were measured on 2026-12-08: Edge 158.0.4370.61, Chrome
-  158.0.8127.108 and Brave 158.1.100.62. Nea is `nea.exe` of release 0.1.46
-  as published (3,783,168 bytes, read on 2026-12-09 from the release, not
+  158.0.8127.108 and Brave 158.1.100.62. Nea is `nea.exe` of release 0.1.49
+  as published (4,375,040 bytes, read on 2026-12-31 from the release, not
   downloaded). An older Edge version folder that Edge keeps for a time is not
   counted.
 - **Coming back.** A tab that comes back from sleep answers a script in the
@@ -152,7 +152,7 @@ installed size of Nea has its own bullet.
   no load. The trimmed pages were still in RAM: a return from the page file
   on a slow disk was not measured.
 
-1. `nea.exe` only (3,783,168 bytes, release 0.1.46 as published). Nea needs
+1. `nea.exe` only (4,375,040 bytes, release 0.1.49 as published). Nea needs
    the WebView2 Runtime (1152 MB on disk), and Windows 11 includes it. On a
    PC with Edge, the files of the runtime and of Edge of the same version are
    hard links to the same data. So the runtime adds almost no disk space of
@@ -304,6 +304,7 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 | 0.1.46 | 2026-12-09 | 3.61 | +252 |
 | 0.1.47 | 2026-12-10 | 3.61 | +6 |
 | 0.1.48 | 2026-12-12 | 3.63 | +18 |
+| 0.1.49 | 2026-12-31 | 3.63 | +0 |
 
 </details>
 
