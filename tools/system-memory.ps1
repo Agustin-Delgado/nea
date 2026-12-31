@@ -34,8 +34,8 @@
                            stops the trims at rest)
     Nea  after-state-request, then Nea closes
     after-nea-closed       15 s after Nea closed
-    With -Edge, the same for Edge: open (55 s after the start), idle-60s
-    ..., after-edge-closed.
+    With -Edge, -Chrome and -Brave, the same for each of them: open (55 s after the start), idle-60s
+    ..., after-<browser>-closed. -NoNea leaves Nea out.
 
   The "memory taken from the system" of a browser is the fall of
   available_mb between the baseline and its "open" sample, or the rise of
@@ -89,7 +89,11 @@ param(
     # any point of that cycle (5 to 165 MB for the same build).
     [int]$EverySec = 5,
     [string]$ShieldCache = '',
-    [switch]$Edge
+    [switch]$Edge,
+    [switch]$Chrome,
+    [switch]$Brave,
+    # Only the other browsers.
+    [switch]$NoNea
 )
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in the defaults of param.
@@ -220,6 +224,7 @@ function Stop-Nea($run) {
 # ---------- Nea ----------
 Add-Sample 'none' 'baseline' { @() }
 
+if (-not $NoNea) {
 # The filter lists, one time, as tools\measure.ps1 does.
 $listsDir = ''
 $ownLists = $false
@@ -268,28 +273,34 @@ try {
 if ($ownLists) { Remove-Item -Recurse -Force -LiteralPath $listsDir -ErrorAction SilentlyContinue }
 Start-Sleep -Seconds 15
 Add-Sample 'none' 'after-nea-closed' { @() }
+}
 
-# ---------- Edge ----------
-if ($Edge) {
-    $edgeExe = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($edgeExe) {
-        $profileDir = New-TempDir 'nea-sysmem-edge'
-        $roots = { @(Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profileDir) } | ForEach-Object { [uint32]$_.ProcessId }) }
-        $browserArgs = @("--user-data-dir=`"$profileDir`"", '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window') + $twenty
-        Start-Process -FilePath $edgeExe -ArgumentList $browserArgs | Out-Null
-        try {
-            Start-Sleep -Seconds 55
-            Add-Sample 'Edge' 'open' $roots
-            Add-Rest 'Edge' $roots
-        } finally {
-            for ($i = 0; $i -lt 3; $i++) {
-                & $roots | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
-                Start-Sleep -Milliseconds 700
-            }
-            for ($i = 0; $i -lt 10; $i++) { try { Remove-Item -Recurse -Force -LiteralPath $profileDir -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }
+# ---------- Edge, Chrome and Brave ----------
+foreach ($other in @(
+        @{ Name = 'Edge'; Wanted = $Edge; Path = 'Microsoft\Edge\Application\msedge.exe' },
+        @{ Name = 'Chrome'; Wanted = $Chrome; Path = 'Google\Chrome\Application\chrome.exe' },
+        @{ Name = 'Brave'; Wanted = $Brave; Path = 'BraveSoftware\Brave-Browser\Application\brave.exe' })) {
+    if (-not $other.Wanted) { continue }
+    $name = $other.Name
+    $otherExe = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LOCALAPPDATA) | Where-Object { $_ } | ForEach-Object { Join-Path $_ $other.Path } | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if (-not $otherExe) { Write-Host "$name is not installed"; continue }
+    $image = Split-Path -Leaf $otherExe
+    $profileDir = New-TempDir "nea-sysmem-$($name.ToLower())"
+    $roots = { @(Get-CimInstance Win32_Process -Filter "Name='$image'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($profileDir) } | ForEach-Object { [uint32]$_.ProcessId }) }
+    $browserArgs = @("--user-data-dir=`"$profileDir`"", '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window') + $twenty
+    Start-Process -FilePath $otherExe -ArgumentList $browserArgs | Out-Null
+    try {
+        Start-Sleep -Seconds 55
+        Add-Sample $name 'open' $roots
+        Add-Rest $name $roots
+    } finally {
+        for ($i = 0; $i -lt 3; $i++) {
+            & $roots | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 700
         }
-        Start-Sleep -Seconds 15
-        Add-Sample 'none' 'after-edge-closed' { @() }
+        for ($i = 0; $i -lt 10; $i++) { try { Remove-Item -Recurse -Force -LiteralPath $profileDir -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 } }
     }
+    Start-Sleep -Seconds 15
+    Add-Sample 'none' "after-$($name.ToLower())-closed" { @() }
 }
 Write-Host 'done'

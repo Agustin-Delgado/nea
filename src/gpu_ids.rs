@@ -13,14 +13,15 @@
 
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, ERROR_SUCCESS},
+        Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, ERROR_SUCCESS, STILL_ACTIVE},
         System::{
             Registry::{
                 HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegEnumValueW,
                 RegOpenKeyExW,
             },
             Threading::{
-                OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+                GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW,
             },
         },
     },
@@ -47,6 +48,12 @@ fn gone(pid: u32) -> bool {
             // This is the answer for an ID that no process has.
             Err(error) => return error.code() == ERROR_INVALID_PARAMETER.to_hresult(),
         };
+        // Windows keeps a process that ended while somebody has a handle to it.
+        let mut code = 0u32;
+        if GetExitCodeProcess(process, &mut code).is_ok() && code != STILL_ACTIVE.0 as u32 {
+            let _ = CloseHandle(process);
+            return true;
+        }
         let mut buffer = [0u16; 1024];
         let mut len = buffer.len() as u32;
         let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut len);
