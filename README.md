@@ -53,7 +53,7 @@ that the system really gives up.
 | Commit of the process tree (private bytes) | 2462–2563 MB | 3134–3143 MB | not measured | not measured |
 | Memory taken from the system | 653–757 MB | 2717–3315 MB | not measured | not measured |
 | **Speed ⁸** | | | | |
-| Start to the first paint | 922 ms | 935 ms | 1111 ms | 1056 ms |
+| Start to the first paint | 847 ms | 857 ms | 984 ms | 978 ms |
 | CPU at rest, 10 sites open (% of one core) | 3.7 | 32.2 | 7.8 | 12.5 |
 | Speedometer 3.1 (more is better) | 17.0 | 16.3 | 16.6 | 15.6 |
 | JetStream 2.2 (more is better) | 201.7 | 204.9 | 202.3 | 207.6 |
@@ -73,15 +73,17 @@ Each browser opened the same pages with a new profile, with nothing forced,
 on the full process tree. "Heavy sites" are 10 real sites, each two times:
 Wikipedia, GitHub, MDN, YouTube, Reddit, Infobae, La Nación, Amazon, Stack
 Overflow and NYTimes. All the memory figures were measured on one day,
-2026-12-08. The speed is of 2026-12-10 and 2026-12-29 (note 8), and the
+2026-12-08. The speed is of 2026-12-10, 12-29 and 12-31 (note 8), and the
 installed size of Nea has its own bullet.
 
-- **Later builds used more memory.** On 2026-12-11, development builds
-  between 0.1.47 and 0.1.48 had 459 MB with the 20 heavy sites open and
-  190 MB at rest (medians of 3 runs), against the 107 and 23 MB of this
-  table. The computer had less free RAM that day and the other browsers were
-  not measured, so the cause is not known yet. See
-  [History by version](#history-by-version).
+- **The two figures of Nea with heavy sites are not repeated now.** No
+  version of Nea gives 107 and 23 MB today, not even the one that gave them.
+  On 2026-12-31, with the same sites, the medians were 337 MB open and 65 MB
+  at rest for 0.1.49 (6 runs), 347 and 93 MB for 0.1.48 (5 runs), and 334 and
+  85 MB for 0.1.46 (4 runs). The other browsers were not measured again that
+  day. Most of the difference is the page on screen. See
+  [History by version](#history-by-version) and
+  [the runs](docs/memory.md#2026-12-31-release-0149).
 
 - **Private working set** (first group): the pages of the process tree that
   are in RAM and private to a process. The trims of Nea act on this counter
@@ -171,9 +173,13 @@ installed size of Nea has its own bullet.
    until the next sleep tick (each 15 s). The 218 MB that this row had for
    version 0.1.33 (2026-12-01) was not reproduced, and its cause is not
    known.
-8. `tools/compare.py`, 2026-12-10, except the CPU at rest (2026-12-29), with
-   development builds of Nea: between 0.1.47 and 0.1.48, and after 0.1.48 for
-   the CPU at rest. Start: the median of 7 starts. CPU at rest: the median of
+8. `tools/compare.py`. The scores are of 2026-12-10, with a development build
+   of Nea between 0.1.47 and 0.1.48. Start: 2026-12-31, with 0.1.49, the
+   median of 4 rounds of 7 starts for each browser, in turns (Nea and Edge
+   are equal inside the spread). On a computer with an AMD graphics card,
+   Nea up to 0.1.48 can start much later: see
+   [docs/benchmarks.md](docs/benchmarks.md#start-with-an-amd-graphics-card).
+   CPU at rest: 2026-12-29, a build after 0.1.48, the median of
    3 rounds of 120 s (Nea 3.5, 3.7 and 5.8; Edge 35.0, 31.1 and 32.2; Chrome
    6.5, 7.8 and 8.2; Brave 12.5, 11.6 and 16.7). The figures before that day
    did not count the processes that start in those 120 s, and they took away
@@ -221,6 +227,9 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 | 0.1.47+ [3] | 2026-12-11 |  | 459 | 190 |  |  |  |  |
 | 0.1.47 [4] | 2026-12-12 | 123 |  |  | 81 | 14 |  |  |
 | 0.1.48 [4] | 2026-12-12 | 119 |  |  | 70 | 15 |  |  |
+| 0.1.46 | 2026-12-31 | 118 | 334 | 85 | 48 | 16 |  |  |
+| 0.1.48 [5] | 2026-12-31 |  | 347 | 93 |  |  |  |  |
+| 0.1.49 [6] | 2026-12-31 | 120 | 337 | 65 | 49 | 6.1 |  |  |
 
 **Speed**
 
@@ -229,6 +238,8 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 | 0.1.47+ [3] | 2026-12-11 | 922 | 3.5 | 17.0 | 201.7 | 1366 |
 | 0.1.47 [4] | 2026-12-12 | 929 |  | 17.0 |  |  |
 | 0.1.48 [4] | 2026-12-12 | 941 |  | 16.6 |  |  |
+| 0.1.48 [5] | 2026-12-31 | 1245 | 3.5 | 18.5 | 212.8 | 2974 |
+| 0.1.49 [6] | 2026-12-31 | 847 | 2.4 | 18.4 | 213.5 | 3004 |
 
 ᵃ 20 heavy sites, 5 min with no input, in MB.
 
@@ -236,6 +247,8 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 2. Development build after 0.1.45: 0.1.46 without its last two changes. The commit is the middle of two runs (2462 and 2563 MB), and so is the memory taken from the system (653 and 757 MB).
 3. Development builds between 0.1.47 and 0.1.48, on a busier computer (5 to 9 GB of RAM available, 14 GB on 2026-12-08). The start and the scores are of 2026-12-10. One run for each score. The CPU at rest did not count the processes that start or end during the measure.
 4. The start is the mean of two medians of 7 starts, and the score is the mean of two runs.
+5. Runs in turns on one day. With an AMD graphics card, the start of 0.1.48 depends on the entries that the driver left behind (docs/benchmarks.md).
+6. Medians of 3 to 6 runs. Most of the runs used the build just before its last change, which is only of the start (docs/memory.md).
 
 <details>
 <summary><b>Installed size of each release</b></summary>

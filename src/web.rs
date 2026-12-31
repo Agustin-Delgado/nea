@@ -521,6 +521,10 @@ pub fn create_environment(data_dir: &std::path::Path, extensions: bool) -> Resul
     }
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let generation = next_generation();
+    // Before the GPU process starts: it reads the list.
+    let began = std::time::Instant::now();
+    let dead = crate::gpu_ids::clean();
+    crate::diag::trace(|| format!("gpu ids: {dead} dead, {:.2} ms", began.elapsed().as_secs_f64() * 1000.0));
     crate::diag::trace(|| format!("environment requested engine={generation}"));
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, env| {
         crate::diag::trace(|| format!("environment ready ok={}", result.is_ok()));

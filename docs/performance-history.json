@@ -349,6 +349,42 @@
    "light_idle": 15,
    "start": 941,
    "speedometer": 16.6
+  },
+  {
+   "day": "2026-12-31",
+   "version": "0.1.46",
+   "blank": 118,
+   "light_open": 48,
+   "light_idle": 16,
+   "heavy_open": 334,
+   "heavy_idle": 85
+  },
+  {
+   "day": "2026-12-31",
+   "version": "0.1.48",
+   "note": "Runs in turns on one day. With an AMD graphics card, the start of 0.1.48 depends on the entries that the driver left behind (docs/benchmarks.md).",
+   "heavy_open": 347,
+   "heavy_idle": 93,
+   "start": 1245,
+   "cpu_rest": 3.5,
+   "speedometer": 18.5,
+   "jetstream": 212.8,
+   "motionmark": 2974
+  },
+  {
+   "day": "2026-12-31",
+   "version": "0.1.49",
+   "note": "Medians of 3 to 6 runs. Most of the runs used the build just before its last change, which is only of the start (docs/memory.md).",
+   "blank": 120,
+   "light_open": 49,
+   "light_idle": 6.1,
+   "heavy_open": 337,
+   "heavy_idle": 65,
+   "start": 847,
+   "cpu_rest": 2.4,
+   "speedometer": 18.4,
+   "jetstream": 213.5,
+   "motionmark": 3004
   }
  ]
 }

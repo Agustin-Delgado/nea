@@ -158,6 +158,11 @@ and then Enter on the keyboard while the list shows and Nea is the front
 window. A script of the page cannot do this for you. The passwords panel asks
 Windows to confirm your identity before it copies or shows a password.
 
+On a computer with an AMD graphics card, Nea also deletes values that the
+driver left behind in the registry (`HKCU\Software\AMD\HKIDs`): only those of
+a WebView2 process that is gone. It reads their names and sends nothing. See
+[docs/benchmarks.md](benchmarks.md#start-with-an-amd-graphics-card).
+
 Nea writes the JSON files atomically: it writes a temporary file and then
 replaces the old file. Thus a power failure does not leave a partial file.
 Each write has its own temporary file, so two windows of one profile never

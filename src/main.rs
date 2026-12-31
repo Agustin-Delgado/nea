@@ -32,6 +32,7 @@ mod fade;
 mod favicon;
 mod frame;
 mod gfx;
+mod gpu_ids;
 mod hello;
 mod history;
 mod hovercard;

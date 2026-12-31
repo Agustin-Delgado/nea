@@ -51,3 +51,35 @@ Notes:
 - Edge and Chrome cannot put tabs to sleep on request. In "20-tabs", all 20 tabs are alive, which is the cost of 20 open tabs there. In Nea, the script discards 19 tabs with a forced command (`discard`: the view and its renderer close). This is not what Nea does alone: with nothing forced, the 19 tabs are suspended and keep their commit (see [memory.md](memory.md#2026-12-07-three-measures-of-memory)). Thus the "Saving" of this row compares a discarded state with a live state. These browsers also do not report the end of a page load, so they get a fixed wait before settling. Their value includes their own interface (the browser process). In Nea, the interface is "app".
 - "restore-50" starts with a session of 50 tabs. Only the active tab creates its view.
 - Regression threshold: `tools/measure.ps1 -Baseline docs/benchmarks-baseline.json` exits with code 1 when a scenario is too high. The limit is the base value plus the tolerance in the file. `-UpdateBaseline` writes the file again.
+
+## Start with an AMD graphics card
+
+2026-12-31, Radeon RX 6600, driver 32.0.11029.1008, WebView2 159.0.4402.78.
+
+The AMD driver writes one value for each GPU process of WebView2 in
+`HKCU\Software\AMD\HKIDs`, and it does not always delete it when the process
+ends, also after a normal close. Each new GPU process reads the list again and
+again before its first frame: approximately 50 ms for each dead entry. The
+page was loaded after 0.64 s, and its first frame came 3 s later. Edge did not
+become slower, and the list had no entry of it.
+
+| Dead entries in the list | Start to the first paint |
+|---:|---:|
+| 49 | 3.7 to 3.8 s |
+| 0 | 0.75 s |
+
+Before it starts the engine, Nea 0.1.49 deletes the entries of
+`msedgewebview2.exe` whose process is gone (`src/gpu_ids.rs`). 4 rounds of
+7 starts, all the browsers in turns, medians in ms:
+
+| Browser | Rounds | Median |
+|---|---|---:|
+| Nea 0.1.49 | 788, 845, 870, 849 | 847 |
+| Nea 0.1.48 | 1024, 1304, 1185, 1440 | 1245 |
+| Edge | 828, 848, 881, 866 | 857 |
+| Chrome | 989, 976, 978, 1070 | 984 |
+| Brave | 964, 954, 992, 1178 | 978 |
+
+The rounds of 0.1.48 left 6 to 10 dead entries each. A comparison of the start
+on such a computer must look at this list first: the build that is measured
+second pays for the first one.

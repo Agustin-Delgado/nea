@@ -1623,3 +1623,13 @@ the median from 10 to 70 s after the last load, "idle" the median from 130 to
   1995 to 1296 MB (one run of each), because each tab now sleeps when its 10 s
   end and not at the next tick.
 - As on 2026-12-22, no version gives the 107 and 23 MB of 2026-12-08.
+- Later that day the build got one more change, which is not of the memory
+  (`src/gpu_ids.rs`). Two runs of it gave 324 and 330 MB open, 93 and 84 MB
+  idle, peaks of 607 and 628 MB and 16 and 18 % of one core at rest. A run of
+  0.1.48 between them gave 342, 158, 1126 MB and 17 %. Thus the level of the
+  idle memory moves from hour to hour, and only runs in turns compare two
+  builds. With all the runs, the medians are 337 and 65 MB for 0.1.49, and
+  347 and 93 MB for 0.1.48.
+- 20 light pages, 3 runs in turns with 0.1.46: open 52, 49 and 48 MB against
+  77, 48 and 39 MB; idle 6.1, 6.1 and 6.0 MB against 16.3, 13.7 and 15.8 MB.
+  One blank tab: 118, 120 and 125 MB against 117, 118 and 120 MB.
