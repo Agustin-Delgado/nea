@@ -66,6 +66,8 @@ pub(super) struct MemoryUi {
     /// memory pressure the app trims itself again and again, and that must
     /// not stop the trim of the engine.
     engine_rested_at: Option<Instant>,
+    /// When the second trim at rest comes (`memory::REST_TRIM_AGAIN`).
+    rest_again_at: Option<Instant>,
     /// Since when a window of a different program is in front, as the sleep
     /// timer saw it.
     background_since: Option<Instant>,
@@ -248,7 +250,19 @@ impl App {
         let rested = self.memory.engine_rested_at.map(|at| now.duration_since(at));
         if away.is_some_and(|away| memory::rest_trim_due(away, rested)) {
             self.trim_engine_at_rest();
+            self.memory.rest_again_at = Some(now + memory::REST_TRIM_AGAIN);
+        } else if self.memory.rest_again_at.is_some_and(|at| at <= now) {
+            self.memory.rest_again_at = None;
+            // Not if the person came back: the page is in use.
+            if away.is_some_and(|away| away >= memory::IDLE_TRIM_AFTER) {
+                self.trim_quiet_engine();
+            }
         }
+    }
+
+    /// How long until the second trim at rest, if one waits.
+    pub(super) fn rest_again_in(&self, now: Instant) -> Option<Duration> {
+        self.memory.rest_again_at.map(|at| at.saturating_duration_since(now))
     }
 
     /// Nobody uses the window: the engine trims its working set too.
@@ -257,6 +271,10 @@ impl App {
     /// a page records (`capture`), for the same reason.
     fn trim_engine_at_rest(&mut self) {
         self.memory.engine_rested_at = Some(Instant::now());
+        self.trim_quiet_engine();
+    }
+
+    fn trim_quiet_engine(&self) {
         let sound = self.tabs.all().any(|tab| matches!(&tab.live, super::Live::Ready(web) if web.is_playing_audio()));
         if !sound && !self.capture_live() {
             let _ = self.trim_engine(true);

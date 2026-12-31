@@ -422,7 +422,8 @@ pub fn trim_suspended(
                 // At rest the page on screen is trimmed too, and it can be
                 // at work with nobody at the keyboard.
                 if rest {
-                    crate::memory::drop_busy(&mut pids);
+                    crate::memory::trim_quiet(pids);
+                    return;
                 }
                 for pid in pids {
                     crate::memory::trim_process(pid);

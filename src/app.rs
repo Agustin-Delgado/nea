@@ -2453,6 +2453,9 @@ impl App {
         let minimized = self.memory.minimized();
         let mut to_discard = Vec::new();
         let mut stages = Vec::new();
+        // How long until a tab that waits now may sleep.
+        let mut waits: Option<Duration> = None;
+        let mut wait_for = |time: Duration| waits = Some(waits.map_or(time, |w: Duration| w.min(time)));
         // Live views out of sight that may still be discarded: what the cap counts.
         let mut capped = Vec::new();
         // Views out of sight that are not suspended and not due for it yet.
@@ -2493,6 +2496,7 @@ impl App {
             // arrived, and it sleeps on the next tick.
             if tab.loading {
                 if !urgent && crate::memory::loads_on(true, now.duration_since(tab.loading_since)) {
+                    wait_for(crate::memory::sleeps_in(None));
                     continue;
                 }
                 web.stop_loading();
@@ -2501,7 +2505,9 @@ impl App {
                     continue;
                 }
             }
-            if !urgent && crate::memory::settles(tab.settle_from.map(|at| now.duration_since(at))) {
+            let settled_for = tab.settle_from.map(|at| now.duration_since(at));
+            if !urgent && crate::memory::settles(settled_for) {
+                wait_for(crate::memory::sleeps_in(settled_for));
                 continue;
             }
             let idle = now.duration_since(tab.last_active);
@@ -2673,7 +2679,8 @@ impl App {
             self.suspended_a_view(now);
         }
         let mut next = if more { sleep_again_ms(started.elapsed()) } else { SLEEP_EVERY_MS };
-        if let Some(wait) = self.engine_trim_in(Instant::now()) {
+        let now = Instant::now();
+        for wait in [waits, self.engine_trim_in(now), self.rest_again_in(now)].into_iter().flatten() {
             next = next.min((wait.as_millis() as u32).max(SLEEP_AGAIN_MS));
         }
         unsafe {

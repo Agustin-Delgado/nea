@@ -49,7 +49,7 @@
 //! time.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -92,6 +92,17 @@ pub fn settles(settled_for: Option<Duration>) -> bool {
     settled_for.is_some_and(|time| time < SETTLE_AFTER_LOAD)
 }
 
+/// How soon the tabs are looked at again while a page out of sight loads.
+pub const LOAD_LOOK: Duration = Duration::from_secs(3);
+
+/// How long until a tab out of sight that waits (`settles`, `loads_on`) is
+/// looked at again. Without it, the tab waited for the next tick of the
+/// timer, up to 15 s more, and 20 tabs opened one after the other were all
+/// awake at the same time.
+pub fn sleeps_in(settled_for: Option<Duration>) -> Duration {
+    settled_for.map_or(LOAD_LOOK, |time| SETTLE_AFTER_LOAD.saturating_sub(time))
+}
+
 /// Whether a page waits for its load to end before it sleeps. `loading`:
 /// its navigation did not end; `for_time`: since the navigation started.
 pub fn loads_on(loading: bool, for_time: Duration) -> bool {
@@ -121,6 +132,11 @@ pub fn idle_trim_due(quiet: Duration, since_trim: Option<Duration>) -> bool {
 /// 148 MB after five minutes at rest; at one minute, 19 MB.
 pub const REST_TRIM_EVERY: Duration = Duration::from_secs(60);
 
+/// A trim at rest comes a second time after this. The page on screen can
+/// read its whole heap one time just after a trim (the engine collects its
+/// garbage), and kept those 100 MB until the next trim, a minute later.
+pub const REST_TRIM_AGAIN: Duration = Duration::from_secs(10);
+
 /// How long the processor time of the engine is watched before a trim at rest.
 pub const BUSY_SAMPLE: Duration = Duration::from_millis(500);
 
@@ -147,20 +163,42 @@ fn processor_time(pid: u32) -> Option<Duration> {
     }
 }
 
-/// Takes the processes that work now out of `pids`. Waits `BUSY_SAMPLE`:
-/// not for the thread of the window.
-pub fn drop_busy(pids: &mut Vec<u32>) {
-    let start = Instant::now();
-    let before: HashMap<u32, Duration> = pids.iter().filter_map(|pid| Some((*pid, processor_time(*pid)?))).collect();
-    std::thread::sleep(BUSY_SAMPLE);
-    pids.retain(|pid| {
-        let used = before.get(pid).and_then(|before| Some(processor_time(*pid)?.saturating_sub(*before)));
-        let busy = used.is_some_and(|used| too_busy_to_trim(used, start.elapsed()));
-        if busy {
-            crate::diag::trace(|| format!("engine trim: {pid} works, not trimmed"));
+/// How many times a process that works is looked at again before a trim at
+/// rest leaves it for the next one, a minute later. A timer of a page or an
+/// advertisement works for a moment only.
+const BUSY_LOOKS: u32 = 6;
+
+/// Trims the processes that do not work now, for a trim at rest. One that
+/// works is looked at again (`BUSY_LOOKS`) and trimmed when it stops. Waits
+/// `BUSY_SAMPLE` for each look: not for the thread of the window.
+pub fn trim_quiet(pids: Vec<u32>) {
+    let busy = each_when_quiet(pids, BUSY_LOOKS, trim_process);
+    if !busy.is_empty() {
+        crate::diag::trace(|| format!("engine trim: these work and are not trimmed: {busy:?}"));
+    }
+}
+
+/// Calls `trim` for each process at the first of `looks` looks in which it
+/// does not work. Returns the ones that worked in all of them.
+fn each_when_quiet(mut pids: Vec<u32>, looks: u32, mut trim: impl FnMut(u32)) -> Vec<u32> {
+    for _ in 0..looks {
+        if pids.is_empty() {
+            break;
         }
-        !busy
-    });
+        let start = Instant::now();
+        let before: HashMap<u32, Duration> =
+            pids.iter().filter_map(|pid| Some((*pid, processor_time(*pid)?))).collect();
+        std::thread::sleep(BUSY_SAMPLE);
+        pids.retain(|pid| {
+            let used = before.get(pid).and_then(|before| Some(processor_time(*pid)?.saturating_sub(*before)));
+            let busy = used.is_some_and(|used| too_busy_to_trim(used, start.elapsed()));
+            if !busy {
+                trim(*pid);
+            }
+            busy
+        });
+    }
+    pids
 }
 
 /// How long nobody used the window. `idle`: no input in the session.
@@ -527,8 +565,10 @@ pub const ENGINE_TRIM_AFTER: Duration = Duration::from_secs(2);
 /// that a trim gave to the system (30 tabs: 374 MB at 16 s, 717 MB at
 /// 26 s). Thus more trims come, close together in that time: each one this
 /// long after the one before.
-pub const ENGINE_TRIM_AGAIN: [Duration; 6] = [
-    Duration::from_secs(18),
+pub const ENGINE_TRIM_AGAIN: [Duration; 8] = [
+    Duration::from_secs(6),
+    Duration::from_secs(6),
+    Duration::from_secs(6),
     Duration::from_secs(5),
     Duration::from_secs(5),
     Duration::from_secs(5),
@@ -589,9 +629,17 @@ pub const BUSY_FAULTS_PER_SECOND: u32 = 2_000;
 /// How often the limited renderers are examined.
 const BUSY_CHECK: Duration = Duration::from_secs(1);
 
-/// The renderers that lost their limit because they run. They get no limit
-/// again until `unlimit_renderers`.
-static BUSY: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+/// How long a renderer that lost its limit stays without one: this long the
+/// first time, four times longer each time after (`limit_again_after`). The
+/// engine works in each page just after its suspend, and again some 20 s
+/// later. With no way back, 17 of 21 renderers lost their limit in that time
+/// for good, and filled up again between the trims.
+const LIMIT_AGAIN: Duration = Duration::from_secs(10);
+const LIMIT_AGAIN_MOST: Duration = Duration::from_secs(640);
+
+/// The renderers that lost their limit because they run: when, and how many
+/// times. Forgotten at `unlimit_renderers`.
+static BUSY: std::sync::Mutex<BTreeMap<u32, (Instant, u32)>> = std::sync::Mutex::new(BTreeMap::new());
 /// A thread examines the limited renderers (`watch_limits`).
 static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -600,6 +648,13 @@ static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub fn busy_under_limit(faults_before: u32, faults_now: u32, elapsed: Duration) -> bool {
     let seconds = elapsed.as_secs_f64().max(0.001);
     f64::from(faults_now.wrapping_sub(faults_before)) / seconds > f64::from(BUSY_FAULTS_PER_SECOND)
+}
+
+/// How long a renderer that lost its limit `times` times waits for the next
+/// one. One that never stops costs a second or two of page faults for each
+/// try, so the tries get rare.
+pub fn limit_again_after(times: u32) -> Duration {
+    LIMIT_AGAIN.saturating_mul(4u32.saturating_pow(times.saturating_sub(1))).min(LIMIT_AGAIN_MOST)
 }
 
 /// The count of page faults of a process since it started.
@@ -645,7 +700,10 @@ fn watch_limits() {
             seen.retain(|pid, _| limited.0.contains(pid));
             drop(limited);
             if let Ok(mut busy) = BUSY.lock() {
-                busy.extend(&release);
+                for &pid in &release {
+                    let times = busy.get(&pid).map_or(0, |(_, times)| *times);
+                    busy.insert(pid, (Instant::now(), times + 1));
+                }
             }
             for pid in release {
                 crate::diag::trace(|| format!("limit {pid}: removed, the renderer runs"));
@@ -671,7 +729,8 @@ pub fn limit_process(pid: u32, epoch: u64) {
     if limited.1 != epoch {
         return;
     }
-    if BUSY.lock().is_ok_and(|busy| busy.contains(&pid)) {
+    let waits = |(at, times): &(Instant, u32)| at.elapsed() < limit_again_after(*times);
+    if BUSY.lock().is_ok_and(|busy| busy.get(&pid).is_some_and(waits)) {
         trim_process(pid);
         return;
     }

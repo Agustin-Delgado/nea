@@ -83,8 +83,10 @@ computer grew by about 0.5 GB with 19 suspended tabs.
 
 The engine works again in a suspended renderer from time to time and
 brings memory back, for minutes with a heavy page. Thus the trims come
-again: 2, 20, 25, 30, 35, 45 and 80 s after the last suspend, and then
-each 30 s while a suspended page exists.
+again: 2, 8, 14, 20, 25, 30, 35, 45 and 80 s after the last suspend, and
+then each 30 s while a suspended page exists. Up to 0.1.48 there was no trim
+between 2 and 20 s, and the renderers of 20 heavy sites took back 30 to 60 MB
+each in that time: a second peak of approximately 1 GB.
 
 A trim alone did not hold. Between two trims, the workers and frames of
 other sites in a heavy page brought back 12 to 15 MB for each tab: 20
@@ -110,9 +112,19 @@ and again. In 0.1.47, 10 heavy sites with no input took 55,000 page
 faults a second and used 2 to 7 cores; with no limit, the same renderers
 used 2 % of one core. Since 0.1.48 a thread examines each renderer with a
 limit once a second (`BUSY_CHECK`). A renderer that takes more than
-`BUSY_FAULTS_PER_SECOND` page faults in a second loses its limit and gets
-none again until Nea removes all the limits (see above): the trims still
-give its working set back.
+`BUSY_FAULTS_PER_SECOND` page faults in a second loses its limit: the trims
+still give its working set back.
+
+The first trim after 10 s gives it the limit again (`LIMIT_AGAIN`). Each
+time that it loses the limit again, the wait is four times longer, to a
+maximum of 640 s. Up to 0.1.48 it got none until Nea removed all the limits.
+But the engine works in each page just after its suspend, and again some
+20 s later. In a run with 20 heavy sites (2026-12-31), 17 renderers lost
+their limit their limit in the first 20 s, and their memory filled up again between the
+trims. Alone, this did not lower the memory at rest (4 runs of each build in
+turns, median 107 MB with it and with 0.1.48), as in two earlier tests. It is
+part of the build that was measured with the two changes that did (see
+"2026-12-31: release 0.1.49").
 
 The threshold comes from a measure of each renderer of 20 heavy sites
 (the 10 of the README, two times each) with 0.1.47, 60 s after 90 s with
@@ -331,13 +343,20 @@ set in the next minutes, and they were most of what stayed: 20 heavy sites
 after 5 min with no input had approximately 296 MB of working set, and have
 42 to 65 MB now (3 runs). The commit does not change with a trim.
 
+Each of these trims comes a second time 10 s later (`memory::REST_TRIM_AGAIN`),
+if nobody came back. The page on screen can read its whole heap once just
+after a trim (100 to 130 MB in one step), and it kept that until the next
+minute.
+
 Nea does not do this while a page plays sound: a person can watch a video
 with no input, and a trim of a process that runs can drop a frame. For the
 same reason it does not do this while a page records. A page can also work
 with no sound and no input: an animation, a game with a gamepad, a silent
 video. Thus each process is watched for 0.5 s first (`memory::BUSY_SAMPLE`),
-and one that uses a quarter of a core or more keeps its working set until
-the next trim (`memory::too_busy_to_trim`). A
+and one that uses a quarter of a core or more is not trimmed
+(`memory::too_busy_to_trim`). Nea looks at it again up to 6 times, one after
+the other, and trims it when it stops. After that, it keeps its working set
+until the next trim. A
 script request counts as use, so a test that drives Nea measures it as in
 use.
 
@@ -500,9 +519,11 @@ Thus a change of a value changes this page in the same commit.
 | `MINIMIZED_HIDE_AFTER` | 3 s | Time minimized before the views are hidden |
 | `SETTLE_AFTER_LOAD` | 10 s | A tab out of sight stays awake this long after its view is made and after each load ends, so that a tab opened behind (a middle click) loads and its scripts build the page before it sleeps |
 | `LOAD_BEFORE_SLEEP` | 30 s | A page that loads sleeps after its load, or after this time; then its load stops first (as Esc), so that it does not sleep in the middle of it |
+| `LOAD_LOOK` | 3 s | While a page out of sight loads, the tabs are looked at again after this time (a tab that settles is looked at when its 10 s end) |
 | `PRESSURE_RECHECK` | 30 s | Wait after a low memory signal of Windows before Nea waits for the next one |
 | `IDLE_TRIM_AFTER` | 120 s | Time with no use before the app and the engine trim their working set (the pages stay in the compressed store or the page file) |
 | `REST_TRIM_EVERY` | 60 s | The engine trim at rest comes again after this time |
+| `REST_TRIM_AGAIN` | 10 s | Each trim at rest comes a second time after this: the page on screen can read its whole heap once just after a trim |
 | `BUSY_SAMPLE` | 500 ms | A process that uses a quarter of a core in this time is not trimmed at rest |
 | `COMMIT_LOW_PERCENT` | 90 % | Commit of the system for `Pressure::Low` |
 | `COMMIT_HIGH_PERCENT` | 97 % | Commit of the system for `Pressure::High` |
@@ -513,7 +534,7 @@ Thus a change of a value changes this page in the same commit.
 | `PARK_FOR` | 200 ms | Time parked before the suspend |
 | `LONG_OUT_OF_SIGHT` | 300 s | After this time out of sight, a view is parked (also with no pressure and a "suspend" setting above 0) and counts against half of `live_tabs_limit` |
 | `ENGINE_TRIM_AFTER` | 2 s | First trim of the suspended renderers after a suspend |
-| `ENGINE_TRIM_AGAIN` | 18, 5, 5, 5, 10, 35 s | Waits between the next trims |
+| `ENGINE_TRIM_AGAIN` | 6, 6, 6, 5, 5, 5, 10, 35 s | Waits between the next trims |
 | `ENGINE_TRIM_EVERY` | 30 s | Then one trim each this time while a page is suspended |
 | `SUSPEND_AGAIN_AFTER` | 30 s | The engine refused a suspend: Nea asks again after this time |
 | `AWAKE_TABS` | 3 | Views out of sight that stay awake before the "suspend" time |
@@ -585,14 +606,6 @@ Thus a change of a value changes this page in the same commit.
   limit off (`BUSY_FAULTS_PER_SECOND`). With 20 heavy sites, two runs of each
   build in turns, the private working set after 4 min was 120.5 and 165 MB
   without it, and 154.5 and 196 MB with it. The processor use was the same.
-- No limit again for a renderer that lost it and is quiet now (after 60 s,
-  then after waits two times longer). It is correct in theory: of 20 heavy
-  sites, 18 to 35 renderers lost the limit at the sleep of their page, and
-  most of them kept a second one. But the private working set after 5 min was
-  97, 243 and 65.5 MB without it, and 139.5, 116, 106.5 and 124 MB with it
-  (runs in turns), all the hidden renderers together had 34, 89 and 23 MB
-  against 40, 49, 45 and 48 MB, and they used 0.03, 0.19 and 0.03 cores
-  against 0.10, 0.13, 0.03 and 0.08.
 - No pictures of the neighbour tabs decoded ahead of Ctrl+Tab. It keeps
   about 4 MB of pixels for each one, to save about 20 ms of a change.
 
@@ -1565,7 +1578,7 @@ each build), MB:
   renderers had 1 to 8 MB above that limit with 0.1.46, and 5 to 78 MB with
   the later builds (16 runs with the script above). It is the price of the
   processor time that 0.1.46 used at rest, 2 to 4 times more. A test that
-  gives the limit back did not help: see "What Nea does not do, and why".
+  gives the limit back did not help (0.1.49 gives it back, with other changes).
 - Not known: how much of the difference comes from the sites, from the new
   runtime and from the memory that was available. The runtime of 2026-12-08
   was not tested again.
@@ -1585,3 +1598,28 @@ in each round. The first line reads the screen (`tools/flicker.ps1`, case
   the same in the three.
 - Before the first page, the engine uses most of the time: the view was ready
   at 969 ms and the window at 186 ms (medians of base, 60 starts).
+
+### 2026-12-31: release 0.1.49
+
+20 heavy sites, 4 runs of each build in turns, on a quiet computer. "Open" is
+the median from 10 to 70 s after the last load, "idle" the median from 130 to
+300 s with no input. MB of private working set:
+
+| Build | Open | Peak | Idle | Processor at rest (% of one core) | Cores in the first minute |
+|---|---|---|---|---|---|
+| 0.1.46 | 321, 339, 336, 333 | 483, 490, 455, 477 | 102, 83, 78, 87 | 39, 13, 32, 10 | 3.3, 4.7, 5.4, 3.2 |
+| 0.1.48 | 365, 358, 347, 338 | 951, 967, 707, 811 | 92, 130, 93, 80 | 8, 11, 11, 6 | 0.5, 0.5, 0.5, 0.4 |
+| 0.1.49 | 353, 345, 354, 330 | 526, 579, 601, 577 | 63, 61, 67, 55 | 14, 7, 9, 6 | 0.6, 0.5, 0.6, 0.5 |
+
+- **Idle: each run of 0.1.49 is lower than each run of the other two.** The
+  processor time is that of 0.1.48.
+- The peak after the tabs open is approximately 300 MB lower than that of
+  0.1.48. That of 0.1.46 is lower still, but it used 3 to 5 cores for a minute
+  to keep it there: its limit made the renderers read their memory again and
+  again.
+- Open: no real difference from 0.1.48, and approximately 15 MB more than
+  0.1.46. Most of it is the page on screen.
+- While the 20 tabs opened one after the other, the highest sample went from
+  1995 to 1296 MB (one run of each), because each tab now sleeps when its 10 s
+  end and not at the next tick.
+- As on 2026-12-22, no version gives the 107 and 23 MB of 2026-12-08.
