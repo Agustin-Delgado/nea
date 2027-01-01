@@ -658,7 +658,7 @@ closed).
 
 ## Results
 
-The table of the README has the figures of one day, 2026-12-08 (see the
+The table of the README has the figures of one day, 2026-12-31 (see the
 section of that day below). The older sections of this page are the history
 of each day: their figures are real, but the real sites change from day to
 day, so compare only the figures of one day.
@@ -680,6 +680,10 @@ real sites change from day to day, so compare only the columns of one day.
 | 2026-12-09 | 0.1.46 (built from the tag) | 133 | 32.5 | 59.7 | 14.4 |
 | 2026-12-12 | 0.1.47 (published) | not measured | not measured | 81.1 | 13.8 |
 | 2026-12-12 | 0.1.48 (release build) | not measured | not measured | 69.5 | 14.9 |
+| 2026-12-31 | 0.1.46 | 334 | 85 | 48 | 16 |
+| 2026-12-31 | 0.1.48 | 347 | 93 | not measured | not measured |
+| 2026-12-31 | 0.1.49 | 337 | 65 | 49 | 6.1 |
+| 2026-12-31 (later) | 0.1.49 (with the other browsers) | 360 | 99 | 65 | 6.4 |
 
 The 218 MB of 0.1.33 (heavy, open) was not reproduced on 2026-12-08 and
 its cause is not known: that day the build after 0.1.45 gave 102.9 to
@@ -700,7 +704,7 @@ the median, the lowest and the highest.
 
 When a version changes the memory, add its rows here. The README has only one
 table, from one day: it takes its figures from the last day on which all
-four browsers were measured together (now 2026-12-08).
+four browsers were measured together (now 2026-12-31).
 
 2026-11-21, WebView2 157.0.4341.60, Windows 11, 32 GB of RAM. Each tab has
 a local page (large DOM, four images, 10 MB of script objects, an animation
@@ -1633,3 +1637,56 @@ the median from 10 to 70 s after the last load, "idle" the median from 130 to
 - 20 light pages, 3 runs in turns with 0.1.46: open 52, 49 and 48 MB against
   77, 48 and 39 MB; idle 6.1, 6.1 and 6.0 MB against 16.3, 13.7 and 15.8 MB.
   One blank tab: 118, 120 and 125 MB against 117, 118 and 120 MB.
+
+### 2026-12-31: the four browsers again
+
+The source of the README table. Nea 0.1.49, Edge 159.0.4402.78, Chrome
+159.0.8154.108 and Brave 159.1.101.68, each with a new profile, 3 rounds in
+turns from 12:06 to 00:24 (the order changed in each round). A run started only
+when the computer was quiet, but other programs could start during it.
+`tools/system-memory.ps1` now measures Chrome and Brave with the same counters
+as Edge.
+
+20 heavy sites, MB. "Open" is the median from 10 to 70 s, "idle" and the commit
+the median from 130 to 300 s with no input, and "taken" the rise of available
+memory 15 s after the browser closed:
+
+| Browser | Open | Idle | Commit | Taken | Processor at idle (% of one core) |
+|---|---|---|---|---|---|
+| Nea | 360, 347, 409 | 116, 73, 99 | 2484, 2376, 2409 | 688, 758, 2855 | 14, 15, 21 |
+| Edge | 2532, 2484, 2515 | 2427, 2295, 2005 | 2926, 2793, 2449 | 3184, 3972, 3293 | 20, 36, 38 |
+| Chrome | 2803, 2797, 2755 | 2747, 2684, 2635 | 3368, 3314, 3249 | 2200, 5446, 2157 | 20, 31, 27 |
+| Brave | 2586, 2464, 2358 | 2461, 2322, 2236 | 2947, 2808, 2718 | 2515, 3178, 2635 | 13, 26, 25 |
+
+- Nea at idle is higher here (99 MB) than in the runs of the morning (65 MB)
+  with the same code. The page on screen reads its memory again between two
+  trims, and that changes from hour to hour.
+- "Taken" before the browser opened is not given: in the minutes of a run, the
+  available memory of the computer moved by up to 3 GB for other reasons.
+- Light pages, one blank tab and light pages at idle, MB. "Open" is the median
+  of 31 samples, 2 s apart, that start 10 s after the last load (2027-01-01, 00:30 to 00:56):
+
+| Browser | Blank | Light, open | Light, idle |
+|---|---|---|---|
+| Nea | 118, 119, 122 | 60, 68 and 65 | 6.4, 6.0, 6.7 |
+| Edge | 164, 158, 157 | 416, 415 and 424 | 397, 426, 422 |
+| Chrome | 262, 259, 246 | 465, 463 and 470 | 450, 464, 482 |
+| Brave | 197, 195, 201 | 497, 481 and 478 | 476, 506, 488 |
+
+- With only 3 samples at 10 s, Nea gave 41, 348 and 345 MB for the light pages:
+  the last tabs go to sleep at that moment. In a run with a sample each 5 s it
+  had 320 MB at 10 s and 68 MB at 15 s. Thus a figure of "open" needs the whole
+  minute.
+
+Speed (`tools/compare.py`), the three rounds:
+
+| Browser | Speedometer 3.1 | JetStream 2.2 | MotionMark 1.3.2 | CPU at rest, 10 sites |
+|---|---|---|---|---|
+| Nea | 16.5, 14.9, 16.6 | 215.8, 184.9, 167.7 | 3069, 1646, 2069 | 3.5, 2.4, 28.5 |
+| Edge | 17.1, no score, 15.5 | 207.9, 173.6, 150.3 | 3014, 1636, 1970 | 32.5, 40.5, 10.9 |
+| Chrome | 18.4, 18.0, 15.9 | 219.5, 155.1, 170.7 | 2750, 1904, 2094 | 5.8, 7.4, 15.8 |
+| Brave | 17.0, 14.5, 16.0 | 223.9, 155.1, 177.0 | 2676, 1458, 1940 | 14.2, 17.5, 12.9 |
+
+All the browsers were slower in the second and third rounds, so compare only
+inside one round. Chrome is first in Speedometer in two rounds of three; the
+other two scores have no steady winner.

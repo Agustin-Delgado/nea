@@ -4,7 +4,7 @@
 > 157.0.4341.60). The current figures are in the table of the
 > [README](../README.md#comparison) and in the "Results" of
 > [memory.md](memory.md#results). The blank-tab figures here (Nea 86.8 MB,
-> Edge 184.1 MB) are not the same as in the README (119 and 165 MB, 2026-12-08):
+> Edge 184.1 MB) are not the same as in the README (119 and 158 MB, 2026-12-31):
 > the day, the build and the method differ (here, the median of 3 samples in a
 > run of each scenario; the README has the median of 3 runs, each the median of
 > 3 samples). The page does not tell which of these causes the difference. The "20-tabs" row compares

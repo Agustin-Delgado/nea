@@ -390,6 +390,22 @@
    "speedometer": 18.4,
    "jetstream": 213.5,
    "motionmark": 3004
+  },
+  {
+   "day": "2026-12-31, later",
+   "version": "0.1.49",
+   "note": "Medians of 3 rounds in turns with Edge, Chrome and Brave: the figures of the comparison table. The computer was slower than in the morning for all the browsers.",
+   "blank": 119,
+   "light_open": 65,
+   "light_idle": 6.4,
+   "heavy_open": 360,
+   "heavy_idle": 99,
+   "heavy_commit": 2409,
+   "heavy_taken": 758,
+   "cpu_rest": 3.5,
+   "speedometer": 16.5,
+   "jetstream": 184.9,
+   "motionmark": 2069
   }
  ]
 }

@@ -44,22 +44,22 @@ that the system really gives up.
 | | Nea | Edge | Chrome | Brave |
 |---|---:|---:|---:|---:|
 | **Memory (private working set)** | | | | |
-| One blank tab | 119 MB | 165 MB | 245 MB | 200 MB |
-| 20 heavy sites, open | 107 MB ⁷ | 2620 MB | 2893 MB | 2654 MB |
-| 20 heavy sites, 5 min with no input | 23 MB ⁹ | 2726 MB | 3241 MB | 2519 MB |
-| 20 light pages, open | 60 MB | 403 MB | 435 MB | 448 MB |
-| 20 light pages, 5 min with no input | 16 MB | 417 MB | 461 MB | 462 MB |
+| One blank tab | 119 MB | 158 MB | 259 MB | 197 MB |
+| 20 heavy sites, open | 360 MB ⁷ | 2515 MB | 2797 MB | 2464 MB |
+| 20 heavy sites, 5 min with no input | 99 MB ⁷ | 2295 MB | 2684 MB | 2322 MB |
+| 20 light pages, open | 65 MB ⁷ | 416 MB | 465 MB | 481 MB |
+| 20 light pages, 5 min with no input | 6 MB | 422 MB | 464 MB | 488 MB |
 | **Other memory measures (20 heavy sites, 5 min with no input)** | | | | |
-| Commit of the process tree (private bytes) | 2462–2563 MB | 3134–3143 MB | not measured | not measured |
-| Memory taken from the system | 653–757 MB | 2717–3315 MB | not measured | not measured |
+| Commit of the process tree (private bytes) | 2409 MB | 2793 MB | 3314 MB | 2808 MB |
+| Memory taken from the system | 758 MB ⁹ | 3293 MB | 2200 MB | 2635 MB |
 | **Speed ⁸** | | | | |
 | Start to the first paint | 847 ms | 857 ms | 984 ms | 978 ms |
-| CPU at rest, 10 sites open (% of one core) | 3.7 | 32.2 | 7.8 | 12.5 |
-| Speedometer 3.1 (more is better) | 17.0 | 16.3 | 16.6 | 15.6 |
-| JetStream 2.2 (more is better) | 201.7 | 204.9 | 202.3 | 207.6 |
-| MotionMark 1.3.2 (more is better) | 1366 | 1225 | 1615 | 1487 |
+| CPU at rest, 10 sites open (% of one core) | 3.5 | 32.5 | 7.4 | 14.2 |
+| Speedometer 3.1 (more is better) | 16.5 | 16.3 | 18.0 | 16.0 |
+| JetStream 2.2 (more is better) | 184.9 | 173.6 | 170.7 | 177.0 |
+| MotionMark 1.3.2 (more is better) | 2069 | 1970 | 2094 | 1940 |
 | **Size** | | | | |
-| Installed size | 4.2 MB ¹ | 1177 MB | 527 MB | 1104 MB |
+| Installed size | 4.2 MB ¹ | 1169 MB | 539 MB | 1113 MB |
 | **Features** | | | | |
 | Engine | WebView2 (Chromium) | Chromium | Chromium | Chromium |
 | Blocks ads by default | Yes | No ² | No | Yes |
@@ -69,94 +69,59 @@ that the system really gives up.
 | Built-in AI assistant | No | Yes (Copilot) | Yes (Gemini) | Yes (Leo) |
 | Open source | Yes (MIT) | No | Partly ⁵ | Yes (MPL 2.0) |
 
-Each browser opened the same pages with a new profile, with nothing forced,
-on the full process tree. "Heavy sites" are 10 real sites, each two times:
+Each browser opened the same pages with a new profile, with nothing forced, on
+the full process tree. "Heavy sites" are 10 real sites, each two times:
 Wikipedia, GitHub, MDN, YouTube, Reddit, Infobae, La Nación, Amazon, Stack
-Overflow and NYTimes. All the memory figures were measured on one day,
-2026-12-08. The speed is of 2026-12-10, 12-29 and 12-31 (note 8), and the
-installed size of Nea has its own bullet.
-
-- **The two figures of Nea with heavy sites are not repeated now.** No
-  version of Nea gives 107 and 23 MB today, not even the one that gave them.
-  On 2026-12-31, with the same sites, the medians were 337 MB open and 65 MB
-  at rest for 0.1.49 (6 runs), 347 and 93 MB for 0.1.48 (5 runs), and 334 and
-  85 MB for 0.1.46 (4 runs). The other browsers were not measured again that
-  day. Most of the difference is the page on screen. See
-  [History by version](#history-by-version) and
-  [the runs](docs/memory.md#2026-12-31-release-0149).
+Overflow and NYTimes. All the figures of memory and speed are medians of 3
+rounds on 2026-12-31 (the light pages just opened: the night after), the four
+browsers in turns, except where a note says something else.
 
 - **Private working set** (first group): the pages of the process tree that
   are in RAM and private to a process. The trims of Nea act on this counter
   directly (they empty the working set of the engine processes), so it is
   the figure most favorable to Nea. The trimmed pages are not freed: see
   [Why Nea uses little memory](#why-nea-uses-little-memory).
-- **Commit and memory taken from the system** (second group, 2026-12-08,
-  two runs on a quiet machine; the ranges are the two runs). Commit is the
-  private bytes of the process tree, as the mean of the samples from 2 to
-  5 min: memory that the system promised, which counts against RAM plus the
-  page file. "Taken from the system" is the rise of available memory when
-  the browser closes after the 5 min. At rest, Edge takes 3.6 to 5.1 times
-  what Nea takes (about 4 times; two runs). Just after the pages open, it
-  takes 2.3 times: Nea takes 1214 to 1324 MB and Edge 2810 to 3011 MB. The
-  tree of Nea has 18 to 22 % less commit than that of Edge (mean of the
-  samples from 2 to 5 min), and 22 to 27 % less at the sample at 5 min. The
-  commit counter of the whole system shows no clear difference: when the
-  browser opens, the two runs gave 1 % less for Nea in one and 7 % more in
-  the other. About 0.5 GB of the memory that Nea takes is the compressed
-  store that holds its trimmed pages (480 and 577 MB when the tabs open).
-  The tool measures only Edge with these counters, so Chrome and Brave have
-  no figure for them.
-- **Rest is a snapshot.** The trims at rest come each 60 s, so the figure
-  depends on the moment of the sample. In the runs of 2026-12-08, the working
-  set of Nea was 19.6 to 39.7 MB in the 3 runs of the table and in the 8
-  samples from 2 min on of the two runs of the second group. On 2026-12-01,
-  with the light pages and no input, Nea gave 2 to 38 MB from one run to the
-  next.
-- **Runs.** One blank tab: the median of 3 runs for each browser, each the
-  median of 3 samples (Nea 118.6, 118.9 and 118.7 MB; Edge 164.8, 161.9 and
-  166.9; Chrome 244.6, 242.6 and 244.8; Brave 199.5, 199.5 and 202.1). The
-  other rows are the median of 31 samples taken 2 s apart, in one run, except
-  Nea with the heavy sites (3 runs: open 181.9, 102.9 and 107.4 MB; at rest
-  21.2, 39.7 and 23.3 MB; the median is in the table). Thus the Edge,
-  Chrome and Brave cells of those rows, and the light pages of Nea, are one
-  run, and their spread from run to run was not measured. The figures are
-  rounded to the nearest MB.
-- **Machine and versions.** Windows 11 Pro (10.0.26200) with 32 GB of RAM
-  and a Ryzen 5 2600. Edge 158.0.4370.61, Chrome 158.0.8127.108, Brave
-  158.1.100.62 and the WebView2 runtime 158.0.4370.61. The Nea of the table
-  is the development build of 2026-12-08 after release 0.1.45 (`nea.exe` of
-  3,781,120 bytes). Release 0.1.46 is that code plus two later changes of
-  the memory policy at Low pressure (the park before the suspend also runs
-  at Low). The scenarios of the table do not reach them: they have no
-  memory pressure. A check of 0.1.46 on 2026-12-09, Nea alone, built from
-  the release tag, gave 118.9 MB for one blank tab, 133.1 MB open and
-  32.5 MB at rest for 20 heavy sites, and 59.7 MB open and 14.4 MB at rest
-  for 20 light pages. Each figure is inside the spread of 2026-12-08 where
-  that spread exists (the light pages had one run): see
-  [the check of 0.1.46](docs/memory.md#2026-12-09-release-0146-nea-alone).
-  The real sites change from day to day, so compare only figures of one
-  day. No machine with less RAM was measured: see
+- **Commit and memory taken from the system** (second group). Commit is the
+  private bytes of the process tree: memory that the system promised, which
+  counts against RAM plus the page file. Here the difference is small: Nea has
+  14 % less than Edge and Brave, and 27 % less than Chrome. "Taken from the
+  system" is the rise of available memory when the browser closes after the
+  5 min. It counts the compressed store that holds the trimmed pages of Nea,
+  so it is the nearest to what the tabs cost the computer.
+- **Runs, in MB.** Heavy sites, open: Nea 360, 347 and 409; Edge 2532, 2484
+  and 2515; Chrome 2803, 2797 and 2755; Brave 2586, 2464 and 2358. Heavy sites
+  at rest: Nea 116, 73 and 99; Edge 2427, 2295 and 2005; Chrome 2747, 2684 and
+  2635; Brave 2461, 2322 and 2236. Light pages, open: Nea 60, 68 and 65; Edge
+  416, 415 and 424; Chrome 465, 463 and 470; Brave 497, 481 and 478. The blank
+  tab and the light pages at rest changed by less than 30 MB from run to run.
+- **Machine and versions.** Windows 11 Pro (10.0.26300) with 32 GB of RAM and
+  a Ryzen 5 2600. Edge 159.0.4402.78, Chrome 159.0.8154.108, Brave
+  159.1.101.68 and the WebView2 runtime 159.0.4402.78. Nea is the code of
+  release 0.1.49. Each run waited for a quiet computer, but other programs
+  could start during a run. The real sites change from day to day, so compare
+  only figures of one day. No machine with less RAM was measured: see
   [Machines with little RAM](docs/memory.md#machines-with-little-ram).
+- **Older figures.** Until 2026-12-31 this table gave 107 and 23 MB for the
+  heavy sites. No version of Nea gives them now, not even the one that gave
+  them: see [the runs](docs/memory.md#2026-12-31-release-0149).
 - **Blocker.** Nea blocks ads by default, and Edge and Chrome do not. This
   lowers the "open" figures of Nea: with the blocker off, an earlier version
   had 735 MB open, against 416 MB with it on (2026-11-27).
 - **Installed size.** The sum of the sizes of all program files of the
-  current version, with no user data, in MB of 1,048,576 bytes. Edge, Chrome
-  and Brave were measured on 2026-12-08: Edge 158.0.4370.61, Chrome
-  158.0.8127.108 and Brave 158.1.100.62. Nea is `nea.exe` of release 0.1.49
-  as published (4,375,040 bytes, read on 2026-12-31 from the release, not
-  downloaded). An older Edge version folder that Edge keeps for a time is not
-  counted.
+  current version, with no user data, in MB of 1,048,576 bytes, read on
+  2027-01-01. Nea is `nea.exe` of release 0.1.49 as published (4,375,040
+  bytes). The folder of a second version, which Edge and Chrome keep for a
+  time around an update, is not counted.
 - **Coming back.** A tab that comes back from sleep answers a script in the
   page after a median of 132 ms (10 tabs, maximum 198 ms, 2026-12-07), with
   no load. The trimmed pages were still in RAM: a return from the page file
   on a slow disk was not measured.
 
 1. `nea.exe` only (4,375,040 bytes, release 0.1.49 as published). Nea needs
-   the WebView2 Runtime (1152 MB on disk), and Windows 11 includes it. On a
+   the WebView2 Runtime (1143 MB on disk), and Windows 11 includes it. On a
    PC with Edge, the files of the runtime and of Edge of the same version are
    hard links to the same data. So the runtime adds almost no disk space of
-   its own there: Edge and the runtime together take 969 MB.
+   its own there.
 2. Edge blocks trackers, not ads.
 3. Some extension APIs are not available: see
    [docs/extensions.md](docs/extensions.md).
@@ -166,37 +131,32 @@ installed size of Nea has its own bullet.
    component: it follows the Windows diagnostic data setting, and it can
    send crash reports and SmartScreen requests to Microsoft. Read
    [Privacy](#privacy).
-7. The figure is the median of 31 samples from 10 to 70 s after the last
-   page loaded, and the median of 3 runs (181.9, 102.9 and 107.4 MB). One
-   sample taken in the first 25 s or so after the last load can read from
-   about 150 MB to about 1,600 MB: the tabs that just loaded stay awake
-   until the next sleep tick (each 15 s). The 218 MB that this row had for
-   version 0.1.33 (2026-12-01) was not reproduced, and its cause is not
-   known.
-8. `tools/compare.py`. The scores are of 2026-12-10, with a development build
-   of Nea between 0.1.47 and 0.1.48. Start: 2026-12-31, with 0.1.49, the
-   median of 4 rounds of 7 starts for each browser, in turns (Nea and Edge
-   are equal inside the spread). On a computer with an AMD graphics card,
-   Nea up to 0.1.48 can start much later: see
+7. Open: the median of one minute that starts 10 s after the last page loaded.
+   At rest: the median of the samples from 130 to 300 s with no input, one each
+   5 s. The memory of Nea goes up and down, because it empties its processes
+   again and again: with the heavy sites, the samples at rest went from 31 to
+   252 MB. Just after the last load, before the tabs sleep, Nea had 417 to
+   1018 MB with the heavy sites and approximately 345 MB with the light pages.
+8. `tools/compare.py`. Medians of 3 rounds, in turns; Edge has 2 rounds of
+   Speedometer, because one gave no score. The computer was slower in the last
+   two rounds for all the browsers, so the scores have a wide spread (JetStream
+   of Nea: 215.8, 184.9 and 167.7). A difference of less than 10 % says
+   nothing. Start: 4 rounds of 7 starts for each browser; Nea and Edge are
+   equal inside the spread. CPU at rest is over 120 s: Nea 3.5, 2.4 and 28.5;
+   Edge 32.5, 40.5 and 10.9; Chrome 5.8, 7.4 and 15.8; Brave 14.2, 17.5 and
+   12.9. The page on screen decides most of it. On a computer with an AMD
+   graphics card, Nea up to 0.1.48 can start much later: see
    [docs/benchmarks.md](docs/benchmarks.md#start-with-an-amd-graphics-card).
-   CPU at rest: 2026-12-29, a build after 0.1.48, the median of
-   3 rounds of 120 s (Nea 3.5, 3.7 and 5.8; Edge 35.0, 31.1 and 32.2; Chrome
-   6.5, 7.8 and 8.2; Brave 12.5, 11.6 and 16.7). The figures before that day
-   did not count the processes that start in those 120 s, and they took away
-   the time of the ones that end. That made a browser that starts and ends
-   many processes look better than it is. The three scores are one run each,
-   so a small difference between two browsers says nothing.
-9. One sample, near the lowest point of a cycle: at rest, Nea empties the
-   memory of its processes again and again, and it grows between two times.
-   Later samples of one build went from 5 to 165 MB. Read it as the best
-   moment, not as the usual one.
+9. This counter is of the whole computer, so a different program can move it
+   during a run. Nea 688, 758 and 2855 MB; Edge 3184, 3972 and 3293; Chrome
+   2200, 5446 and 2157; Brave 2515, 3178 and 2635. The median leaves out the
+   one high run of Nea and of Chrome, but three runs are few.
 
 The runs, the method and the limits are in
-[docs/memory.md](docs/memory.md#results). The tables of the same day are in
-[docs/memory.md](docs/memory.md#2026-12-08-the-same-day-comparison-of-four-browsers),
-the tables of 2026-12-07 are in
-[docs/memory.md](docs/memory.md#2026-12-07-three-measures-of-memory), and
-`tools/system-memory.ps1` repeats the second group. The older single-page
+[docs/memory.md](docs/memory.md#2026-12-31-the-four-browsers-again), and the
+tables of 2026-12-08 are in
+[docs/memory.md](docs/memory.md#2026-12-08-the-same-day-comparison-of-four-browsers).
+`tools/system-memory.ps1` repeats the heavy sites. The older single-page
 scenarios are in [docs/benchmarks.md](docs/benchmarks.md): they are from
 2026-11-20, with another build, and they are not the source of the figures
 above.
@@ -230,6 +190,7 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 | 0.1.46 | 2026-12-31 | 118 | 334 | 85 | 48 | 16 |  |  |
 | 0.1.48 [5] | 2026-12-31 |  | 347 | 93 |  |  |  |  |
 | 0.1.49 [6] | 2026-12-31 | 120 | 337 | 65 | 49 | 6.1 |  |  |
+| 0.1.49 [7] | 2026-12-31, later | 119 | 360 | 99 | 65 | 6.4 | 2409 | 758 |
 
 **Speed**
 
@@ -240,6 +201,7 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 | 0.1.48 [4] | 2026-12-12 | 941 |  | 16.6 |  |  |
 | 0.1.48 [5] | 2026-12-31 | 1245 | 3.5 | 18.5 | 212.8 | 2974 |
 | 0.1.49 [6] | 2026-12-31 | 847 | 2.4 | 18.4 | 213.5 | 3004 |
+| 0.1.49 [7] | 2026-12-31, later |  | 3.5 | 16.5 | 184.9 | 2069 |
 
 ᵃ 20 heavy sites, 5 min with no input, in MB.
 
@@ -249,6 +211,7 @@ are in [docs/memory.md](docs/memory.md#by-version), and the data is in
 4. The start is the mean of two medians of 7 starts, and the score is the mean of two runs.
 5. Runs in turns on one day. With an AMD graphics card, the start of 0.1.48 depends on the entries that the driver left behind (docs/benchmarks.md).
 6. Medians of 3 to 6 runs. Most of the runs used the build just before its last change, which is only of the start (docs/memory.md).
+7. Medians of 3 rounds in turns with Edge, Chrome and Brave: the figures of the comparison table. The computer was slower than in the morning for all the browsers.
 
 <details>
 <summary><b>Installed size of each release</b></summary>
